@@ -198,6 +198,9 @@ final class DeinterlaceFilter {
         avfilter_get_by_name("fieldmatch_videotoolbox") != nil
         && avfilter_get_by_name("decimate_videotoolbox") != nil
 
+    /// Read before a graph exists, for a decision that needs the GPU chain (AE#1348).
+    static let hasMetalDevice = MTLCreateSystemDefaultDevice() != nil
+
     /// Whether the GPU inverse telecine chain gives the CPU chain's pictures for this frame.
     /// - 8-bit 4:2:0 only. The ports read NV12, and the `format=nv12` ahead of them is then a repack.
     ///   For 4:2:2 or 4:4:4 it would subsample chroma across the two fields of a combed frame before

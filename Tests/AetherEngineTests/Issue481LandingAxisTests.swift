@@ -229,7 +229,7 @@ struct Issue481LandingAxisTests {
 
         engine.snapAxisAfterSeek(landingItemSeconds: start + 1, landingIsPlaced: false)
         engine.recordSegmentDelivery(index: last, delivered: true, heldStartOffset: 0,
-                                     openingSyncSeconds: start + 0.25)
+                                     openingVideoSeconds: start + 0.25)
         engine.snapAxisAfterSeek(landingItemSeconds: start + 2, landingIsPlaced: true, landingRange: run)
         #expect(engine.applyLandingAxisReading(landingItemSeconds: start + 2, ranges: [run]))
         #expect(abs(engine.playlistShiftSeconds - carried - 0.25) < 0.002)

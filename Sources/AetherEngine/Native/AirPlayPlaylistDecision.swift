@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 /// Pure playlist choice for the wireless-AirPlay loopback rewrite (#86, #227). Kept separate and pure
@@ -43,7 +44,7 @@ enum AirPlayPlaylistDecision {
     enum ReceiverPlaylist: Equatable {
         /// The playlist the session resolved locally, subtitle renditions included.
         case master
-        /// `media.m3u8`: no renditions, the manifest every receiver takes.
+        /// `media.m3u8`: no renditions, the manifest that asks the least of a receiver. An LG TV refused it too (AE#1356).
         case media
     }
 
@@ -170,12 +171,32 @@ enum AirPlayPlaylistDecision {
     static let startedClockAdvance: Double = 0.5
 
     /// Whether a start the receiver did not make says anything about the receiver. It does not when the
-    /// item failed on this side or the session is in `.error`: a loopback server iOS reclaimed while the
+    /// item failed on this side or the session is in `.error` (a refusal that names itself, `isReceiverRefusal`,
+    /// has its own way in): a loopback server iOS reclaimed while the
     /// app was suspended answers -1004, the clock stands still and nothing is fetched, which reads exactly
     /// like a refusal. Judged as one, it booked an Apple TV that had just played HEVC as refusing both HEVC
     /// and HDR masters (AE#1217 device run, 2026-12-07). The item failure has its own recovery path.
     static func receiverStartIsJudgeable(itemFailed: Bool, sessionErrored: Bool) -> Bool {
         !itemFailed && !sessionErrored
+    }
+
+    /// AE#1356: the failure an LG TV answers a playlist with, `AVError.externalPlaybackNotSupportedForAsset`.
+    /// It names the receiver, so unlike any other item failure it is a verdict on what was handed over.
+    static func isReceiverRefusal(_ error: NSError?) -> Bool {
+        guard let error, error.domain == AVFoundationErrorDomain else { return false }
+        return error.code == AVError.Code.externalPlaybackNotSupportedForAsset.rawValue
+    }
+
+    /// AE#1356: how long a receiver that refused the master gets on the media playlist. Nothing is left
+    /// to try after it, so a slow start costs more here than a late verdict.
+    static let mediaStartDeadlineSeconds: Double = 15
+
+    /// The same reading for the media playlist, judged by the deadline alone.
+    static func mediaReceiverStart(elapsed: Double, clockAdvanced: Double,
+                                   receiverFetchedSegment: Bool) -> ReceiverStart {
+        receiverStart(elapsed: elapsed, clockAdvanced: clockAdvanced,
+                      receiverFetchedSegment: receiverFetchedSegment,
+                      pausedAgainstIntentFor: 0, deadline: mediaStartDeadlineSeconds)
     }
 
     static func receiverStart(elapsed: Double,

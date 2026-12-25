@@ -141,6 +141,11 @@ enum H264CompositionOffsetRepair {
         /// The reorder delay in pictures, which `decodeLead` is the length of. Only a synthesized
         /// ladder reads it; 0 on every other plan.
         var decodeLeadPictures: Int64 = 0
+        /// A synthesized ladder whose written times are even decode slots after all, only cut to whole
+        /// ticks. Nothing was pushed, so a keyframe's DTS is its decode slot and not the time it is
+        /// shown, which matters when a seek lands on an open-GOP keyframe, and a late keyframe follows a
+        /// real gap (`continuedSequenceAnchor`).
+        var writtenOnDecodeSlots = false
 
         /// The most a synthesized ladder places a keyframe before its written decode time: the reorder
         /// delay plus two and a half pictures, which is how late the writers this ladder describes
@@ -441,7 +446,8 @@ enum H264CompositionOffsetRepair {
                 ladderOrdinalOffset: ladderOrdinalOffset,
                 synthesizesDecodeLadder: synthesizesDecodeLadder,
                 pictureCadence: pictureCadence,
-                decodeLeadPictures: synthesizesDecodeLadder ? Int64(videoDelay) : 0
+                decodeLeadPictures: synthesizesDecodeLadder ? Int64(videoDelay) : 0,
+                writtenOnDecodeSlots: pictureCadence.map { sitsOnDecodeSlots(samples: samples, cadence: $0) } ?? false
             )
         )
     }
@@ -449,10 +455,18 @@ enum H264CompositionOffsetRepair {
     /// Ticks per picture from the stream's average frame rate, rounded. nil when the rate is missing or
     /// describes a picture shorter than two ticks.
     static func nominalFrameStep(frameRate: AVRational, timeBase: AVRational) -> Int64? {
+        nominalFrameTicks(frameRate: frameRate, timeBase: timeBase).map { Int64($0.rounded()) }
+    }
+
+    /// The same picture length before it is rounded to whole ticks, which is what `rateCadence` compares
+    /// the bitstream's stated rate with. On a coarse time base a picture is only a few dozen ticks long
+    /// (33.4 at `1/1001` and 29.97 fps), and the rounding alone then costs more than the 1% the stated
+    /// rate is allowed.
+    static func nominalFrameTicks(frameRate: AVRational, timeBase: AVRational) -> Double? {
         guard frameRate.num > 0, frameRate.den > 0, timeBase.num > 0, timeBase.den > 0 else { return nil }
         let ticks = (Double(timeBase.den) * Double(frameRate.den)) / (Double(timeBase.num) * Double(frameRate.num))
         guard ticks.isFinite, ticks >= 2, ticks < Double(Int64.max / 4) else { return nil }
-        return Int64(ticks.rounded())
+        return ticks
     }
 
     /// Frame rates a camera, encoder or broadcast chain actually produces: every whole rate up to 240,
@@ -480,12 +494,25 @@ enum H264CompositionOffsetRepair {
     /// cannot tell 24 from 23.976. It is trusted only within 1% of the average rate, and snapped to the
     /// nearest standard rate within 0.01% (29.97 and 30 are 0.1% apart and must stay apart). Without
     /// it, the standard rate nearest the average rate.
-    static func rateCadence(bitstreamRate: AVRational?, estimate: Int64, timeBase: AVRational) -> Cadence? {
+    ///
+    /// `averageTicks` is the average rate's picture length before `estimate` rounded it. Being within 1%
+    /// of either one is enough: a 29.97 fps stream on a `1/1001` time base states
+    /// 33.40 ticks and its average rounds to 33, which is 1.2% away for no reason but the rounding
+    /// (measured on a file written by VLC 2.0.3, whose head then had no step at all, AE#1387).
+    static func rateCadence(
+        bitstreamRate: AVRational?, estimate: Int64, timeBase: AVRational, averageTicks: Double? = nil
+    ) -> Cadence? {
         guard timeBase.num > 0, timeBase.den > 0 else { return nil }
+        // Only a length that rounds to `estimate` is the same reading at a finer grain. Either reading
+        // may confirm the stated rate: on a short clip a pushed tail drags the unrounded one away.
+        var averages = [Double(estimate)]
+        if let averageTicks, averageTicks.isFinite, averageTicks.rounded() == Double(estimate) {
+            averages.append(averageTicks)
+        }
         if let rate = bitstreamRate, rate.num > 0, rate.den > 0,
            let stated = pictureCadence(rate: (Int64(rate.num), Int64(rate.den)), timeBase: timeBase) {
             let ticks = Double(stated.numerator) / Double(stated.denominator)
-            if abs(ticks - Double(estimate)) * 100 <= Double(estimate) {
+            if averages.contains(where: { abs(ticks - $0) * 100 <= $0 }) {
                 let distance = { (cadence: Cadence) in abs(Double(cadence.numerator) / Double(cadence.denominator) - ticks) }
                 let standard = standardFrameRates.compactMap { pictureCadence(rate: $0, timeBase: timeBase) }
                     .filter { distance($0) * 10_000 <= ticks }
@@ -523,6 +550,19 @@ enum H264CompositionOffsetRepair {
         let (high, highOverflow) = (pictures + slack).multipliedReportingOverflow(by: step)
         guard !overflow, !lowOverflow, !highOverflow else { return false }
         return span >= low - pictures && span <= high + pictures
+    }
+
+    /// Whether every sampled DTS sits on its decode slot at `cadence`, within a quarter picture (a tick at
+    /// least). Cutting to whole ticks costs one tick, and the VLC writer sits one more early now and then.
+    /// A writer that pushed timestamps misses the slot by whole pictures at its anchors.
+    static func sitsOnDecodeSlots(samples: [Sample], cadence: Cadence) -> Bool {
+        guard let first = samples.first?.dts else { return false }
+        let tolerance = max(1, cadence.wholeTicks / 4)
+        return samples.enumerated().allSatisfy { index, sample in
+            guard let slot = cadence.timestamp(at: Int64(index)) else { return false }
+            let (offset, overflow) = sample.dts.subtractingReportingOverflow(first)
+            return !overflow && offset >= slot - tolerance && offset <= slot + tolerance
+        }
     }
 
     /// Ticks per picture read off the sampled anchors, the pictures that display later than everything
@@ -688,10 +728,11 @@ enum H264CompositionOffsetRepair {
         }
 
         /// The earliest origin the held landing pictures imply, `written DTS - pictureOffset(display
-        /// index)`, which the landing takes when it is earlier than its keyframe's own. Synthesized
-        /// ladders only.
+        /// index)`, which the landing takes when it is earlier than its keyframe's own. Pushed ladders
+        /// only: on even decode slots an anchor picture is written before it is shown, and would pull
+        /// the landing early.
         mutating func noteLandingEnvelope(anchor: Int64?) {
-            landingEnvelopeAnchor = plan.synthesizesDecodeLadder ? anchor : nil
+            landingEnvelopeAnchor = plan.synthesizesDecodeLadder && !plan.writtenOnDecodeSlots ? anchor : nil
         }
 
         mutating func noteLanding(leadingPictures: Int64) {
@@ -730,9 +771,10 @@ enum H264CompositionOffsetRepair {
                 // The landing is decoded in slot k and displayed in slot k + leading, so the
                 // sequence origin sits `landingIndex - leading` slots before its decode time.
                 let (anchorSlots, slotsOverflow) = landingIndex.subtractingReportingOverflow(landingLeadingPictures)
-                // A synthesized ladder's keyframe kept its own presentation time (the writer only
-                // pushed the B pictures), so its origin is `landingIndex` slots back, not its decode slot.
-                let originSlots = plan.synthesizesDecodeLadder ? landingIndex : anchorSlots
+                // A pushed ladder's keyframe kept its own presentation time (the writer only pushed the
+                // B pictures), so its origin is `landingIndex` slots back, not its decode slot.
+                let originSlots = plan.synthesizesDecodeLadder && !plan.writtenOnDecodeSlots
+                    ? landingIndex : anchorSlots
                 // Audit BIT-101: a 64-bit `tfdt` step and a landing order near -2^31 leave Int64.
                 let (landingTicks, productOverflow): (Int64, Bool) = slotsOverflow
                     ? (0, true)
@@ -822,7 +864,8 @@ enum H264CompositionOffsetRepair {
         /// discontinuity: the same file kept its keyframes four pictures (plus up to 31 ticks) past the
         /// sequence before them for a hundred seconds.
         private func continuedSequenceAnchor(keyframeDTS dts: Int64) -> Int64 {
-            guard plan.synthesizesDecodeLadder, let previous = sequenceAnchorDTS,
+            // On even decode slots nothing was pushed: a late keyframe follows pictures that are missing.
+            guard plan.synthesizesDecodeLadder, !plan.writtenOnDecodeSlots, let previous = sequenceAnchorDTS,
                   let last = sequenceLastDisplayIndex, last >= 0 else { return dts }
             let (pictures, countOverflow) = last.addingReportingOverflow(1)
             guard !countOverflow, let length = plan.pictureOffset(pictures) else { return dts }
@@ -851,6 +894,9 @@ final class H264PictureOrderReader {
     private var parser: UnsafeMutablePointer<AVCodecParserContext>?
     private var context: UnsafeMutablePointer<AVCodecContext>?
     private let codecID: AVCodecID
+    /// Bytes in each NAL unit's length prefix, from an H.264 stream's `avcC` record. 0 when there is
+    /// none to read (HEVC, Annex-B parameter sets, no extradata), and then no packet is looked into.
+    private let nalLengthSize: Int
     var isFramePicture: Bool { parser?.pointee.picture_structure == AV_PICTURE_STRUCTURE_FRAME }
     /// The picture rate the bitstream's VUI timing states, once the parser has read a parameter set.
     var frameRate: AVRational? {
@@ -860,6 +906,14 @@ final class H264PictureOrderReader {
 
     init?(codecParameters: UnsafePointer<AVCodecParameters>, timeBase: AVRational) {
         codecID = codecParameters.pointee.codec_id
+        if codecParameters.pointee.codec_id == AV_CODEC_ID_H264,
+           case .lengthPrefixed(let size) = A53SEIParser.nalFraming(
+               codec: .h264, extradata: codecParameters.pointee.extradata,
+               size: Int(codecParameters.pointee.extradata_size)) {
+            nalLengthSize = size
+        } else {
+            nalLengthSize = 0
+        }
         guard codecID == AV_CODEC_ID_H264 || codecID == AV_CODEC_ID_HEVC,
               let codec = avcodec_find_decoder(codecID),
               let context = avcodec_alloc_context3(codec) else { return nil }
@@ -889,16 +943,58 @@ final class H264PictureOrderReader {
         self.parser?.pointee.flags |= Int32(PARSER_FLAG_COMPLETE_FRAMES)
     }
 
+    /// How many bytes at the head of an AVCC access unit libavcodec's parser must not be shown: the
+    /// NAL units, ahead of the picture's IDR slice, that claim to be IDR slices (type 5) while carrying
+    /// `nal_ref_idc` 0. H.264 (7.4.1) forbids that pair. The parser reads the first slice unit it meets
+    /// and stops, so it would take such a unit's bytes for the picture's slice header and report a
+    /// picture order the picture does not have.
+    ///
+    /// Measured on an MP4 written by VLC 2.0.3's stream output (AE#1387): its first sample opens with x264's
+    /// version SEI minus its one-byte NAL header. Its payload type, 5, then reads as an IDR unit, and its size
+    /// bytes read as picture order 63 of 64, which libavcodec turns into -1. The real IDR slice follows
+    /// and reads 0. With the -1 the classifier refused the head ("sample does not start on a
+    /// picture-order origin") and the repair stayed off for the whole file.
+    ///
+    /// The units are skipped only onto an IDR slice with a `nal_ref_idc`, so the parser still has the
+    /// picture to read: a unit with anything else behind it may be the picture's only slice with its
+    /// reference bits lost. 0 when there is nothing to skip, when anything else follows, and when a
+    /// length up to that slice does not fit the packet. The packet then goes to the parser as it is.
+    static func leadingNonSliceBytes(in accessUnit: UnsafeBufferPointer<UInt8>, nalLengthSize: Int) -> Int {
+        guard (1...4).contains(nalLengthSize) else { return 0 }
+        var offset = 0
+        while offset + nalLengthSize < accessUnit.count {
+            var length = 0
+            for index in 0..<nalLengthSize {
+                length = (length << 8) | Int(accessUnit[offset + index])
+            }
+            let start = offset + nalLengthSize
+            guard length > 0, length <= accessUnit.count - start else { return 0 }
+            // forbidden_zero_bit 0, nal_ref_idc 0, nal_unit_type 5: one byte value.
+            guard accessUnit[start] == 0x05 else {
+                // The slice behind them: forbidden_zero_bit 0 and nal_unit_type 5, so with a nal_ref_idc.
+                return accessUnit[start] & 0x9F == 5 ? offset : 0
+            }
+            offset = start + length
+        }
+        return 0
+    }
+
     /// nil when the parser could not resolve this access unit.
     func pictureOrderCount(for packet: UnsafeMutablePointer<AVPacket>) -> Int64? {
         guard let parser, let context, let data = packet.pointee.data, packet.pointee.size > 0 else {
             return nil
         }
+        // The packet itself is not changed, only where the parser starts reading it.
+        let size = Int(packet.pointee.size)
+        let skipped = nalLengthSize > 0
+            ? Self.leadingNonSliceBytes(
+                in: UnsafeBufferPointer(start: data, count: size), nalLengthSize: nalLengthSize)
+            : 0
         var outData: UnsafeMutablePointer<UInt8>?
         var outSize: Int32 = 0
         let consumed = av_parser_parse2(
             parser, context, &outData, &outSize,
-            data, packet.pointee.size,
+            data + skipped, Int32(size - skipped),
             packet.pointee.pts, packet.pointee.dts, packet.pointee.pos
         )
         guard consumed >= 0, outSize > 0 else { return nil }
@@ -928,6 +1024,8 @@ final class H264CompositionOffsetRepairSession {
     /// Ticks per picture at the stream's average frame rate, for a head whose decode ladder has no step
     /// of its own.
     private let nominalStep: Int64?
+    /// The same length before rounding, which the bitstream's stated rate is compared with.
+    private let nominalTicks: Double?
     private let timeBase: AVRational
     private var reader: H264PictureOrderReader?
     private var rewriter: H264CompositionOffsetRepair.Rewriter?
@@ -969,6 +1067,8 @@ final class H264CompositionOffsetRepairSession {
         self.streamStartTime = stream.pointee.start_time
         self.ladderStart = ladderStart
         self.nominalStep = H264CompositionOffsetRepair.nominalFrameStep(
+            frameRate: stream.pointee.avg_frame_rate, timeBase: stream.pointee.time_base)
+        self.nominalTicks = H264CompositionOffsetRepair.nominalFrameTicks(
             frameRate: stream.pointee.avg_frame_rate, timeBase: stream.pointee.time_base)
         self.timeBase = stream.pointee.time_base
         self.reader = reader
@@ -1223,7 +1323,8 @@ final class H264CompositionOffsetRepairSession {
     /// claim on a non-uniform ladder; only when it declines does the nominal-rate rebuild get a turn.
     private func decide(using nominalStep: Int64?) {
         let rate = nominalStep.flatMap {
-            H264CompositionOffsetRepair.rateCadence(bitstreamRate: reader?.frameRate, estimate: $0, timeBase: timeBase)
+            H264CompositionOffsetRepair.rateCadence(
+                bitstreamRate: reader?.frameRate, estimate: $0, timeBase: timeBase, averageTicks: nominalTicks)
         }
         let verdict = H264CompositionOffsetRepair.classify(
             samples: samples,

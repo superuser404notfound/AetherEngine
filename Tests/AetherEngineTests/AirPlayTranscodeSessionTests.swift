@@ -475,6 +475,23 @@ struct AirPlayTranscodeCarryTests {
             sessionCodec: nil, optionOn: true, preferenceRoutesSoftware: false, receiverRefusesCodec: false) == nil)
     }
 
+    @Test("an audio switch keeps the receiver answer, so the title still follows a receiver picked later")
+    func audioSwitchKeepsTheReceiverAnswer() {
+        func carried(_ answer: Bool?, session: VideoTranscodeCodec? = nil, codec: VideoTranscodeCodec? = nil,
+                     on: Bool = true, software: Bool = false, title: Bool = false) -> Bool? {
+            AetherEngine.transcodeReceiverAnswerCarriedByRebuild(
+                answer: answer, sessionCodec: session, carriedCodec: codec, optionOn: on,
+                hostAskedForSoftware: software, titleChanges: title)
+        }
+        #expect(carried(false) == false)
+        #expect(carried(nil) == nil)
+        #expect(carried(true, session: .hevc, codec: .hevc) == true)
+        #expect(carried(true, session: .hevc) == nil, "the rebuild dropped the route")
+        #expect(carried(false, on: false) == nil)
+        #expect(carried(false, software: true) == nil)
+        #expect(carried(false, title: true) == nil)
+    }
+
     @Test("AE#1217 review: only the GPU deinterlacer at field rate doubles the encoder's rate")
     func onlyFieldRateOnTheGPUDoubles() {
         #expect(VideoTranscoder.Configuration.deinterlaceMayDoubleRate(DeinterlaceConfig(mode: .auto, fieldRate: .field)))

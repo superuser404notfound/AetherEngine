@@ -15,12 +15,14 @@ struct TelecineCadenceProbeTests {
 
     private func gate(_ mode: InverseTelecineMode = .auto, live: Bool = false, seekable: Bool = true,
                       codec: AVCodecID = AV_CODEC_ID_MPEG2VIDEO, order: AVFieldOrder = AV_FIELD_TT,
-                      rate: Double? = 30000.0 / 1001.0, height: Int32 = 480) -> TelecineCadenceProbe.Gate {
+                      rate: Double? = 30000.0 / 1001.0, height: Int32 = 480,
+                      h264TakesSoftware: Bool = true, gpu: Bool = true) -> TelecineCadenceProbe.Gate {
         TelecineCadenceProbe.gate(mode: mode, isLive: live, isSeekable: seekable, codecID: codec,
-                                  fieldOrder: order, frameRate: rate, codedHeight: height)
+                                  fieldOrder: order, frameRate: rate, codedHeight: height,
+                                  interlacedH264TakesSoftware: h264TakesSoftware, gpuRunsCadence: gpu)
     }
 
-    @Test("an NTSC DVD frame stream is sampled; everything outside the first scope is not")
+    @Test("interlaced NTSC-rate film candidates are sampled; everything else is not")
     func gateScope() {
         #expect(gate() == .sample)
         #expect(gate(rate: 30) == .sample, "30 fps carries 3:2 film too")
@@ -30,17 +32,34 @@ struct TelecineCadenceProbeTests {
         guard case .skip = gate(seekable: false) else { Issue.record("a sample needs a rewind"); return }
         guard case .skip = gate(rate: 25) else { Issue.record("PAL 2:2 is a follow-up"); return }
         guard case .skip = gate(rate: 59.94) else { Issue.record("not a frame rate 3:2 film lands on"); return }
-        guard case .skip = gate(height: 1080) else { Issue.record(".auto is SD only"); return }
+        guard case .skip = gate(height: 1080, gpu: false) else { Issue.record("HD needs the GPU filters"); return }
+        #expect(gate(gpu: false) == .sample, "SD runs on the CPU filters too")
         guard case .skip = gate(order: AV_FIELD_PROGRESSIVE) else { Issue.record("declared progressive"); return }
-        guard case .skip = gate(codec: AV_CODEC_ID_VC1) else { Issue.record(".auto is MPEG-2 only"); return }
-        guard case .skip = gate(codec: AV_CODEC_ID_H264) else { Issue.record("H.264 can route native"); return }
+        guard case .skip = gate(codec: AV_CODEC_ID_H264, h264TakesSoftware: false) else {
+            Issue.record("H.264 on the native route")
+            return
+        }
+        guard case .skip = gate(codec: AV_CODEC_ID_MPEG4) else { Issue.record("not a sampled codec"); return }
     }
 
-    @Test("force skips the sample, but never on a codec that can route native or a non-NTSC rate")
+    @Test("HD and interlaced VC-1 and H.264 are sampled (AE#1348)",
+          arguments: [AV_CODEC_ID_MPEG2VIDEO, AV_CODEC_ID_VC1, AV_CODEC_ID_H264], [480, 1080] as [Int32])
+    func gateHD(codec: AVCodecID, height: Int32) {
+        #expect(gate(codec: codec, height: height) == .sample)
+        guard case .skip = gate(live: true, codec: codec, height: height) else { Issue.record("live"); return }
+        guard case .skip = gate(codec: codec, rate: 25, height: height) else { Issue.record("PAL"); return }
+    }
+
+    @Test("force needs the software route and an NTSC rate, nothing else")
     func gateForce() {
         #expect(gate(.force) == .force)
         #expect(gate(.force, live: true, seekable: false, codec: AV_CODEC_ID_VC1, height: 1080) == .force)
-        guard case .skip = gate(.force, codec: AV_CODEC_ID_H264) else { Issue.record("H.264"); return }
+        #expect(gate(.force, codec: AV_CODEC_ID_H264, height: 1080) == .force)
+        guard case .skip = gate(.force, codec: AV_CODEC_ID_H264, h264TakesSoftware: false) else {
+            Issue.record("H.264 on the native route")
+            return
+        }
+        guard case .skip = gate(.force, codec: AV_CODEC_ID_HEVC) else { Issue.record("HEVC"); return }
         guard case .skip = gate(.force, rate: 25) else { Issue.record("25 fps"); return }
     }
 
@@ -86,7 +105,30 @@ struct TelecineCadenceProbeTests {
         #expect(analyzer.finalDecision().0 == .video)
     }
 
-    // MARK: - The whole probe on MPEG-2 clips
+    @Test("above SD the sampler judges the middle quarter, with both planes on their own field parity (AE#1348)")
+    func middleQuarterKeepsParity() throws {
+        var frame = av_frame_alloc()
+        defer { av_frame_free(&frame) }
+        let f = try #require(frame)
+        f.pointee.width = 1920
+        f.pointee.height = 1080
+        f.pointee.format = AV_PIX_FMT_YUV420P.rawValue
+        try #require(av_frame_get_buffer(f, 0) >= 0)
+        var part = TelecineCadenceSampler.middleQuarter(of: f)
+        defer { av_frame_free(&part) }
+        let q = try #require(part)
+        #expect(q.pointee.width == 960)
+        #expect(q.pointee.height == 540)
+        let lumaOffset = try #require(q.pointee.data.0) - #require(f.pointee.data.0)
+        let chromaOffset = try #require(q.pointee.data.1) - #require(f.pointee.data.1)
+        let lumaRow = lumaOffset / Int(f.pointee.linesize.0), chromaRow = chromaOffset / Int(f.pointee.linesize.1)
+        #expect(lumaRow == 268)
+        #expect(chromaRow == 134)
+        #expect(lumaRow % 2 == 0 && chromaRow % 2 == 0)
+        #expect(f.pointee.width == 1920, "the caller's frame stays whole")
+    }
+
+    // MARK: - The whole probe on small clips
 
     private func open(_ data: Data) throws -> Demuxer {
         let demuxer = Demuxer()
@@ -121,6 +163,15 @@ struct TelecineCadenceProbeTests {
         let verdict = try probe(TelecineCadenceFixtures.telecinedFilm)
         #expect(verdict.isFilm, "\(verdict)")
         #expect(verdict.report.decided >= TelecineCadenceAnalyzer.decidedWindow)
+    }
+
+    @Test("hard-telecined H.264 decides film, and the sample reports what it saw (AE#1348)")
+    func telecinedH264ClipIsFilm() throws {
+        let verdict = try probe(TelecineCadenceFixtures.telecinedFilmH264)
+        #expect(verdict.isFilm, "\(verdict)")
+        #expect(verdict.report.sawInterlacedFrame)
+        #expect(verdict.report.evidence.contains("cycles of 5 ["))
+        #expect(verdict.report.evidence.contains("cycles of 6 ["))
     }
 
     @Test("interlaced video never decides film")

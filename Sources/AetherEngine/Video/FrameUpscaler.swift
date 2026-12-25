@@ -345,12 +345,21 @@ final class FrameUpscaler: @unchecked Sendable {
 
     /// The zoom the bound view applies to the picture, nil for none. The next frame switches the stage:
     /// to one Lanczos pass from the visible window while there is a zoom, back to the whole-frame stage
-    /// when it ends. Each windowed frame carries its window (`UpscaleWindowTag`), so the renderer can
+    /// when it ends. A line-art or ML stage stays whole (`windowsUnderZoom`). Each windowed frame carries its window (`UpscaleWindowTag`), so the renderer can
     /// lay the layer out to it from the frame on that the window applies to.
     func setWindowRequest(_ request: UpscaleWindowRequest?) {
         processLock.lock()
         windowRequest = request
         processLock.unlock()
+    }
+
+    /// Whether the stage cuts a window under a zoom, or may once it is built: a fallback from line art builds
+    /// Lanczos off this thread, and its first frame already follows the request it finds.
+    var windowsUnderZoom: Bool {
+        processLock.lock(); defer { processLock.unlock() }
+        guard !isDisabled, !windowRefused else { return false }
+        guard let stage else { return true }
+        return stage.plan.scaler == .lanczos
     }
 
     /// The overrun budget per frame, from the live frame interval.
@@ -1021,9 +1030,13 @@ final class FrameUpscaler: @unchecked Sendable {
     /// `processLock` held, before the frame is encoded. A windowed stage builds in a few milliseconds
     /// (Lanczos taps, kernels already compiled), so it is built on this thread; the whole-frame stage stays
     /// built beside it (`parkedStage`).
+    ///
+    /// Only a Lanczos stage is windowed: the window is a Lanczos pass, and under line art or the ML pass it
+    /// would trade the scaler the title asked for against a sharper zoom. Those keep the whole frame and the
+    /// compositor zooms it.
     private func applyWindow(input: CVPixelBuffer, picture: PictureRegion) {
         guard let current = stage else { return }
-        let wanted: UpscalePlan? = windowRefused ? nil : windowRequest.flatMap { request in
+        let wanted: UpscalePlan? = windowRefused || current.plan.scaler != .lanczos ? nil : windowRequest.flatMap { request in
             let sar = Self.pixelAspectRatio(of: input)
             let display = CGSize(width: initialPlan.displayWidth, height: initialPlan.displayHeight)
             return UpscaleRouteDecision.windowPlan(

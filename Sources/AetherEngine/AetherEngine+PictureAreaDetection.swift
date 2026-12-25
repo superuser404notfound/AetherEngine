@@ -50,8 +50,8 @@ extension AetherEngine {
     /// spare the load a survey whose answer could never be declared.
     private func pictureAreaSurveySkipReason(isLive: Bool, demuxer: Demuxer?) -> String? {
         if isLive { return "live" }
-        // A second reader seeking 24 times is the parallel traffic these origins punish; same rule as the
-        // Atmos confirmation pass.
+        // A second reader seeking dozens of times is the parallel traffic these origins punish; same rule
+        // as the Atmos confirmation pass.
         if isSourceSeekable == false { return "the source cannot seek" }
         if let reason = Self.atmosConfirmationDeclineReason(
             originSerial: !isCustomSource && loadedURL.map { OriginRequestBudget.shared.requiresSerialRequests($0) } == true,

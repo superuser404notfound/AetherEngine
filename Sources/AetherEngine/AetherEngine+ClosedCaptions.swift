@@ -15,15 +15,24 @@ import AetherLibavutil
 /// The engine mirrors that snapshot into `subtitleCues` while the CC track is the active subtitle.
 ///
 /// Because the tap holds the full buffer, enabling CC mid-playback shows captions instantly (mirror the
-/// snapshot, no producer restart), and a seek that re-pumps an overlapping region can't create duplicate
-/// cues (the single buffer owns them). `makeProducer` re-threads the observer onto every restart, so it
+/// snapshot, no producer restart). `makeProducer` re-threads the observer onto every restart, so it
 /// survives seek/reload/wedge with no second connection.
 ///
+/// AE#1380: the tap is the only reader captions have, and a segment served from the cache is never
+/// read again, so a cue dropped here is gone. A seek therefore drops nothing. Each producer opens a
+/// new run (`beginRun`), which resets the decoder and keeps the cues.
+///
 /// 608 is field-1 / CC1 only (see `CEA608Decoder`). CEA-708 services are decoded by `CEA708Decoder`
-/// when `preference` asks for them, each into a cue buffer of its own. Decode state is guarded by an
+/// when `preference` asks for them, each into a timeline of its own. Decode state is guarded by an
 /// internal lock (the restart path can briefly overlap two pumps on one tap); `@unchecked Sendable` for
 /// the observer-closure boundary. Snapshot publication hops to the MainActor.
 final class ClosedCaptionTap: @unchecked Sendable {
+    /// What one producer feeds. The tap refuses it once a later producer started.
+    struct Feed: Sendable {
+        var packet: (@Sendable (UnsafePointer<AVPacket>, AVRational) -> Void)?
+        var a53: (@Sendable ([CCDataParser.CCTriplet], Int64, Int64, AVRational) -> Void)?
+    }
+
     private weak var engine: AetherEngine?
     /// Id of the main caption track: the demuxable stream's index, or
     /// `AetherEngine.a53ClosedCaptionTrackID` for captions inside the video.
@@ -36,7 +45,7 @@ final class ClosedCaptionTap: @unchecked Sendable {
     /// the restart path abandons an old pump after a 5 s join timeout (`HLSVideoEngine.performRestart`), so an
     /// abandoned old pump can briefly overlap the new one calling into the same tap. The lock keeps `decoder`
     /// (not thread-safe) and the cue buffer memory-safe under that overlap, mirroring `NativeSubtitleCueStore`
-    /// (#55). Worst case during the rare overlap is a few garbled cues that self-correct on the next reset/EOC.
+    /// (#55). What such a pump still delivers is refused by its run (`beginRun`).
     private let lock = NSLock()
 
     private let decoder = CEA608Decoder()
@@ -44,38 +53,33 @@ final class ClosedCaptionTap: @unchecked Sendable {
     private let decoder708 = CEA708Decoder()
     private var lastPTS: Double = -1
 
-    /// The cues of one caption track. Guarded by `lock`.
-    private struct CueBuffer {
-        var cues: [SubtitleCue] = []
-        var openCueID: Int?
-        var nextID = 0
-    }
+    /// Cues and the stretches read for them, guarded by `lock`. Only the c608 route keeps coverage.
+    private var harvest = ClosedCaptionHarvest()
 
-    /// One buffer per track the tap feeds, by track id: the main track, and one per 708 service that
-    /// has a track of its own. Guarded by `lock`.
-    private var buffers: [Int32: CueBuffer] = [:]
-
-    /// Keep this many seconds of decoded cues behind the furthest-decoded caption (the producer runs
-    /// ahead of the playhead, so this window comfortably covers the visible region in both directions).
-    private static let retentionSeconds: Double = 180
-    /// Provisional dwell for a caption with no explicit end yet; trimmed by the next caption/erase.
-    private static let provisionalDwell: Double = 12
     /// `.prefer708`: how long 708 service 1 may write no text before 608 feeds the main track again.
     /// Short enough that an advert break without 708 loses a few seconds of captions at most, long
     /// enough that 608 does not cut in between two captions of a 708 service that is alive.
     static let cea708FallbackSeconds: Double = 5
 
-    /// Monotonic snapshot sequence, shared by every track of the tap. The MainActor hops are
-    /// unstructured Tasks with no ordering guarantee, so a burst of rapid publishes (fast initial pump)
-    /// could land a STALE snapshot after a fresh one and overwrite it, captions then render with
-    /// un-trimmed provisional ends (too early / back-to-back). The engine drops any snapshot whose seq
-    /// is older than the last it applied for the same track.
+    /// #98: the native rendition's store. Filled here rather than from the MainActor, so a `.vtt`
+    /// request never sees a stretch as read before its cues are in. Set before the producer starts.
+    var nativeStore: NativeSubtitleCueStore?
+
+    /// A live source's clock can restart, so a jump back in time there is new content.
+    private let isLive: Bool
+
+    /// Monotonic snapshot sequence. The MainActor hops are unstructured Tasks with no ordering guarantee;
+    /// the engine drops any snapshot whose seq is older than the last it applied for the same track.
     private var publishSeq = 0
-    /// Set from the MainActor on `seek()`; consumed on the next ingest to drop decoder + buffer state at a
-    /// known discontinuity. A plain `Bool` write/read across threads is benign here, at worst a reset is
-    /// applied one packet late. Preferred over a wall-clock PTS-gap heuristic, which false-fires on the
-    /// long no-caption gaps (silence / music) that are normal for a sparse caption track.
-    private var resetRequested = false
+    /// One hop carries whatever is newest when it runs. The buffer holds the whole session, and a pump
+    /// filling the cache at full speed would otherwise queue a copy of it per caption.
+    private var publishQueued = false
+    /// Tracks whose cues changed since the last hop.
+    private var unpublishedTracks: Set<Int32> = []
+
+    /// Which producer is feeding. A restart gives up on an old pump after a join timeout, so one can
+    /// still deliver packets, and its cues would now stay for the session.
+    private var run = 0
 
     /// #131 A53 mode (`ccStreamIndex == AetherEngine.a53ClosedCaptionTrackID`): triplets come from
     /// video-packet SEI (producer path, decode order) or decoded-frame side data (SW path,
@@ -85,15 +89,15 @@ final class ClosedCaptionTap: @unchecked Sendable {
     /// Track ids already reported to the engine for its track list. Never cleared: a track stays in
     /// the menu once it has shown real data.
     private var surfacedTracks: Set<Int32> = []
-    /// `.prefer708`: whether 708 fed the main track's last cue. nil until the first cue. For the log.
-    private var mainTrackFedBy708: Bool?
     /// Whether 708 service 1 fed the main track's last cue. Read by a reload before the teardown,
     /// to know which format the viewer was reading on the main track.
-    var mainTrackIsFedBy708: Bool { lock.withLock { mainTrackFedBy708 == true } }
+    var mainTrackIsFedBy708: Bool { lock.withLock { harvest.mainTrackFedBy708 == true } }
 
-    init(engine: AetherEngine, ccStreamIndex: Int32, preference: EmbeddedClosedCaptionPreference = .prefer608) {
+    init(engine: AetherEngine, ccStreamIndex: Int32, isLive: Bool = false,
+         preference: EmbeddedClosedCaptionPreference = .prefer608) {
         self.engine = engine
         self.ccStreamIndex = ccStreamIndex
+        self.isLive = isLive
         self.preference = preference
     }
 
@@ -109,7 +113,11 @@ final class ClosedCaptionTap: @unchecked Sendable {
     /// engine gets its copies through `updateClosedCaptionCues`.
     func cues(forTrack track: Int32) -> [SubtitleCue] {
         lock.lock(); defer { lock.unlock() }
-        return buffers[track]?.cues ?? []
+        return cuesLocked(track)
+    }
+
+    private func cuesLocked(_ track: Int32) -> [SubtitleCue] {
+        track == ccStreamIndex ? harvest.timeline.cues : harvest.services[track]?.cues ?? []
     }
 
     /// Ids of the tracks the tap has reported to the engine's track list, ascending.
@@ -118,29 +126,74 @@ final class ClosedCaptionTap: @unchecked Sendable {
         return surfacedTracks.sorted()
     }
 
-    /// Drop decoder + cue-buffer state on the next ingest. Called from `seek()` so a scrub starts clean.
-    func requestReset() {
-        lock.lock(); resetRequested = true; lock.unlock()
+    /// A producer is about to feed this tap, reading from `anchorSeconds` (nil when the source has no
+    /// plan). The number goes with everything it delivers.
+    @discardableResult
+    func beginRun(at anchorSeconds: Double?) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        run += 1
+        beginRunLocked()
+        if !isLive {
+            lastPTS = -1
+            if let anchorSeconds { harvest.coverage.noteAnchor(.pump, at: anchorSeconds) }
+            // Before the first packet: a `.vtt` asked for right after a seek has to wait for this run.
+            nativeStore?.replaceCues(nil, coverage: harvest.coverage)
+        }
+        return run
     }
 
-    /// Drop every decoder's state and every track's cues. Caller holds `lock`.
-    private func resetDecodeStateLocked() {
+    /// `beginRun`, as the observers a producer takes.
+    func beginFeed(at anchorSeconds: Double?) -> Feed {
+        let run = beginRun(at: anchorSeconds)
+        guard ccStreamIndex == Int32(AetherEngine.a53ClosedCaptionTrackID) else {
+            return Feed(packet: { [weak self] packet, tb in self?.ingest(packet, timeBase: tb, run: run) })
+        }
+        return Feed(a53: { [weak self] triplets, pts, dts, tb in
+            guard pts != Int64.min, tb.num > 0, tb.den > 0 else { return }
+            let scale = Double(tb.num) / Double(tb.den)
+            self?.ingestA53(triplets, ptsSeconds: Double(pts) * scale,
+                            dtsSeconds: dts != Int64.min ? Double(dts) * scale : nil, run: run)
+        })
+    }
+
+    /// The software host moved its one reader and dropped every frame of the old position. The cues
+    /// stay, on live too: a rewind there reads the same stretch of the same clock again.
+    func beginRunAfterSoftwareSeek() {
+        lock.lock(); defer { lock.unlock() }
+        beginRunLocked()
+        lastPTS = -1
+    }
+
+    private func beginRunLocked() {
+        reorder.reset()
+        resetDecodersLocked()
+        harvest.beginRun()
+    }
+
+    private func resetDecodersLocked() {
         decoder.reset()
         assembler.reset()
         decoder708.reset()
-        for id in buffers.keys {
-            buffers[id]?.cues.removeAll(keepingCapacity: true)
-            buffers[id]?.openCueID = nil
-        }
     }
 
-    /// Consume a pending seek reset: drop decoder, cue-buffer, and reorder state at a known
-    /// discontinuity so a scrub starts clean. Caller holds `lock`.
-    private func consumeResetIfRequestedLocked() {
-        guard resetRequested else { return }
-        resetRequested = false
-        reorder.reset()
-        resetDecodeStateLocked()
+    /// The captions of the segments a stopped session parked, for the session that adopts them.
+    func harvestForParking() -> ClosedCaptionHarvest {
+        lock.lock(); defer { lock.unlock() }
+        var parked = harvest
+        parked.preference = preference
+        return parked
+    }
+
+    func adopt(_ parked: ClosedCaptionHarvest) {
+        lock.lock(); defer { lock.unlock() }
+        harvest = parked.moved(to: preference)
+        harvest.beginRun()
+        nativeStore?.replaceCues(harvest.timeline.cues, coverage: harvest.coverage)
+        publishLocked(harvest.tracks(main: ccStreamIndex))
+        // The new pump may never meet another caption, and a synthetic track is only listed once one is seen.
+        for track in harvest.tracks(main: ccStreamIndex) where !cuesLocked(track).isEmpty {
+            surfaceLocked(track: track)
+        }
     }
 
     /// The pairs the tap decodes out of a triplet list: 608 field 1 always, and the 708 packet
@@ -153,25 +206,23 @@ final class ClosedCaptionTap: @unchecked Sendable {
         }
     }
 
-    /// Shared decode feed at a known presentation PTS; returns the ids of the tracks whose cue buffer
-    /// changed. A backward PTS jump means the producer re-anchored (live reopen / restart): drop stale
-    /// decoder state AND the cue buffers so the old region can't bleed across the cut (or duplicate
-    /// when the new region is re-pumped). A forward PTS gap is NOT treated as a seek; it's a normal
-    /// silence/music gap in a sparse caption track. Caller holds `lock`.
+    /// Shared decode feed at a known presentation PTS; returns the ids of the tracks whose cues changed.
+    /// A backward PTS jump nobody announced means the source's timestamps restarted (live reopen, a
+    /// chunk seam): the buffered cues belong to another clock and go. A forward PTS gap is NOT treated
+    /// as a seek; it's a normal silence/music gap in a sparse caption track. Caller holds `lock`.
     private func feedLocked(pairs: [A53ReorderBuffer.Pair], pts: Double) -> Set<Int32> {
+        var changed: Set<Int32> = []
         if lastPTS >= 0, pts < lastPTS - 1.0 {
-            resetDecodeStateLocked()
+            changed = harvest.tracks(main: ccStreamIndex).filter { !cuesLocked($0).isEmpty }
+            resetDecodersLocked()
+            harvest.removeAll()
         }
         lastPTS = pts
-        var changed: Set<Int32> = []
         for p in pairs {
             if p.type == 0 {
                 for action in decoder.feed(p.d0, p.d1) {
                     guard admits608Locked(action, at: pts) else { continue }
-                    switch action {
-                    case .display(let text): applyLocked(text: text, pts: pts, track: ccStreamIndex)
-                    case .clear: applyLocked(text: nil, pts: pts, track: ccStreamIndex)
-                    }
+                    harvest.timeline.apply(action, pts: pts)
                     changed.insert(ccStreamIndex)
                 }
             } else if let packet = assembler.push(type: p.type, p.d0, p.d1) {
@@ -186,17 +237,17 @@ final class ClosedCaptionTap: @unchecked Sendable {
                 // While 608 holds the main track, a 708 clear has nothing of its own to clear: it
                 // would blank the 608 caption on screen. Seen when 708 returns after a gap: the
                 // sequence break deletes the (empty) windows before any 708 text arrives.
-                if event.action == .clear, mainTrackFedBy708 == false { continue }
+                if event.action == .clear, harvest.mainTrackFedBy708 == false { continue }
                 noteMainTrackSourceLocked(is708: true)
             }
             switch event.action {
-            case .display(let text): applyLocked(text: text, pts: event.pts, track: track)
-            case .clear: applyLocked(text: nil, pts: event.pts, track: track)
+            case .display(let text): showLocked(text, at: event.pts, track: track)
+            case .clear: showLocked(nil, at: event.pts, track: track)
             }
             changed.insert(track)
         }
         for service in decoder708.servicesWithText {
-            surfaceLocked(track: trackID(forService: service), service: service)
+            surfaceLocked(track: trackID(forService: service))
         }
         return changed
     }
@@ -210,7 +261,7 @@ final class ClosedCaptionTap: @unchecked Sendable {
     private func admits608Locked(_ action: CEA608Decoder.Action, at pts: Double) -> Bool {
         guard preference == .prefer708 else { return true }
         if let last708 = decoder708.lastTextPTS(service: 1), pts - last708 <= Self.cea708FallbackSeconds {
-            return action == .clear && mainTrackFedBy708 == false
+            return action == .clear && harvest.mainTrackFedBy708 == false
         }
         noteMainTrackSourceLocked(is708: false)
         return true
@@ -218,10 +269,20 @@ final class ClosedCaptionTap: @unchecked Sendable {
 
     /// Log which format feeds the main track when it changes (`.prefer708` only). Caller holds `lock`.
     private func noteMainTrackSourceLocked(is708: Bool) {
-        guard preference == .prefer708, mainTrackFedBy708 != is708 else { return }
-        mainTrackFedBy708 = is708
+        guard preference == .prefer708, harvest.mainTrackFedBy708 != is708 else { return }
+        harvest.mainTrackFedBy708 = is708
         EngineLog.emit("[AetherEngine] closed captions: main track fed by "
                        + (is708 ? "CEA-708 service 1" : "CEA-608 (no CEA-708 text)"), category: .engine)
+    }
+
+    /// One display change of a track: `text` is the caption now showing, nil when the screen was
+    /// cleared. Caller holds `lock`.
+    private func showLocked(_ text: String?, at pts: Double, track: Int32) {
+        if track == ccStreamIndex {
+            harvest.timeline.show(text, at: pts)
+        } else {
+            harvest.services[track, default: ClosedCaptionTimeline()].show(text, at: pts)
+        }
     }
 
     /// #131 lazy track surfacing: the first non-null field-1 pair (parity bits stripped) proves a
@@ -230,19 +291,19 @@ final class ClosedCaptionTap: @unchecked Sendable {
         pairs.contains { $0.type == 0 && (($0.d0 & 0x7F) != 0 || ($0.d1 & 0x7F) != 0) }
     }
 
-    /// Report a track to the engine's track list, once. `service` is nil for the main track on 608
-    /// data. The main track of a demuxable caption stream is already in the list. Caller holds `lock`.
-    private func surfaceLocked(track: Int32, service: Int?) {
-        guard !surfacedTracks.contains(track) else { return }
-        surfacedTracks.insert(track)
-        guard track != ccStreamIndex || track == Int32(AetherEngine.a53ClosedCaptionTrackID) else { return }
-        let dedicatedService = track == ccStreamIndex ? nil : service
+    /// Report a track to the engine's track list, once. The main track of a demuxable caption stream
+    /// is already in the list. Caller holds `lock`.
+    private func surfaceLocked(track: Int32) {
+        guard surfacedTracks.insert(track).inserted else { return }
+        let isMain = track == ccStreamIndex
+        guard !isMain || track == Int32(AetherEngine.a53ClosedCaptionTrackID) else { return }
         Task { @MainActor [weak engine, weak self] in
             guard let self else { return }
-            if let dedicatedService {
-                engine?.notifyCEA708ServiceDetected(dedicatedService, from: self)
-            } else {
+            if isMain {
                 engine?.notifyA53CaptionsDetected(from: self)
+            } else {
+                engine?.notifyCEA708ServiceDetected(
+                    Int(track) - AetherEngine.cea708ClosedCaptionTrackIDBase, from: self)
             }
         }
     }
@@ -250,17 +311,17 @@ final class ClosedCaptionTap: @unchecked Sendable {
     /// Caller holds `lock`. Fires the engine's synthetic-track surfacing exactly once.
     private func detectCaptionDataLocked(_ pairs: [A53ReorderBuffer.Pair]) {
         guard !surfacedTracks.contains(ccStreamIndex), Self.containsRealCaptionData(pairs) else { return }
-        surfaceLocked(track: ccStreamIndex, service: nil)
+        surfaceLocked(track: ccStreamIndex)
     }
 
     /// #131 producer-path ingest: decode-order SEI triplet groups, reordered to presentation order
     /// before decode (see `A53ReorderBuffer`). Runs on the producer pump thread.
-    func ingestA53(_ triplets: [CCDataParser.CCTriplet], ptsSeconds: Double, dtsSeconds: Double?) {
+    func ingestA53(_ triplets: [CCDataParser.CCTriplet], ptsSeconds: Double, dtsSeconds: Double?, run: Int) {
         let pairs = pairs(from: triplets)
         guard !pairs.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }
-        consumeResetIfRequestedLocked()
+        guard run == self.run else { return }
         detectCaptionDataLocked(pairs)
         let ready = reorder.insert(pts: ptsSeconds, pairs: pairs, dts: dtsSeconds)
         if reorder.overflowed, !reorderOverflowLogged {
@@ -272,7 +333,7 @@ final class ClosedCaptionTap: @unchecked Sendable {
         for group in ready {
             changed.formUnion(feedLocked(pairs: group.pairs, pts: group.pts))
         }
-        publishLocked(changed, referencePTS: lastPTS)
+        publishLocked(changed)
     }
 
     /// #131 SW-path ingest: decoded frames arrive in presentation order; bypasses the reorder
@@ -282,74 +343,56 @@ final class ClosedCaptionTap: @unchecked Sendable {
         guard !pairs.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }
-        consumeResetIfRequestedLocked()
         detectCaptionDataLocked(pairs)
-        publishLocked(feedLocked(pairs: pairs, pts: ptsSeconds), referencePTS: ptsSeconds)
+        publishLocked(feedLocked(pairs: pairs, pts: ptsSeconds))
     }
 
     /// Called on the producer pump thread for each CC-stream packet.
-    func ingest(_ packet: UnsafePointer<AVPacket>, timeBase tb: AVRational) {
+    func ingest(_ packet: UnsafePointer<AVPacket>, timeBase tb: AVRational, run: Int) {
         let pairs = pairs(from: CCDataParser.parseCCDataTriplets(packet: packet))
-        guard !pairs.isEmpty else { return }
 
         // Parsing above touches only the packet; everything below mutates shared decode state.
         lock.lock()
         defer { lock.unlock() }
+        guard run == self.run else { return }
 
         let raw = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
         let pts: Double
         if raw != Int64.min, tb.num > 0, tb.den > 0 {
             pts = Double(raw) * Double(tb.num) / Double(tb.den)
+        } else if lastPTS >= 0 {
+            pts = lastPTS
         } else {
-            pts = lastPTS >= 0 ? lastPTS : 0
-        }
-
-        consumeResetIfRequestedLocked()
-        publishLocked(feedLocked(pairs: pairs, pts: pts), referencePTS: pts)
-    }
-
-    /// Put one display change into a track's cue buffer: `text` is the caption now showing, nil when
-    /// the screen was cleared. Caller holds `lock`.
-    private func applyLocked(text: String?, pts: Double, track: Int32) {
-        var buffer = buffers[track] ?? CueBuffer()
-        defer { buffers[track] = buffer }
-        // Close the currently-displayed caption at this PTS.
-        if let id = buffer.openCueID, let idx = buffer.cues.firstIndex(where: { $0.id == id }) {
-            let c = buffer.cues[idx]
-            if c.endTime > pts, c.startTime <= pts {
-                buffer.cues[idx] = c.with(endTime: pts)
-            }
-            buffer.openCueID = nil
-        }
-        guard let text, !text.isEmpty else { return }
-        // Dedupe: an in-buffer re-decode of the same caption adopts the existing cue instead of stacking.
-        if let existing = buffer.cues.first(where: { abs($0.startTime - pts) < 0.10 && $0.text == text }) {
-            buffer.openCueID = existing.id
             return
         }
-        let id = buffer.nextID
-        buffer.nextID += 1
-        let cue = SubtitleCue(id: id, startTime: pts, endTime: pts + Self.provisionalDwell, body: .text(text))
-        buffer.cues.insert(cue, at: AetherEngine.upperBoundByStartTime(cue.startTime, in: buffer.cues))
-        buffer.openCueID = id
+
+        let changed = pairs.isEmpty ? [] : feedLocked(pairs: pairs, pts: pts)
+        if !isLive { harvest.coverage.noteReach(.pump, through: pts) }
+        nativeStore?.replaceCues(changed.contains(ccStreamIndex) ? harvest.timeline.cues : nil,
+                                 coverage: isLive ? nil : harvest.coverage)
+        publishLocked(changed)
     }
 
-    /// Prune and publish the buffers that changed. Caller holds `lock`.
-    private func publishLocked(_ changed: Set<Int32>, referencePTS: Double) {
-        for track in changed.sorted() {
-            guard var buffer = buffers[track] else { continue }
-            let cutoff = referencePTS - Self.retentionSeconds
-            if cutoff > 0 {
-                buffer.cues.removeAll { $0.endTime < cutoff && $0.id != buffer.openCueID }
-                buffers[track] = buffer
-            }
-            publishSeq += 1
-            let snapshot = buffer.cues
-            let seq = publishSeq
-            Task { @MainActor [weak engine, weak self] in
-                guard let self else { return }
-                engine?.updateClosedCaptionCues(snapshot, seq: seq, ccStreamIndex: track, from: self)
-            }
+    /// Caller holds `lock`.
+    private func publishLocked(_ changed: Set<Int32>) {
+        guard !changed.isEmpty else { return }
+        unpublishedTracks.formUnion(changed)
+        publishSeq += 1
+        guard !publishQueued else { return }
+        publishQueued = true
+        Task { @MainActor [weak self] in self?.deliverSnapshot() }
+    }
+
+    @MainActor
+    private func deliverSnapshot() {
+        lock.lock()
+        publishQueued = false
+        let snapshots = unpublishedTracks.sorted().map { ($0, cuesLocked($0)) }
+        unpublishedTracks.removeAll()
+        let seq = publishSeq
+        lock.unlock()
+        for (track, cues) in snapshots {
+            engine?.updateClosedCaptionCues(cues, seq: seq, ccStreamIndex: track, from: self)
         }
     }
 }
@@ -365,7 +408,7 @@ extension AetherEngine {
 
     /// Synthetic `TrackInfo.id` for A53/SEI-embedded captions (#131): no AVStream exists for them.
     /// Far above any real stream index, below `externalSubtitleTrackIDBase`.
-    public nonisolated static let a53ClosedCaptionTrackID = 99_608
+    nonisolated public static let a53ClosedCaptionTrackID = 99_608
 
     /// Base of the synthetic `TrackInfo.id`s for CEA-708 caption services inside the video: service
     /// N (1 to 63) is this plus N, with codec `eia_708`. Under `EmbeddedClosedCaptionPreference.prefer708`
@@ -424,7 +467,6 @@ extension AetherEngine {
         closedCaptionTap = nil
         ccCueSnapshots = [:]
         ccLastSnapshotSeqs = [:]
-        ccNativeStore = nil
         let base = Self.cea708ClosedCaptionTrackIDBase
         switch preference {
         case .both: break
@@ -503,26 +545,27 @@ extension AetherEngine {
         // observer, silently dropping captions after the reload.
         if let ccTrack = demuxableClosedCaptionTrack {
             let idx = Int32(ccTrack.id)
-            let tap = ClosedCaptionTap(engine: self, ccStreamIndex: idx, preference: preference)
+            let tap = ClosedCaptionTap(engine: self, ccStreamIndex: idx, isLive: loadedOptions.isLive,
+                                       preference: preference)
             closedCaptionTap = tap
+            wireRuns(of: tap, to: session)
             session.closedCaptionStreamIndexForSession = idx
-            session.closedCaptionObserverForSession = { [weak tap] packet, tb in
-                tap?.ingest(packet, timeBase: tb)
-            }
             EngineLog.emit("[AetherEngine] CC tap armed on source stream=\(idx)", category: .engine)
             return
         }
         let tap = ClosedCaptionTap(engine: self, ccStreamIndex: Int32(Self.a53ClosedCaptionTrackID),
-                                   preference: preference)
+                                   isLive: loadedOptions.isLive, preference: preference)
         closedCaptionTap = tap
-        session.a53CaptionObserverForSession = { [weak tap] triplets, pts, dts, tb in
-            guard pts != Int64.min, tb.num > 0, tb.den > 0 else { return }
-            let scale = Double(tb.num) / Double(tb.den)
-            tap?.ingestA53(triplets, ptsSeconds: Double(pts) * scale,
-                           dtsSeconds: dts != Int64.min ? Double(dts) * scale : nil)
-        }
+        wireRuns(of: tap, to: session)
         EngineLog.emit("[AetherEngine] A53 SEI caption tap armed (synthetic id \(Self.a53ClosedCaptionTrackID), "
                        + "preference \(preference.rawValue))", category: .engine)
+    }
+
+    private func wireRuns(of tap: ClosedCaptionTap, to session: HLSVideoEngine) {
+        session.closedCaptionFeedForSession = { [weak tap] anchor in tap?.beginFeed(at: anchor) ?? .init() }
+        // Held strongly: the parking asks once the pump is done, when the engine may be on its next tap.
+        session.closedCaptionHarvestForParking = { [tap] in tap.harvestForParking() }
+        session.onParkedClosedCaptions = { [weak tap] in tap?.adopt($0) }
     }
 
     /// Receive the tap's latest cue snapshot for one caption track (off the pump thread). Drops
@@ -539,10 +582,6 @@ extension AetherEngine {
         guard seq > ccLastSnapshotSeqs[ccStreamIndex, default: 0] else { return }
         ccLastSnapshotSeqs[ccStreamIndex] = seq
         ccCueSnapshots[ccStreamIndex] = snapshot
-        // #98: keep the native rendition store current with the full tap buffer (replaceCues handles
-        // roll-up end-time updates), independent of which subtitle is actively selected, so the
-        // rendition is ready the moment the user selects 608. The store belongs to the main track.
-        if ccStreamIndex == tap.ccStreamIndex { ccNativeStore?.replaceCues(snapshot) }
         guard isSubtitleActive(for: .primary), activeEmbeddedSubtitleStreamIndex == ccStreamIndex else { return }
         subtitleCues = snapshot
     }

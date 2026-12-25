@@ -139,7 +139,8 @@ enum BitstreamOutput {
         #endif
     }
 
-    /// Whether every output port is HDMI: on any other route the bursts would play as noise.
+    /// Whether every output port is HDMI: on any other route the bursts would play as noise. Asks the audio
+    /// server, so off the main actor only (AE#1287); on it, `lastKnownRouteIsHDMI`.
 
     static var routeIsHDMI: Bool {
         #if os(tvOS)
@@ -147,6 +148,24 @@ enum BitstreamOutput {
         return !outputs.isEmpty && outputs.allSatisfy { $0.portType == .HDMI }
         #else
         return false
+        #endif
+    }
+
+    /// `routeIsHDMI` from the route cache. A caller that decides whether bursts start or stop awaits
+    /// `refreshRoute` first. The direct read is only for a call before the first read of the process landed.
+    static var lastKnownRouteIsHDMI: Bool {
+        #if os(tvOS)
+        guard let ports = AudioRouteDescription.routeCache.outputPortTypes else { return routeIsHDMI }
+        return AtmosOutputActivator.routeTakesActivator(outputPortTypes: ports)
+        #else
+        return false
+        #endif
+    }
+
+    /// Reads the route for `lastKnownRouteIsHDMI` and returns once it is known.
+    static func refreshRoute() async {
+        #if os(tvOS)
+        await AudioRouteDescription.routeCache.refreshed()
         #endif
     }
 
@@ -208,10 +227,13 @@ enum BitstreamOutput {
         let rate = Int(session.sampleRate.rounded())
         let channels = session.outputNumberOfChannels
         let ready = rate == transport.sampleRate && channels >= transport.channels
-        EngineLog.emit(
-            "[Passthrough] output \(ready ? "ready" : "NOT ready") in \(Int(Date().timeIntervalSince(started) * 1000))ms: "
-            + "rate \(rate) channels \(channels) (asked \(transport)) ports \(session.currentRoute.outputs.map(\.portName))",
-            category: .engine)
+        let took = Int(Date().timeIntervalSince(started) * 1000)
+        AudioRouteDescription.log(category: .engine, read: {
+            "\(AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue))"
+        }) {
+            "[Passthrough] output \(ready ? "ready" : "NOT ready") in \(took)ms: "
+                + "rate \(rate) channels \(channels) (asked \(transport)) ports \($0)"
+        }
         return ready
     }
 

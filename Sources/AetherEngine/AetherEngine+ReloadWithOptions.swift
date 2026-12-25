@@ -143,7 +143,7 @@ extension AetherEngine {
             isCustomSource: isCustomSource, current: loadedOptions, proposed: proposed
         ) {
             EngineLog.emit(
-                "[AetherEngine] upscalesLowResolutionVideo / upscaleScaler / lineArt / upscalesFullHDVideo / ewaLanczos correction refused, \(refusal.rawValue): a custom "
+                "[AetherEngine] upscalesLowResolutionVideo / upscaleScaler / lineArt / upscalesFullHDVideo / ewaLanczos / upscaleYieldsToAtmos correction refused, \(refusal.rawValue): a custom "
                 + "source keeps the route it was loaded with; load() it again with the new option",
                 category: .engine
             )
@@ -356,7 +356,8 @@ public enum SessionReloadRefusal: String, Sendable, Equatable, CustomStringConve
     /// new option. URL sources are not affected: their correction re-runs `load()`.
     case dualLayerRouteNeedsFreshLoad
     /// #846: a correction that turns `upscalesLowResolutionVideo` or `upscalesFullHDVideo` on, or changes
-    /// `upscaleScaler` while the former is on (AE#1039), or `lineArt` while the line-art scaler is chosen (AE#1317), or `ewaLanczos` while a Lanczos plan can run, for a session that plays from a custom `IOReader` source. The route is decided by
+    /// `upscaleScaler` while the former is on (AE#1039), or `lineArt` while the line-art scaler is chosen (AE#1317), or `ewaLanczos` while a Lanczos plan can run,
+    /// or `upscaleYieldsToAtmos` while upscaling is on, for a session that plays from a custom `IOReader` source. The route is decided by
     /// `load()`, which a custom source's in-place rebuild does not re-run, so the change could not take
     /// effect. Call `load()` again with the new option. Turning it off is honoured in place, and URL
     /// sources are not affected: their correction re-runs `load()`.
@@ -586,11 +587,11 @@ enum SessionOptionCorrection {
         return .dualLayerRouteNeedsFreshLoad
     }
 
-    /// Why a correction of `upscalesLowResolutionVideo`, `upscaleScaler`, `lineArt`, `upscalesFullHDVideo` or
-    /// `ewaLanczos` cannot be honored, or nil when it can (#846, AE#1039, AE#1317). A custom source's rebuild
+    /// Why a correction of `upscalesLowResolutionVideo`, `upscaleScaler`, `lineArt`, `upscalesFullHDVideo`,
+    /// `ewaLanczos` or `upscaleYieldsToAtmos` cannot be honored, or nil when it can (#846, AE#1039, AE#1317). A custom source's rebuild
     /// keeps the session's route and plan, so turning either option ON, switching the scaler while the
-    /// low-resolution one stays on, changing `lineArt` while line art runs, or changing `ewaLanczos` while a
-    /// Lanczos plan can run, is refused there;
+    /// low-resolution one stays on, changing `lineArt` while line art runs, changing `ewaLanczos` while a
+    /// Lanczos plan can run, or changing `upscaleYieldsToAtmos` while upscaling is on, is refused there;
     /// turning one off is honored, because the next host simply gets no plan.
     static func upscaleRouteRefusal(
         isCustomSource: Bool, current: LoadOptions, proposed: LoadOptions
@@ -607,7 +608,9 @@ enum SessionOptionCorrection {
         // The plan carries the line-art rung too (AE#1317).
         let switchesLineArt = proposed.upscalesLowResolutionVideo && proposed.upscaleScaler == .lineArt
             && current.lineArt != proposed.lineArt
-        guard turnsOn || switchesScaler || switchesEWA || switchesLineArt else { return nil }
+        let switchesAtmosRule = (proposed.upscalesLowResolutionVideo || proposed.upscalesFullHDVideo)
+            && current.upscaleYieldsToAtmos != proposed.upscaleYieldsToAtmos
+        guard turnsOn || switchesScaler || switchesEWA || switchesLineArt || switchesAtmosRule else { return nil }
         return .upscaleRouteNeedsFreshLoad
     }
 
@@ -669,7 +672,7 @@ enum SessionOptionCorrection {
     static let knownFields: [String] = [
         "sourceDiagnosticsContext",
         "omitCriteriaColorExtensions", "suppressDisplayCriteria", "displayCriteriaOwner", "httpHeaders", "decryption", "nativeVideoFrameDiagnostics", "nativeVideoFrameRecovery", "hostRetriesExhaustedLiveReplay",
-        "keepDvh1TagWithoutDV", "forceDolbyVisionOnNonDVDisplay", "preferHDR10PlusOverForcedDolbyVision", "dolbyVisionHandling", "hdr10PlusHandling", "untaggedVideoColor", "preferDualLayerDolbyVision", "dualLayerRoute", "foldsDolbyVisionFEL", "upscalesLowResolutionVideo", "upscaleScaler", "lineArt", "upscalesFullHDVideo", "ewaLanczos", "videoProcessing", "matchContentEnabled",
+        "keepDvh1TagWithoutDV", "forceDolbyVisionOnNonDVDisplay", "preferHDR10PlusOverForcedDolbyVision", "dolbyVisionHandling", "hdr10PlusHandling", "untaggedVideoColor", "preferDualLayerDolbyVision", "dualLayerRoute", "foldsDolbyVisionFEL", "upscalesLowResolutionVideo", "upscaleScaler", "lineArt", "upscalesFullHDVideo", "ewaLanczos", "upscaleYieldsToAtmos", "videoProcessing", "matchContentEnabled",
         "panelIsInHDRMode", "attemptsHDRMasterOnUnprovenPanel", "panelPresentsDolbyVision",
         "audioBridgeMode", "objectAudioRendering", "rendersDTSXObjectAudio", "audioBitstreamPassthroughCodecs", "audioBitstreamDTSHDHighBitRate", "audioBitstreamDecodesDTSX", "audioBitstreamMediaClock", "legacyBitstreamLossless",
         "stereoPresentation", "declaredPictureArea", "declaresDetectedPictureArea",

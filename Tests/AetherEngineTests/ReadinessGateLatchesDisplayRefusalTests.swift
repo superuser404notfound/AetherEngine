@@ -127,7 +127,7 @@ struct ReadinessGateLatchesDisplayRefusalTests {
     func reducedAttemptRecordsNoRefusal() throws {
         let gate = try functionBody(try engineSource("AetherEngine.swift"),
                                     from: "private func runStartupReadinessGate(")
-        let reduced = try #require(gate.range(of: "if let reducedURL = session.reducedHDRMasterPlaylistURL"))
+        let reduced = try #require(gate.range(of: "let reducedURL = session.reducedHDRMasterPlaylistURL"))
         let fallback = try #require(gate.range(of: "masterFallbackUsed = true"))
         #expect(!gate[reduced.lowerBound..<fallback.lowerBound].contains("noteRefusal()"))
         #expect(gate.contains("refusal == nil || session.masterCarriesSupplementalCodecs"))

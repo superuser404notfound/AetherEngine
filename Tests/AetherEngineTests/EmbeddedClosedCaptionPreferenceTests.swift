@@ -220,6 +220,7 @@ struct EmbeddedClosedCaptionPreferenceTests {
         var decodeOrder = [0]
         for anchor in stride(from: 3, to: pictures.count, by: 3) { decodeOrder += [anchor, anchor - 2, anchor - 1] }
         #expect(decodeOrder.sorted() == Array(0..<pictures.count))
+        let run = tap.beginRun(at: 0)
         for (dts, picture) in decodeOrder.enumerated() {
             let unit = Bytes.h264AccessUnit(pictures[picture])
             let triplets = unit.withUnsafeBufferPointer {
@@ -227,21 +228,78 @@ struct EmbeddedClosedCaptionPreferenceTests {
             }
             #expect(triplets == pictures[picture])
             // PTS runs one frame ahead of DTS, as with one frame of reorder delay.
-            tap.ingestA53(triplets, ptsSeconds: Double(picture + 1) / 30, dtsSeconds: Double(dts) / 30)
+            tap.ingestA53(triplets, ptsSeconds: Double(picture + 1) / 30, dtsSeconds: Double(dts) / 30, run: run)
         }
         #expect(texts(tap, Self.serviceID(1)) == ["PRESENTATION ORDER"])
     }
 
-    @Test("A seek reset empties every caption track's cues")
-    func seekResetClearsEveryTrack() throws {
+    @Test("A seek keeps every caption track's cues, and reading a stretch again does not double them")
+    func seekKeepsEveryTrack() throws {
         let (_, tap) = try makeTap(.both)
         let feed = Feeder(tap)
         feed.caption708("SEVEN OH EIGHT", at: 1.0)
         feed.caption608("SIX OH EIGHT", at: 1.1)
-        tap.requestReset()
-        feed.caption608("AFTER THE SEEK", at: 50.0)
-        #expect(texts(tap, Self.mainID) == ["AFTER THE SEEK"])
+        tap.beginRun(at: 50)
+        feed.caption708("LATER", at: 50.0)
+        tap.beginRun(at: 0)
+        feed.caption708("SEVEN OH EIGHT", at: 1.0)
+        feed.caption608("SIX OH EIGHT", at: 1.1)
+        #expect(texts(tap, Self.mainID) == ["SIX OH EIGHT"])
+        #expect(texts(tap, Self.serviceID(1)) == ["SEVEN OH EIGHT", "LATER"])
+    }
+
+    @Test("A half-sent CEA-708 caption does not leak into the run after a seek")
+    func seekDropsHalfSentText() throws {
+        let (_, tap) = try makeTap(.prefer708)
+        let feed = Feeder(tap)
+        feed.send708(Bytes.defineWindow(0, visible: false, rows: 1) + Bytes.text("OLD PLACE"), at: 1.0)
+        tap.beginRun(at: 50)
+        feed.send708(Bytes.displayWindows(0x01), at: 50.0)
+        #expect(texts(tap, Self.mainID).isEmpty)
+    }
+
+    @Test("Timestamps that restart on their own drop every track's cues")
+    func restartedClockDropsEveryTrack() throws {
+        let (_, tap) = try makeTap(.both)
+        let feed = Feeder(tap)
+        feed.caption708("SEVEN OH EIGHT", at: 100.0)
+        feed.caption608("SIX OH EIGHT", at: 100.5)
+        feed.caption608("NEW CLOCK", at: 1.0)
+        #expect(texts(tap, Self.mainID) == ["NEW CLOCK"])
         #expect(texts(tap, Self.serviceID(1)).isEmpty)
+    }
+
+    @Test("Parked captions come back on the track the next session's preference shows them on")
+    func parkedCaptionsFollowThePreference() async throws {
+        func resumed(from old: EmbeddedClosedCaptionPreference, to new: EmbeddedClosedCaptionPreference)
+            throws -> (AetherEngine, ClosedCaptionTap) {
+            let (_, parked) = try makeTap(old)
+            let feed = Feeder(parked)
+            feed.caption708("SEVEN", at: 1.0)
+            feed.caption608("SIX", at: 1.3)
+            feed.caption708("SECOND", service: 2, at: 2.0)
+            let (engine, tap) = try makeTap(new)
+            tap.adopt(parked.harvestForParking())
+            return (engine, tap)
+        }
+        let (engine, same) = try resumed(from: .both, to: .both)
+        #expect(texts(same, Self.mainID) == ["SIX"])
+        #expect(texts(same, Self.serviceID(1)) == ["SEVEN"])
+        try await waitFor { engine.subtitleTracks.count == 3 }
+        try await waitFor { engine.ccCueSnapshots[Self.serviceID(2)]?.compactMap(\.text) == ["SECOND"] }
+
+        let (_, merged) = try resumed(from: .both, to: .prefer708)
+        #expect(texts(merged, Self.mainID) == ["SEVEN"])
+        #expect(merged.mainTrackIsFedBy708)
+        #expect(merged.surfacedTrackIDs == [Self.mainID, Self.serviceID(2)])
+
+        let (_, split) = try resumed(from: .prefer708, to: .both)
+        #expect(texts(split, Self.serviceID(1)) == ["SEVEN"])
+        #expect(split.surfacedTrackIDs == [Self.serviceID(1), Self.serviceID(2)])
+
+        let (_, only608) = try resumed(from: .both, to: .prefer608)
+        #expect(texts(only608, Self.mainID) == ["SIX"])
+        #expect(only608.surfacedTrackIDs == [Self.mainID])
     }
 
     // MARK: Engine side

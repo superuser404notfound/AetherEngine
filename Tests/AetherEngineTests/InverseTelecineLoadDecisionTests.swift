@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AetherLibavcodec
 @testable import AetherEngine
 
 /// #853: the load decides inverse telecine before it asks the display for a rate, and the session keeps
@@ -167,11 +168,62 @@ struct InverseTelecineLoadDecisionTests {
         #expect(engine.lastRequestedDisplayRate == 29.97)
     }
 
-    @Test("force matches fields without a sample, even on interlaced video")
-    func forceSkipsTheSample() async throws {
+    @Test("telecined H.264 stays on the software path at the film rate (AE#1348)", arguments: [InverseTelecineMode.auto, .force])
+    func telecinedH264Engages(mode: InverseTelecineMode) async throws {
+        let (engine, file) = try await load(TelecineCadenceFixtures.telecinedFilmH264, mode: mode)
+        defer { engine.stop(); try? FileManager.default.removeItem(at: file) }
+        #expect(engine.lastInverseTelecineVerdict?.isFilm == true, "\(String(describing: engine.lastInverseTelecineVerdict))")
+        #expect(engine.lastInverseTelecine)
+        #expect(engine.lastRequestedDisplayRate == 23.976)
+        #expect(engine.playbackBackend == .software)
+        try await waitFor { engine.decodedVideoFormat?.deinterlace?.inverseTelecine == true }
+    }
+
+    @Test("H.264 on the way to an AirPlay receiver ignores a carried film decision (AE#1348)")
+    func nativeRouteIgnoresTheCarryover() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        var options = LoadOptions()
+        options.inverseTelecineCarryover = true
+        func decide(software: Bool) async throws -> Bool {
+            try await engine.decideInverseTelecine(
+                options: options, probe: Demuxer(), probeOpened: false, codecID: AV_CODEC_ID_H264,
+                fieldOrder: AV_FIELD_TT, frameRate: 30000.0 / 1001.0, geometry: (1920, 1080),
+                interlacedH264TakesSoftware: software, startPosition: nil, generation: engine.loadGeneration)
+        }
+        #expect(try await decide(software: true))
+        #expect(try await !decide(software: false))
+    }
+
+    @Test("forced H.264 without one interlaced frame keeps the source rate (AE#1348)")
+    func forceNeedsInterlacedH264Frames() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        var options = LoadOptions()
+        options.inverseTelecine = .force
+        let demuxer = Demuxer()
+        try demuxer.open(reader: DataIOReader(data: TelecineCadenceFixtures.progressive), formatHint: "matroska")
+        defer { demuxer.close() }
+        // The clip is MPEG-2; the decision only reads the codec it is told, the sample opens the real one.
+        func decide(_ codec: AVCodecID) async throws -> Bool {
+            try await engine.decideInverseTelecine(
+                options: options, probe: demuxer, probeOpened: true, codecID: codec,
+                fieldOrder: AV_FIELD_TT, frameRate: 30000.0 / 1001.0, geometry: (96, 64),
+                interlacedH264TakesSoftware: true, startPosition: nil, generation: engine.loadGeneration)
+        }
+        #expect(try await !decide(AV_CODEC_ID_H264))
+        #expect(engine.lastInverseTelecineVerdict?.report.foundProgressiveFrames == true)
+        #expect(try await decide(AV_CODEC_ID_MPEG2VIDEO), "elsewhere .force stays the host's word")
+    }
+
+    @Test("force matches fields whatever the sample says, and keeps the verdict for the log")
+    func forceOverridesTheSample() async throws {
         let (engine, file) = try await load(TelecineCadenceFixtures.interlacedVideo, mode: .force)
         defer { engine.stop(); try? FileManager.default.removeItem(at: file) }
-        #expect(engine.lastInverseTelecineVerdict == nil)
+        guard case .video = engine.lastInverseTelecineVerdict else {
+            Issue.record("expected a video verdict, got \(String(describing: engine.lastInverseTelecineVerdict))")
+            return
+        }
         #expect(engine.lastInverseTelecine)
         #expect(engine.lastRequestedDisplayRate == 23.976)
     }
@@ -219,6 +271,22 @@ struct InverseTelecineOptionCorrectionTests {
             rate: DeinterlaceConfig.SourceFrameRate(num: 30000, den: 1001)) == nil)
     }
 
+    @Test("a stated rate that is not 29.97 / 30 refuses, whatever the packets measured (AE#1348)")
+    func disagreeingRateIsRefused() {
+        #expect(AetherEngine.inverseTelecineUnbuildable(
+            rate: DeinterlaceConfig.SourceFrameRate(num: 20, den: 1)) == "the stream states 20.000 fps")
+    }
+
+    @MainActor
+    @Test("a native session decided nothing, so a reload back to software samples (AE#1348)")
+    func nativeSessionCarriesNoDecision() {
+        #expect(AetherEngine.carriedInverseTelecine(backend: .native, last: false, parked: nil) == nil)
+        #expect(AetherEngine.carriedInverseTelecine(backend: .software, last: true, parked: nil) == true)
+        #expect(AetherEngine.carriedInverseTelecine(backend: .software, last: false, parked: true) == false)
+        #expect(AetherEngine.carriedInverseTelecine(backend: .none, last: false, parked: true) == true)
+    }
+
+    @MainActor
     @Test("inverse telecine is on by default, decided per load")
     func defaultIsAuto() {
         #expect(LoadOptions().inverseTelecine == .auto)

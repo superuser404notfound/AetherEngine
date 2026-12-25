@@ -1368,11 +1368,11 @@ final class SegmentCache: @unchecked Sendable {
         return lineages[index]?.heldStartOffsetSeconds
     }
 
-    /// `SegmentLineage.openingSyncSeconds` of the segment stored at `index`.
-    func openingSyncSeconds(_ index: Int) -> Double? {
+    /// `SegmentLineage.openingVideoSeconds` of the segment stored at `index`.
+    func openingVideoSeconds(_ index: Int) -> Double? {
         condition.lock()
         defer { condition.unlock() }
-        return entries[index] == nil ? nil : lineages[index]?.openingSyncSeconds
+        return entries[index] == nil ? nil : lineages[index]?.openingVideoSeconds
     }
 
     /// AE#412: what the stored segment at `index` offers a cold arrival, or nil when nothing was
@@ -2003,10 +2003,10 @@ struct SegmentLineage: Equatable, Sendable {
     /// with the bytes it describes: re-adopted, parked and restored, and evicted with them. Not part of
     /// what makes two segments one run.
     var heldStartOffsetSeconds: Double = 0
-    /// AE#1319: where the keyframe this segment opens with presents, in item seconds, nil when it opens
-    /// on none. Past the advertised start on a plan cut on decode times (every container but Matroska),
+    /// AE#1319: where the first video sample of this segment (its keyframe) presents, in item seconds, nil
+    /// without video. Past the advertised start on a plan cut on decode times (every container but Matroska),
     /// and AVPlayer puts the keyframe AT that start, so a run opening here shows that much more source.
-    var openingSyncSeconds: Double?
+    var openingVideoSeconds: Double?
     /// AE#1319: the frame times this segment was reported with, for the session that adopts it after a
     /// park. nil unless the session can park. Not part of what makes two segments one run.
     var frameTimes: SegmentFrameTimes?

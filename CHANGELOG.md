@@ -12,18 +12,146 @@ the public-API contract.
 
 ### Added
 
+- **A host can read small frames of the running picture (AE#1383, requested by @ErxhanSelmani).**
+  `installVideoFrameTap(maxFPS:maxWidth:)` delivers sRGB pictures of up to 512 pixels width at up to 60 fps, each when it
+  is shown, on the native and the software path. It is meant for ambient light such as Philips Hue. HDR is tone-mapped.
+  `videoFrameTapState` says when and why nothing comes: paused, background, PiP, AirPlay, or a native Dolby Vision
+  title, whose picture would lose its Dolby Vision processing if the engine read it.
+
+- **Inverse telecine finds film in HD, and in interlaced VC-1 and H.264 (AE#1348, reported by @classicjazz).** `.auto`
+  looked at SD MPEG-2 only, so a 1080i film disc was deinterlaced and ran at 29.97. On demand and at 29.97 / 30 fps, it
+  now gets its film frames back at 23.976 fps, where the GPU can run the filters. An HD title is sampled before its
+  first picture, which took 0.2 to 0.5 s on an M1 for most clips. `.force` reaches interlaced H.264 too, and logs what
+  the sample would have decided. 25p film on 29.97i keeps the deinterlacer for now.
+
+- **A host can mark the engine's network traffic as streaming (AE#1352, requested by @RootBloader).**
+  `EngineNetwork.networkServiceType = .avStreaming` goes on every session the engine builds and leaves the app's own
+  sessions alone. The default stays `.default`. It is a hint to the network layers, and whether it helps against
+  buffering during a call has not been measured. Requests AVPlayer makes itself, like native remote HLS, are not covered.
+
+- **Mac Catalyst is a supported platform (AE#1318, asked for by @LinkPass888; AE#253, AE#1370, reported by @rrgomes).**
+  FFmpegBuild, LibDovi and LibTrueHD carry a Catalyst slice for Apple silicon and Intel, so the package resolves and
+  links without a patched copy. Two files that stopped compiling for Catalyst in 7.85.0 are fixed. Hiding the
+  app (Cmd-H) no longer counts as going to the background there, so a paused title keeps its pipeline and a playing
+  one keeps playing.
+
+- **CEA-708 closed captions (PR #1375, by @RootBloader).** Captions in the newer of the two US broadcast formats are
+  decoded, on both playback routes (H.264 / HEVC SEI and MPEG-2 user data). Until now only CEA-608 was read, so a
+  stream that carries only 708, a Korean broadcast for one, had no captions at all.
+  `LoadOptions.embeddedClosedCaptionPreference` picks the format: `.prefer708` (the default) shows 708 on the existing
+  caption track (id 99608) and falls back to 608 where 708 carries no text; `.prefer608` reads 608 only, as before;
+  `.both` lists the two formats as separate tracks, with a 708 service at `cea708ClosedCaptionTrackIDBase` plus its
+  service number. Text only: colours, fonts and positions are not applied. Korean text (EUC-KR) and Unicode are both
+  read. A reload that changes the option moves a selection that 708 feeds to the track that carries that text.
+  `aetherctl play --cc 608|708|both` sets the option. See [formats.md › In-band CEA-708 closed
+  captions](docs/formats.md#in-band-cea-708-closed-captions).
+
+### Changed
+
+- **A stream with both caption formats now shows its CEA-708 text by default.** The track, its id and its codec
+  string are the same, so a host needs no change. The text can differ where a broadcaster's two copies differ, and
+  a caption can change up to 5 s late at a point where the 708 copy stops and the 608 copy goes on. Set
+  `embeddedClosedCaptionPreference = .prefer608` for the old behaviour.
+
+### Fixed
+
+- **A Resume or a seek no longer runs beside the clock in files whose audio is ahead of the picture (AE#1319, reported
+  by @samimt55).** In such an MKV the audio opened a segment before its keyframe was read, so the last pictures of the
+  previous one came first. AVPlayer puts the first picture on the segment's start, and picture and sound then ran up to
+  half a second late against the reported time and the subtitles. The audio now waits for the keyframe, up to 4 s. This is the
+  0.125 s shift that 7.86.0 still showed.
+
+- **Closed captions stay after a seek and on an AirPlay receiver (AE#1380, reported by @RootBloader).** The caption
+  tap kept 180 s behind the newest cue and was emptied at every seek, while cached segments are never read again. So
+  captions were missing after a jump back, for the first seconds after a jump ahead, and for good on a receiver that
+  fetched the whole file at once. The cues now stay for the session, and a producer restart resets only the decoder.
+  Resuming a session kept with `retainsSessionCacheAfterStop` brings its captions back too.
+
+- **iOS: closing the PiP window in the background no longer leaves a paused session to be suspended whole (AE#1372,
+  reported by @RootBloader).** AVKit pauses while `pictureInPictureActive` is still true, so the pause asked for
+  nothing, and only tvOS asked again when the flag cleared. iOS now does too: the grace window is armed and the
+  pipeline is released before the suspension. A session that is still playing keeps its audio.
+
+- **A loopback listener that a suspension killed is found and bound again (AE#1373, reported by @RootBloader).** The
+  dead socket still named its port, so the check from 7.79.0 took it for alive, and every request failed with `-1004`
+  until the item died. The engine now connects to its own port to find out, on return to the foreground and before it
+  reloads a stalled or dead item.
+
+- **Most route reads of a load are off the main actor (AE#1287, found by @secunit404).** With
+  `objectAudioRendering = .render`, a software or audio-only session asked for the route there to choose between PCM and
+  APAC. So did three other checks: the wireless AirPlay check of every iOS load, the E-AC-3 check under audio shaping
+  on iOS and macOS, and the HDMI check of bitstream passthrough on tvOS. While HDMI or AirPlay renegotiates, the audio
+  server can take seconds to answer. These reads now run on a background queue and the load waits for them without
+  blocking the app. An iOS load with AirPlay already active still makes two on the main actor. The `[Passthrough] output`
+  log line now names ports by type, not by the name the user gave the device. See [Architecture › Audio route lines](docs/architecture-native.md#audio-route-lines).
+
+- **An AirPlay receiver that refuses the stream gets the fallback, and the host an answer (AE#1356, reported by
+  @promonteiro89).** An LG OLED failed the item with `-11870` as soon as it had read the master. The engine now tries the
+  media playlist there, as it does for an Apple TV that refuses silently. If the receiver does not start on that either,
+  the session ends with the new kind `.airPlayReceiverRefused` instead of hanging. This does not make the LG play: it
+  refused both playlists, and the cause is still open. The log now shows which requests came from the receiver.
+
+- **`nativeVideoFrameRecovery` notices a picture that only shows its keyframes (AE#1346, reported by @chicring).** On an
+  iPad Pro and an iPhone 17 Pro, a 720p H.264 file with a keyframe every 0.4 s fell to 2.5 pictures a second after a
+  seek and stayed there. Each keyframe restarted the 3 s the repair waits for, so it never ran. Now it sees the pattern
+  and first holds playback for half a second, because pausing and resuming is what helped on the device. The host sees
+  no pause. Why AVPlayer gets into that state is still open.
+
+- **A Mac says Dolby Vision for a title that carries HDR10+ too (Sodalite#268, reported by @mrk820).** The HDR10+
+  metadata was found before the player item was ready, and the Dolby Vision label only replaced a plain HDR10 one. So
+  those titles kept the HDR10+ label. `videoFormat` and `dynamicRangeState` now read Dolby Vision. The stream handed to
+  the player is the same.
+
+- **A live HLS master whose best variant has raw AC-3 or E-AC-3 audio opens (AE#1344, reported by @s1rd4v3).** The load
+  failed with "demuxed-audio companion has no audio stream", because every audio rendition without a container was read
+  as AAC. The engine now reads the codec from the first segment. It also takes the ID3 tag off each AC-3 segment, which
+  would have pushed the sound 32 ms further from the picture every time. Apple's `img_bipbop_adv_example_ts` plays live
+  with its 5.1 track. AC-3 at 44.1 kHz keeps in step too.
+
+- **A section at another frame rate keeps its even steps (AE#1376, reported with measurements by @Brady3035).** In a file
+  that switches from 23.976 to 29.97 for a while, or from 60 to 50, every fifth frame of many segments was moved by up
+  to three eighths of a frame, since 7.77.0. The frame grid now lets go once the frames stop fitting and comes back one
+  regular segment later. In a file built from his recipe, 40 s of the 29.97 section went from 356 uneven steps to none. A seek into a
+  section that is only 0.1% off, like 24 in 23.976 or 59.94 in 60, can still move the first second or two.
+
+- **Two frames no longer share one time at a fragment's start (AE#1376).** When a fragment's first frame decoded a
+  fraction of a millisecond before the previous one ended, the muxer lost its presentation time and showed it a frame
+  early. A drifting 23.976 file with a 29.97 section did that about once a second, in 7.76.0 already.
+
+- **An H.264 MP4 without `ctts` plays in display order when a headerless SEI opens its first sample (AE#1387, reported and fixed by
+  @gbballpack).** The reporting file, written by VLC 2.0.3's stream output, opens its first sample with x264's version SEI minus
+  its NAL header byte. The parser read that unit as an IDR slice and reported picture order -1, the #409 repair
+  refused the head ("sample does not start on a picture-order origin"), and it stayed off for the whole file. A
+  unit that claims to be an IDR slice with `nal_ref_idc` 0, which H.264 forbids, is now kept from the parser when
+  the picture's real IDR slice follows it. The file also has a `1/1001` time base, where a 29.97 fps picture is
+  33.4 ticks. The rate the bitstream states was compared with the average rate rounded to 33 ticks, found 1.2%
+  away and rejected. The unrounded average now counts too. A seek onto an open-GOP keyframe in such a file lands on
+  the same time as playing up to it, where it would have been 100 ms early. Measured on the 58-minute recording: every
+  one of its 105,147 video packets had `PTS == DTS`, and all of them carry the repair's timestamps now.
+
+## [7.86.0] - 2026-12-24
+
+### Added
+
+- **`PictureInPictureSession` keeps one Picture in Picture window open across items (AE#1334, requested by
+  @bulai0408).** It hands the window the next picture once there is one, also when the route changes between native and
+  software. `moveContent(to:)` does the same across two engines, for a host that runs one engine per item. Events
+  say when the picture was replaced and why it was not.
+
+- **`prewarm(startPosition:)` also warms the place a film resumes at.** A warm held only the start of the file, so a
+  resumed film still fetched its first picture after Play. Given the position, the engine finds it in the file's index
+  and reads up to `byteBudget` bytes there too.
+
+- **`$upscalerHoldsSoftwarePath` (Sodalite#286).** True while the upscaler alone keeps a session off the native path. An
+  Apple TV app can then offer Picture in Picture for an upscaled title: turn upscaling off, then start it.
+
+- **`LoadOptions.upscaleYieldsToAtmos` keeps Atmos on the receiver (tvOS, Sodalite#286).** The upscaler needs the
+  software path, which mixes Dolby Digital Plus with Atmos down to plain channels unless `objectAudioRendering` is on.
+  With the option on, a title whose Atmos would be lost that way plays natively and is not upscaled. Off by default.
+
 - **DTS:X can decode while other DTS goes to the receiver (tvOS, experimental, AE#1302).** With
   `LoadOptions.audioBitstreamDecodesDTSX`, a DTS:X track no longer goes over the stereo transport, where many frames
   only fit as their core and a Denon AVR-X1700H and a Sony STR-DH790 dropped out at every switch. Off by default.
-- **CEA-708 closed captions.** Captions in the newer of the two US broadcast formats are decoded, on both playback
-  routes (H.264 / HEVC SEI and MPEG-2 user data). Until now only CEA-608 was read, so a stream that carries only
-  708, a Korean broadcast for one, had no captions at all. `LoadOptions.embeddedClosedCaptionPreference` picks the
-  format: `.prefer708` (the default) shows 708 on the existing caption track (id 99608) and falls back to 608 where
-  708 carries no text; `.prefer608` reads 608 only, as before; `.both` lists the two formats as separate tracks,
-  with a 708 service at `cea708ClosedCaptionTrackIDBase` plus its service number. Text only: colours, fonts and
-  positions are not applied. Korean text (EUC-KR) and Unicode are both read. A reload that changes the option
-  moves a selection that 708 feeds to the track that carries that text. `aetherctl play --cc 608|708|both`
-  sets the option. See [formats.md › In-band CEA-708 closed captions](docs/formats.md#in-band-cea-708-closed-captions).
 
 - **Dolby Vision on the software host, for HEVC 5, 7, 8.1 and 8.4 and AV1 10.0 and 10.4.** A title that plays there,
   for example because its audio goes to the receiver as a bitstream, showed only its HDR10 or HLG base layer, and
@@ -32,6 +160,12 @@ the public-API contract.
   Profile 5 needs HEVC hardware decode and a stream that declares full range. A television with Dolby Vision has not been tested yet.
 
 ### Changed
+
+- **The picture area survey covers more of the film and ends sooner without bars (AE#1260, found by hp561).** With
+  `LoadOptions.declaresDetectedPictureArea`, 24 samples left gaps of almost seven minutes on a two-hour film. Now 31
+  samples sit about three and a half minutes apart. Four more near the opening and the ending of a film can widen the area,
+  so a wider passage only there is no longer cropped when a sample hits it. Once the area is the full frame the
+  survey stops, which spares most films without bars the rest of it.
 
 - **Bitstream output in stereo works without undocumented API (tvOS, experimental, AE#1302).** Bursts need the
   output on the HDMI device's clock. The engine now checks that before a stereo bitstream starts and, when it is
@@ -45,12 +179,41 @@ the public-API contract.
   engine set the property on every bitstream title. `AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK` replaces
   `AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK`.
 
-- **A stream with both caption formats now shows its CEA-708 text by default.** The track, its id and its codec
-  string are the same, so a host needs no change. The text can differ where a broadcaster's two copies differ, and
-  a caption can change up to 5 s late at a point where the 708 copy stops and the 608 copy goes on. Set
-  `embeddedClosedCaptionPreference = .prefer608` for the old behaviour.
-
 ### Fixed
+
+- **A Picture in Picture window survives a load from the native to the software path (iOS, macOS, AE#1334).** The engine
+  dropped the native item before the software session had a picture, and iOS closed the window 20 ms later. The old
+  picture now stays, muted, until the new one is there.
+
+- **A Picture in Picture window closes when playback ends with the app in the background (iOS, AE#1334).** iOS ignores
+  `stopPictureInPicture()` there, so a window from `makePictureInPictureController()` stayed up black after a load or a
+  stop. The engine now takes its content away, which closes it.
+
+- **The next episode keeps its picture in a Picture in Picture window on the software path (iOS, macOS).** A host with
+  its own controller can put the new layer into the open window. The load cleared `pictureInPictureActive` anyway, so
+  with the app in the background the engine saw no window and dropped the video. The sound went on under a spinner.
+  The flag now stays with such a host until the final `stop()`. Upscaled titles were hit because they play there.
+  A host with its own controller that closes its window on a load now has to clear the flag itself.
+
+- **An upscaled title follows an AirPlay video receiver (iOS, Sodalite#286).** The upscaler was only refused when the
+  receiver already held the route at load. Picking a TV later moved the sound and left the picture on the device. The
+  session now reloads at its position without the upscaler, as an interlaced title already did. AV1 moves
+  only with `transcodesVideoForAirPlayReceiver` on, since no Apple TV decodes it.
+
+- **A zoom keeps the line-art scaler and the SD ML pass.** With 7.85.0, Fill or Fit past painted bars switched every
+  upscaled title to Lanczos for the part on screen (Sodalite#118), animation with `upscaleScaler = .lineArt` included.
+  Now only a title that runs Lanczos anyway gets that pass. The others keep their scaler, and the screen zooms its picture.
+
+- **Resuming or seeking in an MKV without Cues no longer reads the file up to the target (AE#1320, reported by
+  @samimt55).** With no index, libavformat parsed every cluster on the way, with no time limit. The engine now finds the
+  place by the timestamps of the clusters. On a 1.6 GB file over a 100 Mbit/s link, a start at 7 minutes shows its
+  first frame after 8.2 s instead of 107 s, and the search itself takes 0.3 s. The software path ran into its 30 s
+  seek limit there and never started; it now takes 9.2 s.
+
+- **A TrueHD movie decodes after the audio server crashed under eight channels (tvOS, AE#1302).** Asked for eight
+  channels at 192 kHz, tvOS 27.3.1 lost its audio server on an Apple TV with a Denon AVR-X1800H. The engine went on
+  to decode the TrueHD track, but a second before the server was back, so the title ended with an error. The rebuild
+  now waits for the server. Reported by Tchet with a log that showed the order.
 
 - **A decoded title loaded right over a bitstream title gets the old sample rate back (tvOS, experimental).** Without
   a `stop()` in between, the output stayed at the bitstream's rate, up to 192 kHz, and tvOS resampled the sound.
@@ -109,6 +272,12 @@ the public-API contract.
 - **Eight channels hold on a route that falls back to stereo (tvOS, experimental, AE#1302).** A Samsung HW-Q995GF
   gave eight channels while asked and two as soon as the preference was cleared. The preference now stays there. Not
   confirmed on the soundbar yet.
+
+- **A live catch-up after an outage swap no longer stops half a second on (AE#1304).** The new item could still
+  have its playlist from before the backlog, and the one catch-up went to the end of that. The engine now waits
+  until the item can move more than one target duration ahead. A swapped item that runs dry first still reports
+  its catch-up as `.outage`. Thanks to @nulltuple. For a source that delivers in bursts, the target now also counts
+  the deeper `HOLD-BACK` it is served, so an outage swap does not replay.
 
 ## [7.85.0] - 2026-12-21
 

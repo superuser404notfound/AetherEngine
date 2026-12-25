@@ -32,6 +32,29 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(BitstreamOutput.clockClipRetry.play, 1)
         XCTAssertEqual(BitstreamOutput.clockClipRetry.settle, 2)
         assertDocumented("(0.3 s and a 0.1 s pause, then 1 s and 2 s if that did not help)", docs)
+        XCTAssertEqual(AetherEngine.mediaServicesReturnCap, .seconds(10))
+        assertDocumented("The rebuild that decodes the title waits for that, up to 10 s", docs)
+    }
+
+    /// docs/architecture-native.md › how long audio ahead of the picture waits for its keyframe (AE#1319).
+    func testHeldAudioLimitMatchesDocumentation() throws {
+        XCTAssertEqual(HLSSegmentProducer.heldAudioMaxLeadSeconds, 4)
+        assertDocumented("the audio is more than 4 s ahead (`heldAudioMaxLeadSeconds`)", try documentation())
+    }
+
+    /// docs/architecture-native.md › Segment plan: the limits of a seek without Cues (AE#1320).
+    func testMatroskaClusterSeekLimitsMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(Demuxer.matroskaClusterWindowSeconds, 8)
+        XCTAssertEqual(Demuxer.matroskaIndexReachSeconds, 10)
+        XCTAssertEqual(Demuxer.matroskaClusterSearchTimeout, 15)
+        XCTAssertEqual(Demuxer.matroskaKeyframeLeadSeconds, [4, 20, 60])
+        XCTAssertEqual(Demuxer().matroskaKeyframeReadSeconds, 3)
+        assertDocumented("until it stands at most 8 s before the target", docs)
+        assertDocumented("If finding it takes more than 3 s, the seek lands about 20 s back", docs)
+        assertDocumented("whose GOP is longer than the 60 s it looks back", docs)
+        assertDocumented("The search stops after 15 s", docs)
+        assertDocumented("An index that reaches to within 10 s of the target", docs)
     }
 
     /// docs/formats.md › In-band CEA-708 closed captions: the track ids, the fallback and the quiet time.
@@ -109,6 +132,19 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("once 256 KB have arrived", docs)
         XCTAssertEqual(MarchRateTracker.bootstrapRestartCostEstimateSeconds, 1.5)
         assertDocumented("with a 1.5 s minimum", docs)
+    }
+
+    /// docs/api.md states what a warm with a start position reads.
+    func testStartPositionWarmSizesMatchDocumentation() throws {
+        XCTAssertEqual(SourcePrewarmFetcher.defaultByteBudget, 8 * 1024 * 1024)
+        XCTAssertEqual(SourcePrewarmStartPoint.maxLeadBytes, 4 * 1024 * 1024)
+        XCTAssertEqual(SourcePrewarmPlan.maxTrailingSpanBytes, 1024 * 1024)
+        XCTAssertEqual(InFlightWarmedStart.minimumBytes, 256 * 1024)
+        let api = try sourceFile("docs/api.md")
+        assertDocumented("a warm with the default budget reads about 16 MB", api)
+        assertDocumented("can add up to 4 MB for the audio in front of the picture", api)
+        assertDocumented("a Matroska with Cues within the last 1 MB", api)
+        assertDocumented("takes what is there (from 256 KB up)", api)
     }
 
     func testFragmentHeaderFetchBoundsMatchDocumentation() throws {
@@ -484,13 +520,19 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(TelecineCadenceProbe.packetBudget, 3000)
         XCTAssertEqual(TelecineCadenceProbe.wallClockBudget, 2.0)
         assertDocumented("The sample stops at 300 frames, 3000 packets or 2 s", docs)
+        XCTAssertEqual(TelecineCadenceAnalyzer.steadyCadenceShare, 0.90)
+        XCTAssertEqual(TelecineCadenceAnalyzer.steadyCadenceHits, 9)
+        assertDocumented("in at least 90% of the cycle pairs (nine at least) is film whatever `idet` says", docs)
+        XCTAssertEqual(TelecineCadenceAnalyzer.videoMinimumMovingCycles, 5)
+        assertDocumented("fewer than 5 cycles with motion decide nothing", docs)
         func gate(height: Int32) -> TelecineCadenceProbe.Gate {
             TelecineCadenceProbe.gate(mode: .auto, isLive: false, isSeekable: true, codecID: AV_CODEC_ID_MPEG2VIDEO,
-                                      fieldOrder: AV_FIELD_TT, frameRate: 30000.0 / 1001.0, codedHeight: height)
+                                      fieldOrder: AV_FIELD_TT, frameRate: 30000.0 / 1001.0, codedHeight: height,
+                                      interlacedH264TakesSoftware: true, gpuRunsCadence: false)
         }
         XCTAssertEqual(gate(height: 576), .sample)
         XCTAssertNotEqual(gate(height: 577), .sample)
-        assertDocumented("of 576 lines or fewer", docs)
+        assertDocumented("Above 576 lines only when the GPU runs the cadence filters", docs)
     }
 
     func testRebufferProgressNumbersMatchDocumentation() throws {
@@ -1032,6 +1074,25 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("as long as the claim gets there within 10 s", docs)
         assertDocumented("once the next 8 MiB are already held", docs)
         assertDocumented("the 24 MiB behind and 32 MiB ahead of the playback reader", docs)
+    }
+
+    /// docs/api.md › Measuring the area during the load quotes the survey's plan and thresholds (AE#1260).
+    func testPictureAreaSurveyNumbersMatchDocumentation() throws {
+        XCTAssertEqual(PictureAreaSurvey.maximumSamples, 31)
+        XCTAssertEqual(PictureAreaSurvey.span, 0.05...0.95)
+        XCTAssertEqual(PictureAreaSurvey.edgeShares.sorted(), [0.02, 0.035, 0.965, 0.98])
+        XCTAssertEqual(PictureAreaSurvey.samplesBeforeEdges, 15)
+        XCTAssertEqual(PictureAreaSurvey.minimumEdgeSeconds, 120)
+        XCTAssertEqual(PictureAreaSurvey.minimumSamples, 12)
+        XCTAssertEqual(PictureAreaSurvey.minimumDefiningFrames, 6)
+        XCTAssertEqual(PictureAreaSurvey.maximumEvidenceGap, 0.15)
+        let docs = try documentation()
+        assertDocumented("Up to 31 keyframes from 5 % to 95 % of the runtime", docs)
+        assertDocumented("Four more keyframes, at 2 %, 3.5 %, 96.5 % and 98 %", docs)
+        assertDocumented("They are taken after the first 15", docs)
+        assertDocumented("a sample less than 120 s from either end is left out", docs)
+        assertDocumented("At least 12 samples between 5 % and 95 % answered, at least 6 of them", docs)
+        assertDocumented("no stretch longer than 15 % of the runtime without evidence", docs)
     }
 
     // MARK: - Projection (docs/api.md, Projection)

@@ -158,6 +158,7 @@ How to use all of this: [guide.md › Live TV and DVR](guide.md#live-tv-and-dvr)
   - `EngineTLS.serverTrustEvaluator` is asked per challenge, about the origin that challenge came from. A LAN address with a private certificate and a WAN address with a real one are decided separately.
   - It covers every session the engine owns, and the native remote-HLS route too. AVPlayer asks no delegate of its own there, so the engine puts a loopback relay in front of the origin, where the handshake can be checked.
   - The relay is mounted only for an origin the system actually refuses, and media is relayed as it arrives rather than read whole.
+- **Network service type:** `EngineNetwork.networkServiceType = .avStreaming` marks the engine's media traffic as streaming and leaves the host's own sessions alone. It is a hint to the network layers and off by default. See [api.md › Network service type](api.md#network-service-type).
 - **Proxy configurations:** a host that routes a source through a SOCKS5 or HTTP CONNECT endpoint (a tunnel inside the app, say) hands the engine the same list it sets on its own sessions.
   - `EngineNetwork.proxyConfigurations` is put on every session the engine builds. `matchDomains` scopes it to one source; a change applies from the next load.
   - AVPlayer takes no proxy configuration, so while the list holds anything, native remote HLS goes through the loopback relay (a playlist can lead to a covered host) and never falls back to the origin URL. See [api.md › Proxy configurations](api.md#proxy-configurations).
@@ -175,7 +176,7 @@ How to use all of this: [guide.md › Live TV and DVR](guide.md#live-tv-and-dvr)
 - Optional open-time probe budget (`LoadOptions.probesize` / `maxAnalyzeDuration`): how much the engine reads to analyse a file before playing. A smaller budget cuts first-frame latency on sparse remote remuxes.
 - Configurable forward buffer (`LoadOptions.forwardBufferSegments`): from the 40 s default up to an opt-in whole-source pre-buffer. That pre-buffer is bounded in bytes by the session's disk budget, not in segments.
 
-**Prewarm.** `AetherEngine.prewarm(url:httpHeaders:byteBudget:)` fetches a source's opening bytes before anything asks to play it, for a host whose UI knows what comes next.
+**Prewarm.** `AetherEngine.prewarm(url:httpHeaders:byteBudget:startPosition:vodSegmentDuration:)` fetches a source's opening bytes before anything asks to play it, for a host whose UI knows what comes next. With a `startPosition` it also fetches the place a resumed film begins at.
 
 - The next `load()` of that URL reads its parse bytes from RAM, gets the size with the bytes instead of probing for it, and opens its data connection where the warm bytes end instead of at byte zero. Nothing waits on a first byte.
 - Static and off the main actor: no engine instance, no audio session, no layer.
@@ -185,10 +186,14 @@ How to use all of this: [guide.md › Live TV and DVR](guide.md#live-tv-and-dvr)
 
 ## Picture in Picture
 
-PiP works on both playback paths. The host builds the controller; the engine keeps the pipeline alive and gets subtitles into the window.
+PiP works on both playback paths. The engine keeps the pipeline alive and gets subtitles into the window.
+
+- **One window across items:** `PictureInPictureSession` owns the controller and gives the open window the next picture, whichever path the next item takes, and also when it plays on another engine.
+
+A host can also build the controller itself:
 
 - **Native path:** an `AVPictureInPictureController` around `currentAVPlayer` or the engine's `nativePlayerLayer`. When one native load follows another, the engine swaps the `AVPlayerItem` in place, so the window survives the move to the next episode. Subtitles reach the window as native renditions, bitmap tracks through OCR.
-- **Software path:** `softwarePiPSource` builds a sample-buffer controller (`makePictureInPictureController()`, with a `SoftwarePiPPlaybackDelegate`). While PiP is active the engine draws the subtitle cues (text and PGS / DVB bitmaps) into the frames. Each load on this path ends PiP.
+- **Software path:** `softwarePiPSource` builds a sample-buffer controller (`makePictureInPictureController()`, with a `SoftwarePiPPlaybackDelegate`). While PiP is active the engine draws the subtitle cues (text and PGS / DVB bitmaps) into the frames. A load ends PiP for that controller. A host that builds its own can keep the window open for the next episode ([api.md](api.md#picture-in-picture-on-the-software-path)).
 - **Platforms:** iOS and macOS. tvOS AVKit does not show sample-buffer content (Apple FB9751461, checked through tvOS 26), so on tvOS only the native path has PiP. On macOS the system draws an opaque bar over the top of the window (Apple FB22411168).
 
 How to wire it: [guide.md › Picture in Picture](guide.md#picture-in-picture). Layer geometry, lifecycle and the macOS window: [api.md › Picture in Picture on the software path](api.md#picture-in-picture-on-the-software-path).
@@ -206,7 +211,8 @@ How to wire it: [guide.md › Picture in Picture](guide.md#picture-in-picture). 
 
 - **Frames:** the off-playback `FrameExtractor` has `thumbnail` (keyframe, cheap), `preview` (frame-accurate, scaled) and `snapshot` (frame-accurate, full size). A preview a little ahead of the last one keeps decoding from there, so a slow scrub through a long GOP stays fast.
 - **Screenshots:** `captureDisplayedFrame()` returns the frame on screen at source resolution, as an sRGB `CGImage` and, where it was read back, the decoded `CVPixelBuffer`. Pause first for the exact frame. See [API › The frame on screen](api.md#the-frame-on-screen).
-- **Bars painted into the picture:** `PictureAreaScanner` finds where the picture sits inside a letterboxed or pillarboxed frame, and `setFillPictureArea(_:scaling:animated:)` zooms it to cover the view, or with `.fit` as far as it goes without cutting any of it off. With the upscaler on, only the part on screen is scaled, in one Lanczos-3 pass. See [api.md › Filling past bars in the picture](api.md#filling-past-bars-in-the-picture).
+- **Video frame tap:** opt-in `installVideoFrameTap()` delivers small sRGB pictures at up to 60 fps while the title plays, on the native and the software path, for ambient light such as Philips Hue. Native Dolby Vision titles deliver none. See [API › The video frame tap](api.md#the-video-frame-tap).
+- **Bars painted into the picture:** `PictureAreaScanner` finds where the picture sits inside a letterboxed or pillarboxed frame, and `setFillPictureArea(_:scaling:animated:)` zooms it to cover the view, or with `.fit` as far as it goes without cutting any of it off. With a Lanczos upscaler running, only the part on screen is scaled, in one Lanczos-3 pass. Line art and the SD ML pass keep the whole frame. See [api.md › Filling past bars in the picture](api.md#filling-past-bars-in-the-picture).
 - **Bars handed to AVKit:** with `LoadOptions.declaredPictureArea` the native route writes the picture area into the init segment as a clean aperture, on SDR. AVPlayer then presents the film at its real size, and AVKit's own zoom, the tvOS double-tap and `.resizeAspectFill` work on it. See [api.md › Declaring the picture area to AVKit](api.md#declaring-the-picture-area-to-avkit).
 - **Bars measured during the load:** with `LoadOptions.declaresDetectedPictureArea` the engine samples keyframes before the first init and declares the area only when they clearly agree, within a time budget. See [api.md › Measuring the area during the load](api.md#measuring-the-area-during-the-load).
 - **Probing without playing:** `AetherEngine.probe(url:)` / `probe(source:)` read tracks, HDR and Dolby Vision format, container and disc titles without starting a session, with optional byte and time limits and cancellation. Opt-in passes settle Atmos, HDR10+ and the Dolby Vision enhancement layer. See [api.md › Probing without playing](api.md#probing-without-playing).

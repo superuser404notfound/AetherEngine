@@ -1,0 +1,39 @@
+name: CI rerun
+
+# GitHub cancels a macOS job that found no runner after about 15 minutes ("not acquired by Runner").
+# In 6 of 14 main runs on 2026-12-21..23 the default-traits tests never started that way, and a pull
+# request does not run those or the iOS Simulator build. So a main run whose only trouble is jobs that
+# never started gets them started again, up to three times. A run with a job that really failed is left
+# alone: a red test is looked at, not repeated until it is green.
+# Only the newest commit's run is restarted. An older one would push the newer run out of main's
+# concurrency group, and the next push is measured from the last green commit, so it covers both.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rerun:
+    name: restart jobs that got no runner
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          verdict=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=100" --jq '
+            [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]
+            | if length > 0 and all(.conclusion == "cancelled" and (.steps | length) == 0) then "rerun" else "leave" end')
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          echo "Run $RUN on $SHA: $verdict, main is at $tip"
+          if [[ "$verdict" == rerun && "$SHA" == "$tip" ]]; then
+            gh run rerun "$RUN" --failed --repo "$GITHUB_REPOSITORY"
+          fi

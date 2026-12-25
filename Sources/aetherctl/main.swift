@@ -84,7 +84,7 @@ func printUsage() {
                  [--drop-audio]
                  [--sequential-origin] [--declared-duration S]
              [--max-concurrent-requests N] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto] [--no-dtsx-objects]]
-                     [--audio-stats] [--host-calls play,extractor,setrate,pausestart,reloadlive,seekback,seekfar,pauseseek,pausereload,playreload,extplayreload,reloadnext,subsatload,stopreopen@N[:off]] <url>
+                     [--audio-stats] [--frame-tap] [--host-calls play,extractor,setrate,pausestart,reloadlive,seekback,seekfar,pauseseek,pausereload,playreload,extplayreload,reloadnext,subsatload,stopreopen@N[:off]] <url>
                      (full load+play session smoke test; --fel opts into the Profile 7
                       FEL dual-layer route (off by default, as in the engine, and only in
                       a build with the DualLayerDolbyVision trait); --upscale opts into
@@ -101,6 +101,8 @@ func printUsage() {
                       into a window; --cycle-el S flips the FEL residual every S
                       seconds, which needs --fel and a surface; --subs activates the first
                       matching embedded subtitle track and logs overlay cues;
+                      --frame-tap installs the video frame tap and prints its
+                      frames per second, mean colour and lag;
                       --audio-stats taps decoded PCM and prints per-second audio lead
                       plus PTS-continuity gaps; seekback rewinds 20 s at t=15 and
                       returns to the live edge at t=30; seekfar (or seekfar@N)
@@ -238,6 +240,9 @@ func printUsage() {
                      Warm N bytes instead. Measure this against a REAL
                      origin: on loopback the round trip it removes costs
                      nothing, which is the trap #281 was built out of.
+      --prewarm-start
+                     Also warm the bytes at --start-position, the way a
+                     host warms a film the viewer will resume.
 
     Flags (serve / seektest):
       --throttle-kbps N
@@ -984,6 +989,7 @@ if first == "play" {
         exit(64)
     }
     let audioStats = takeFlag("--audio-stats", from: &rest)
+    let frameTap = takeFlag("--frame-tap", from: &rest)
     // AE#1100: answers `liveReopenURL` by rewriting this query parameter to a fresh value per reopen,
     // the way a host mints a new HDHomeRun SessionID.
     let liveReopenParameter = takeStringFlag("--live-reopen-param", from: &rest)
@@ -1133,8 +1139,8 @@ if first == "play" {
     }
     // AE#1230: `LoadOptions.deinterlaceDecomb`, bwdecomb_videotoolbox in bwdif_videotoolbox's place.
     let playDecomb = takeFlag("--deinterlace-decomb", from: &rest)
-    // #853: `LoadOptions.inverseTelecine`. `.auto` samples SD NTSC MPEG-2 at load and matches fields on
-    // film; `off` is the deinterlacer alone; `force` matches fields without the sample.
+    // #853: `LoadOptions.inverseTelecine`. `.auto` samples interlaced NTSC-rate sources at load and matches
+    // fields on film; `off` is the deinterlacer alone; `force` matches fields whatever the sample says.
     let playInverseTelecineSpec = takeStringFlag("--inverse-telecine", from: &rest)
     let playInverseTelecine: InverseTelecineMode
     if let playInverseTelecineSpec {
@@ -1456,6 +1462,7 @@ if first == "play" {
     // with, which is the trap #281 was built out of.
     let prewarmRequested = takeFlag("--prewarm", from: &rest)
     let prewarmBytes = takeIntFlag("--prewarm-bytes", from: &rest)
+    let prewarmStart = takeFlag("--prewarm-start", from: &rest)
     rejectStrayFlags(rest, subcommand: "play")
     if let playThrottleKbps {
         AetherEngine.setSourceThrottleKbpsForTesting(playThrottleKbps)
@@ -1480,7 +1487,7 @@ if first == "play" {
         EngineNetwork.proxyConfigurations = [configuration]
         print("[aetherctl] AE#1196: every engine request goes through the SOCKS5 proxy at \(socks5Proxy)")
     }
-    if prewarmRequested || prewarmBytes != nil {
+    if prewarmRequested || prewarmBytes != nil || prewarmStart {
         let target = parseSourceURL(urlArg)
         let budget = prewarmBytes ?? AetherEngine.defaultPrewarmByteBudget
         let started = Date()
@@ -1490,19 +1497,22 @@ if first == "play" {
         // and the warm never starts. That deadlock is why this flag measured nothing (#551).
         Task.detached {
             let report = await AetherEngine.prewarm(url: target, httpHeaders: playHeaders,
-                                                    byteBudget: budget)
+                                                    byteBudget: budget,
+                                                    startPosition: prewarmStart ? playStartPosition : nil,
+                                                    vodSegmentDuration: PlayStartOverrides.vodSegmentDuration)
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             if let declined = report.declined {
                 print("[aetherctl] prewarm declined after \(ms)ms: \(declined)")
             } else {
                 print("[aetherctl] prewarm retained \(report.retainedBytes)B of "
-                      + "\(report.contentLength.map(String.init) ?? "?")B in \(ms)ms")
+                      + "\(report.contentLength.map(String.init) ?? "?")B in \(ms)ms"
+                      + (prewarmStart ? ", \(report.startPositionBytes)B of it at the start position" : ""))
             }
             done.signal()
         }
         done.wait()
     }
-    exit(runPlay(url: parseSourceURL(urlArg), seconds: seconds, live: live, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: playFastZap, liveStartImmediately: liveStartImmediately, liveRebufferResume: liveRebufferResume, liveCushion: liveCushion, liveJoinAtStart: liveJoinAtStart, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, liveReopenParameter: liveReopenParameter, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, seekAfter: seekAfter, startPosition: playStartPosition, mallocCensus: mallocCensus, forceSoftware: playForceSW, softwareEscalation: playSoftwareEscalation,
+    exit(runPlay(url: parseSourceURL(urlArg), seconds: seconds, live: live, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: playFastZap, liveStartImmediately: liveStartImmediately, liveRebufferResume: liveRebufferResume, liveCushion: liveCushion, liveJoinAtStart: liveJoinAtStart, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, frameTap: frameTap, liveReopenParameter: liveReopenParameter, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, seekAfter: seekAfter, startPosition: playStartPosition, mallocCensus: mallocCensus, forceSoftware: playForceSW, softwareEscalation: playSoftwareEscalation,
                  censusThresholdMB: censusThresholdMB, censusHz: censusHz, frameTimes: frameTimes, presentTimes: presentTimes, servedURL: servedURL, pictureProbe: pictureProbe, pictureOrigin: pictureOrigin, nativeVideoFrameDiagnostics: nativeVideoFrameDiagnostics, nativeVideoFrameRecovery: nativeVideoFrameRecovery, sidecars: sidecars,
                  audioSwitch: audioSwitch,
                  teletextPage: teletextPage, closedCaptions: closedCaptions, teletextSwitch: teletextSwitch,

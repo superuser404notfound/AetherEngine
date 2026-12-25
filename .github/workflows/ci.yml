@@ -2,11 +2,18 @@ name: CI
 
 # The gate every push and PR waits for: the tests on macOS with and without the optional components,
 # the integration tier on its own runner, and the test target for the two simulator SDKs, as five
-# parallel jobs. Everything that only builds
-# a further configuration (Release aetherctl, the device SDKs with every component, visionOS, the
-# probes), and the suite's second pass on a one-thread cooperative pool, runs in `ci-extended.yml`,
-# nightly and by hand before a release tag. The single macOS job
-# that ran all of this in sequence took ~21 minutes per change; this split is ~10.
+# parallel jobs. Everything that only builds a further configuration (Release aetherctl, the device
+# SDKs with every component, visionOS, the probes), and the suite's second pass on a one-thread
+# cooperative pool, runs in `ci-extended.yml`, nightly and by hand before a release tag.
+#
+# A PR runs three of the five: both test tiers with every optional component, and the tvOS Simulator
+# build. `test-macos` (no optional components) and `build-ios` wait for main's run, and ci-rerun.yml
+# starts them again when they got no runner there. All five took a PR
+# 17 to 28 minutes, because the `swift test` jobs share one Mac and the second simulator build often
+# waited for a runner. Of the last 60 red PR runs (2026-12-01..22) none failed in `build-ios`, and none
+# failed to build in `test-macos`. Eight were red in `test-macos` alone: one in the standalone scripts,
+# which a PR now runs in `test-macos-all-traits`, the rest in the test step (timing, where the log names
+# the test).
 on:
   push:
     branches: [main]
@@ -32,23 +39,25 @@ jobs:
   # beta 6; the image moved to macOS 27 on 2026-09-16. If it turns unstable again, that shows as
   # a lane red for its image, which is the signal to wait for the GA label, not to lower the bar.
   # The five macOS jobs of a main run stay within the account's five concurrent macOS runners.
-  # A PR from a branch of this repo runs its three `swift test` jobs (or `docs-tests`) on the
-  # maintainer's Mac (self-hosted runner, label `aether-local`, a newer Xcode 27), one job at a time, with the build kept
-  # between runs. On GitHub's image these jobs took half an hour to an hour. The two simulator
-  # builds stay on GitHub and run beside them. That PR run is a pre-check; the toolchain gate
+  # A PR from a branch of this repo runs its two `swift test` jobs (or `docs-tests`) and the tvOS
+  # Simulator build on the maintainer's Mac (self-hosted runner, label `aether-local`, a newer Xcode 27),
+  # one job at a time, with the build kept between runs. On GitHub's image the test jobs took half an
+  # hour to an hour. That PR run is a pre-check; the toolchain gate
   # is main's run on the image above, which every merge gets. Pushes to main, manual runs, PRs from
   # forks and Dependabot's PRs (new action code nobody has read yet) stay on GitHub's `xcode-27`
   # image entirely: a fork must never run code on that Mac, and the repo asks for approval before
-  # any outside contributor's workflow runs at all. While the Mac is off, a same-repo PR's test jobs
+  # any outside contributor's workflow runs at all. While the Mac is off, a same-repo PR's macOS jobs
   # wait in the queue for it.
-  # The three all-traits jobs (two test jobs and `docs-tests`) share one kept build folder, and
-  # ci-extended.yml's release run on the Mac uses the same `default` and `all-traits` folders. That is safe because the Mac has one runner,
+  # The three all-traits jobs (two test jobs and `docs-tests`) share one kept build folder, `all-traits`,
+  # and ci-extended.yml's release run on the Mac uses it too, next to a `default` one of its own. That is safe because the Mac has one runner,
   # which takes one job at a time; a second `aether-local` runner needs a folder per job.
   # A change that touches only docs (`docs/`, any `.md`, LICENSE) skips the full suite and the
   # simulator builds and runs `docs-tests` instead: 29 of the last 400 commits were like that, and
   # each paid for five macOS jobs. Manual runs and anything the script cannot diff count as code.
   # A PR is measured from its newest commit whose CI run passed, so a docs touch-up after a green run
   # does not test the same code again. If that list cannot be read, the whole PR counts.
+  # A push to main is measured from the newest main commit whose run passed, not from the push before
+  # it: that one may never have got a runner (see ci-rerun.yml).
   changes:
     name: change scope
     runs-on: ubuntu-latest
@@ -68,14 +77,14 @@ jobs:
       - id: scope
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || '' }}
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.event_name == 'push' && github.ref_name || '' }}
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && 'green' || '' }}
           HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           green=()
           if [[ -n "$BRANCH" ]]; then
             runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-              -f branch="$BRANCH" -f event=pull_request -f status=success -f per_page=50 \
+              -f branch="$BRANCH" -f event="$GITHUB_EVENT_NAME" -f status=success -f per_page=50 \
               --jq '.workflow_runs[].head_sha') || runs=""
             read -r -d '' -a green <<< "$runs" || true
           fi
@@ -118,26 +127,15 @@ jobs:
   test-macos:
     name: swift test (macOS)
     needs: changes
-    if: needs.changes.outputs.scope != 'docs'
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}
+    if: needs.changes.outputs.scope != 'docs' && github.event_name != 'pull_request'
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # On the maintainer's Mac the build stays between runs, one folder per trait set, so a run only
-      # rebuilds what changed. The checkout's clean removes the link, not what it points to.
-      - name: Keep the build between runs (self-hosted)
-        if: runner.environment == 'self-hosted'
-        run: |
-          dir="$RUNNER_WORKSPACE/../builds/default"
-          mkdir -p "$dir"
-          rm -rf .build
-          ln -s "$dir" .build
-
       # SwiftPM's shared clone cache. Fetching FFmpegBuild alone took ~45 s per job; a cached clone
       # only fetches what changed. A miss or a failed restore costs nothing but that fetch.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
@@ -208,7 +206,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.scope != 'docs'
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -238,6 +236,23 @@ jobs:
 
       - name: swift test (all traits, gate tier)
         run: Scripts/ci-hang-watchdog.sh 15 swift test --enable-all-traits --skip-build --skip "$(python3 Scripts/test-tiers.py filter)"
+
+      # The standalone builds of `test-macos`, which a PR does not run. They take under a minute.
+      - name: Software VOD packet-cache regressions
+        if: github.event_name == 'pull_request'
+        run: |
+          bash Scripts/test-software-packet-coverage.sh
+          bash Scripts/test-software-video-packet-coverage.sh
+          bash Scripts/test-software-packet-disk-fifo.sh
+          bash Scripts/test-software-packet-read-ahead.sh
+          bash Scripts/test-software-read-admission.sh
+          bash Scripts/test-software-stored-packet.sh
+
+      - name: Partial H.264 composition-offset runtime regression
+        if: github.event_name == 'pull_request'
+        run: |
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          bash Scripts/test-h264-partial-composition-controls.sh
 
   # The integration tier (Scripts/test-tiers.py): every test that drives an AetherEngine, a player
   # host, an AVPlayer, the HLS engine, a loopback origin or another component with clocks of its own.
@@ -287,12 +302,25 @@ jobs:
     name: xcodebuild (tvOS Simulator)
     needs: changes
     if: needs.changes.outputs.scope != 'docs'
-    runs-on: xcode-27
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Xcode's build folder stays on the maintainer's Mac between runs, apart from the `swift build` ones.
+      # Measured there on 2026-12-23: 331 s cold, 71 s after a small change, 246 s after a change to an
+      # interface many files use. GitHub's image took 12.5 min plus about 5 min waiting for a runner.
+      - name: Keep the build between runs (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$RUNNER_WORKSPACE/../builds/xcode-tvos"
+          mkdir -p "$dir"
+          rm -rf .build
+          mkdir .build
+          ln -s "$dir" .build/xcode-tvos
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
@@ -322,7 +350,7 @@ jobs:
   build-ios:
     name: xcodebuild (iOS Simulator)
     needs: changes
-    if: needs.changes.outputs.scope != 'docs'
+    if: needs.changes.outputs.scope != 'docs' && github.event_name != 'pull_request'
     runs-on: xcode-27
     timeout-minutes: 30
     steps:

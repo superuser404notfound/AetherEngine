@@ -69,7 +69,7 @@ Source URL ──► Demuxer ──┬─► video decoder ──► [UpscalingF
 
 **The demux loop reads every stream the demuxer delivers.** Unlike the native route, this host does not call `discardAllStreamsExcept`, so streams it does not play still come through `av_read_frame` and are dropped there. One kind would hold the whole read: an MPEG-TS data track FFmpeg could only call `bin_data`, whose first packet starts a content check that queues every later packet. The demuxer therefore keeps such tracks at `AVDISCARD_ALL` for the whole MPEG-TS session, including tracks a later PMT version adds. See [formats › Raw live MPEG-TS and the live join](formats.md#raw-live-mpeg-ts-and-the-live-join) (AE#1087).
 
-**Inverse telecine on VOD.** Hard-telecined NTSC MPEG-2 film is sampled before the display criteria are written (`TelecineCadenceProbe`, #853). On film the deinterlace graph becomes `fieldmatch`, the deinterlacer for frames left combed, then `decimate`, and the session runs at 23.976 fps. On the GPU engine the two run after the upload as `fieldmatch_videotoolbox` and `decimate_videotoolbox` (AE#1108), with the CPU filters before the upload as the fallback. See [formats › Inverse telecine](formats.md#inverse-telecine).
+**Inverse telecine on VOD.** Interlaced NTSC-rate MPEG-2, VC-1 and H.264 is sampled for hard-telecined film before the display criteria are written (`TelecineCadenceProbe`, #853, HD and H.264 since AE#1348). A sample that saw interlaced frames also settles the route of declared-interlaced H.264, so `InterlaceProbe` does not run after it. On film the deinterlace graph becomes `fieldmatch`, the deinterlacer for frames left combed, then `decimate`, and the session runs at 23.976 fps. On the GPU engine the two run after the upload as `fieldmatch_videotoolbox` and `decimate_videotoolbox` (AE#1108), with the CPU filters before the upload as the fallback. See [formats › Inverse telecine](formats.md#inverse-telecine).
 
 **Interlace check on VOD.** Interlaced H.264 comes here to be deinterlaced. On seekable VOD (#232) the declared field order is first checked against decoded frames (`InterlaceProbe`). The deinterlace filter engages on `AV_FRAME_FLAG_INTERLACED` alone. So if that flag never appears in a sample, the detour would do nothing, and the stream goes back to the native path.
 
@@ -372,6 +372,8 @@ With `LoadOptions.upscalesLowResolutionVideo` (#846, AE#1039), `load()` asks `Up
 
 **Under a fill zoom the stage scales only what is on screen** (Sodalite#118). `setFillPictureArea` sends the stage the zoom and the view's size in pixels (`UpscaleWindowRequest`). `UpscaleRouteDecision.windowPlan` turns that into one separable Lanczos-3 pass from the visible part of the frame (fractional start and size, held in `LanczosTaps`) to the screen pixels it covers. The kernel is the same; taps at the window's edge read the real neighbours. The stage builds that plan next to the whole-frame one and parks the latter until the zoom ends. A switch is not a rung: no degraded flag and no cost memory, but an overrun or a failed build hands the zoom back to the compositor for the session.
 
+Only a Lanczos stage does this (EWA included, which runs the separable kernel for the window). Line art and the ML pass for SD stay on the whole frame, and the compositor zooms their picture: a window would replace the scaler. `FrameUpscaler.windowsUnderZoom` says which case it is, so a zoom out does not wait for wider frames that never come.
+
 - Each windowed frame carries an `UpscaleWindowTag` (the window and the whole picture's size). The renderer reports the whole picture's size for it, so `softwareDisplaySize` and the zoom do not move, and records where the window changes.
 - `AetherPlayerView` lays the layer out to the window's part of the unzoomed plane, and the unchanged zoom carries it onto the screen pixels it was scaled for. Under a zoom the layer lies on its exact rectangle with `.resize`: the layer refits a frame of another shape when it is enqueued, not when it shows.
 - The engine switches the layout when the layer reads back a frame of the new window (`displayedPixelBuffer()`, mapped back to its tag by IOSurface, since the readback drops attachments). A plain layer with the frame on screen covers the switch from 50 ms before until the layout is there. Measured: [One pass under a zoom](measurements.md#one-pass-under-a-zoom-sodalite118).
@@ -557,6 +559,16 @@ The channel layout and timestamp rules of the PCM decode are under [Audio channe
 - Before, a session that moved here (for example for upscaling) played quieter than the same title on the native path. On an E-AC-3 5.1 film it was -18.6 LUFS against Apple's -16.8, with peaks 1.5 dB lower, and -16.6 LUFS once the compression was off.
 - A host that wants a compressed sound sets it with `AudioShaping`, the same on both paths.
 - E-AC-3 JOC on this host goes through Apple's converter (`SoftwareEAC3AtmosDecoder`) or stays compressed, so it was never affected.
+
+## Video frame tap
+
+`installVideoFrameTap()` (AE#1383) gives the host small pictures of the running title. On this path `SampleBufferRenderer` offers every frame the display queue accepted to `VideoFrameTapWorker`, before subtitles are drawn on it.
+
+- The worker takes at most one frame per `1/maxFPS` of source time and shrinks it at once on its own queue, so the decoder gets its buffer back. It holds two decoder buffers at most and drops frames beyond that.
+- Frames are handed over before they are due. The small copies wait until the master clock reaches them. A flush (a seek) drops the waiting ones by its generation number.
+- The colour conversion is done with tables in `VideoFrameTapColour`. Going through a `CGImage` cost about 20 ms of CPU per frame on an M1, because its colour pipeline is set up again for every image.
+
+The native path pulls from an `AVPlayerItemVideoOutput` that stays on the item while the tap may read. What the host sees is in [API › The video frame tap](api.md#the-video-frame-tap).
 
 ## Audio tap
 

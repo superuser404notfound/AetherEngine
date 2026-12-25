@@ -60,6 +60,9 @@ struct DemuxerOpenProfile: Sendable {
     /// ~300 ms). nil keeps the open-ended behaviour for every other path (playback streams from 0).
     var boundedInitialFetch: Int64? = nil
 
+    /// Where playback begins, in seconds, so the reader knows whether a warm's start span is for this load.
+    var startPosition: Double? = nil
+
     /// `LoadOptions.sequentialOrigin`: the origin fabricates range answers, so the AVIO reader must
     /// run its forward-only streaming mode (one unranged GET from byte 0) and never issue a ranged
     /// request. Lives in the profile so the probe demuxer, the session demuxer, and every fresh
@@ -186,6 +189,12 @@ struct DemuxerOpenProfile: Sendable {
               boundedInitialFetch == nil else { return self }
         var copy = self
         copy.boundedInitialFetch = Self.resumedHeadFetchBytes
+        return copy
+    }
+
+    func withStartPosition(_ seconds: Double?) -> DemuxerOpenProfile {
+        var copy = self
+        copy.startPosition = seconds
         return copy
     }
 
@@ -426,7 +435,11 @@ struct DemuxerOpenProfile: Sendable {
 /// `readPacket()` and `seek()` serialized via `accessLock` for thread safety.
 public final class Demuxer: @unchecked Sendable {
     private var formatContext: UnsafeMutablePointer<AVFormatContext>? {
-        didSet { spanLatchLock.withLock { containerSpanLatch = nil; tailSpanRead = false } }
+        didSet {
+            spanLatchLock.withLock { containerSpanLatch = nil; tailSpanRead = false }
+            matroskaIndexedThrough = nil
+            matroskaIndexHasHoles = false
+        }
     }
 
     // Serializes formatContext access between readPacket() and seek();
@@ -438,6 +451,21 @@ public final class Demuxer: @unchecked Sendable {
     private var containerSpanLatch: Double?
     /// Whether this context's tail was read for the span already, decided or not, so it is read once.
     private var tailSpanRead = false
+    /// AE#1320: the last keyframe, in seconds, that a Matroska index reaches without a gap, latched before the
+    /// first jump past it. nil until then. Guarded by `accessLock`, like `matroskaIndexHasHoles`.
+    var matroskaIndexedThrough: Double?
+    /// AE#1320: a jump put entries behind a gap, so a search past `matroskaIndexedThrough` can skip over it.
+    var matroskaIndexHasHoles = false
+    /// AE#1320: how long a seek to a keyframe reads for one. Past that it lands further back unchecked, and the
+    /// caller reads up to the keyframe itself. A variable for the tests, which must not depend on the clock.
+    var matroskaKeyframeReadSeconds = 3.0
+    /// AE#1320: the video stream a seek landed on without a keyframe there. Its packets are dropped up to the next
+    /// one, or up to the seek's target: libavformat does that only for a stream it does not parse, and H.264 is
+    /// parsed. Guarded by `accessLock`.
+    var dropsUntilKeyframe: (stream: Int32, target: Int64)?
+    /// The caller holds a read deadline of its own over the seek, which a seek must not replace. Demux thread
+    /// only, like the deadline itself.
+    private(set) var callerArmedReadDeadline = false
 
     /// Audit DMX-11: `markClosed()` is the lock-free cross-thread abort, so it loads this reference
     /// while the demux thread may be clearing it in `close()` or a failed open. A leaf lock of its
@@ -457,7 +485,7 @@ public final class Demuxer: @unchecked Sendable {
     /// How many times the `mp4` demuxer's index was dropped at a segment boundary. Diagnostics and tests.
     private(set) var fragmentIndexTrimCount = 0
     private var _avioProvider: AVIOProvider?
-    private var avioProvider: AVIOProvider? {
+    var avioProvider: AVIOProvider? {
         get {
             providerLock.lock()
             defer { providerLock.unlock() }
@@ -514,7 +542,7 @@ public final class Demuxer: @unchecked Sendable {
     /// that raced an in-flight open let it finish its connect and probe.
     private let closeRequestLock = NSLock()
     private var closeRequested = false
-    private var isCloseRequested: Bool { closeRequestLock.withLock { closeRequested } }
+    var isCloseRequested: Bool { closeRequestLock.withLock { closeRequested } }
     #if DEBUG
     var isCloseRequestedForTesting: Bool { isCloseRequested }
     /// Whether an `av_read_frame` is running on this demuxer right now.
@@ -1238,6 +1266,7 @@ public final class Demuxer: @unchecked Sendable {
             chunkRequestTimeout: openProfile.avioRequestTimeout,
             chunkMaxRetries: openProfile.avioMaxRetries,
             boundedInitialFetch: openProfile.boundedInitialFetch,
+            startPosition: openProfile.startPosition,
             sequentialOnly: openProfile.avioSequentialOnly,
             detourBlockCap: openProfile.avioDetourBlockCap,
             tailPrefetchBytes: openProfile.avioTailPrefetchBytes,
@@ -2799,9 +2828,13 @@ public final class Demuxer: @unchecked Sendable {
     /// times its own TrackTimestampScale as its time base, and a Cluster's timestamp counts in the segment
     /// scale alone. They agree when every track shares one time base; otherwise nil, since that is a
     /// file with a track scale and the cluster unit cannot be read off the streams.
-    private static func matroskaTimestampScale(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Double? {
+    static func matroskaTimestampScale(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Double? {
         var shared: AVRational?
         for i in 0..<Int(ctx.pointee.nb_streams) {
+            // An attached file is no track and keeps libavformat's default time base.
+            if let stream = ctx.pointee.streams[i],
+               stream.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_ATTACHMENT
+                || stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0 { continue }
             guard let tb = ctx.pointee.streams[i]?.pointee.time_base, tb.num > 0, tb.den > 0 else { return nil }
             if let s = shared, av_cmp_q(s, tb) != 0 { return nil }
             shared = tb
@@ -2893,7 +2926,7 @@ public final class Demuxer: @unchecked Sendable {
     }
 
     /// An EBML size: its byte length, value, and whether all value bits are set (unknown size).
-    private nonisolated static func ebmlVarint(_ bytes: [UInt8], at p: Int) -> (length: Int, value: UInt64, isUnknown: Bool)? {
+    nonisolated static func ebmlVarint(_ bytes: [UInt8], at p: Int) -> (length: Int, value: UInt64, isUnknown: Bool)? {
         guard p < bytes.count, bytes[p] != 0 else { return nil }
         let length = bytes[p].leadingZeroBitCount + 1
         guard p + length <= bytes.count else { return nil }
@@ -2925,7 +2958,7 @@ public final class Demuxer: @unchecked Sendable {
 
     /// First and last keyframe the container's own index names, and the largest gap between two of them, in seconds
     /// on the source axis. Taken from the best video stream, else the first stream that has an index.
-    private static func indexedKeyframeExtent(
+    static func indexedKeyframeExtent(
         _ ctx: UnsafeMutablePointer<AVFormatContext>
     ) -> (first: Double, last: Double, largestGap: Double)? {
         let best = av_find_best_stream(ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
@@ -3788,6 +3821,8 @@ public final class Demuxer: @unchecked Sendable {
         guard count > 0 else { return [] }
         let tb = stream.pointee.time_base
         var result: [(pts: Int64, pos: Int64)] = []
+        // AE#1320: past a gap the index names only the stretches a seek happened to read.
+        let reach = matroskaIndexHasHoles ? matroskaIndexedThrough : nil
         for i in 0..<count {
             // AVINDEX_KEYFRAME = 0x0001. Fold each entry onto the contiguous timeline (multi-clip disc)
             // so the segment plan built from these IRAP positions matches the normalized packets
@@ -3795,12 +3830,28 @@ public final class Demuxer: @unchecked Sendable {
             guard let entry = avformat_index_get_entry(stream, i),
                   entry.pointee.flags & 0x0001 != 0,
                   Self.isPlausibleIndexTimestamp(entry.pointee.timestamp, timeBase: tb),
+                  reach.map({ Double(entry.pointee.timestamp) * Double(tb.num) / Double(tb.den) <= $0 + 0.001 }) ?? true,
                   let folded = normalizedTimestamp(entry.pointee.timestamp, pos: entry.pointee.pos, timeBase: tb),
                   let placed = Self.offsetIndexTimestamp(folded, by: compositionOffset)
             else { continue }
             result.append((pts: placed, pos: entry.pointee.pos))
         }
         return result
+    }
+
+    /// Byte position of each audio track's last indexed sample at or before `seconds` on the source axis.
+    func audioIndexPositions(atOrBefore seconds: Double) -> [Int64] {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard let ctx = formatContext else { return [] }
+        return (0..<Int(ctx.pointee.nb_streams)).compactMap { i in
+            guard let stream = ctx.pointee.streams[i], stream.pointee.time_base.num > 0,
+                  stream.pointee.codecpar?.pointee.codec_type == AVMEDIA_TYPE_AUDIO else { return nil }
+            let ticks = seconds * Double(stream.pointee.time_base.den) / Double(stream.pointee.time_base.num)
+            guard let target = Int64(exactly: ticks.rounded(.down)) else { return nil }
+            let entry = av_index_search_timestamp(stream, target, AVSEEK_FLAG_BACKWARD)
+            return entry >= 0 ? avformat_index_get_entry(stream, entry)?.pointee.pos : nil
+        }
     }
 
     /// Ticks (stream time base) by which a delivered keyframe may precede its `indexedKeyframeEntries`
@@ -3968,6 +4019,14 @@ public final class Demuxer: @unchecked Sendable {
             guard var read = try readDemuxedPacketLocked() else {
                 // The last base-layer pictures go out even if their enhancement units never came.
                 return releaseDolbyVisionBaseLocked(atEnd: true)
+            }
+            if let awaited = dropsUntilKeyframe, read.pointee.stream_index == awaited.stream {
+                guard read.pointee.flags & AV_PKT_FLAG_KEY != 0 || read.pointee.pts >= awaited.target else {
+                    var owned: UnsafeMutablePointer<AVPacket>? = read
+                    trackedPacketFree(&owned)
+                    continue
+                }
+                dropsUntilKeyframe = nil
             }
             if let layers = doviLayers {
                 guard let out = foldDolbyVisionLayersLocked(read, layers) else { continue }
@@ -4206,6 +4265,10 @@ public final class Demuxer: @unchecked Sendable {
         // seekable by design, so live callers keep their own rules.
         guard beginByteSpaceRepositionLocked(ctx) else { return false }
         if seekByDiscMapsLocked(ctx, sourceSeconds: seconds) { return true }
+        if let landed = seekMatroskaByClusterLocked(ctx, to: timestamp, streamIndex: -1, landing: .keyframe, armsDeadline: true) {
+            finishByteSpaceRepositionLocked(ctx, landedTimestampSeek: landed)
+            return landed
+        }
         let ret = avformat_seek_file(ctx, -1, Int64.min, timestamp, Int64.max, 0)
         if ret < 0 {
             #if DEBUG
@@ -4234,10 +4297,16 @@ public final class Demuxer: @unchecked Sendable {
         let aim = timestamp &- margin
         noteCompositionRepairSeekLocked()
         guard beginByteSpaceRepositionLocked(ctx) else { return false }
+        if let landed = seekMatroskaByClusterLocked(ctx, to: aim, streamIndex: streamIndex, landing: .keyframe, armsDeadline: true) {
+            finishByteSpaceRepositionLocked(ctx, landedTimestampSeek: landed)
+            return landed
+        }
         return avformat_seek_file(ctx, streamIndex, Int64.min, aim, aim, 0) >= 0
     }
 
-    /// Seek on one stream's native timestamp axis, never before `timestamp`.
+    /// Seek on one stream's native timestamp axis, never before `timestamp`. The exceptions land before it: a
+    /// fragmented MP4 whose next fragment is unread (AE#859), and a Matroska file whose index does not reach
+    /// `timestamp` (AE#1320, a few seconds before, further when the search is cut short).
     @discardableResult
     func seek(to timestamp: Int64, streamIndex: Int32) -> Bool {
         accessLock.lock()
@@ -4268,6 +4337,10 @@ public final class Demuxer: @unchecked Sendable {
            timeBase.num > 0, timeBase.den > 0,
            seekByDiscMapsLocked(ctx, sourceSeconds: Double(timestamp) * Double(timeBase.num) / Double(timeBase.den)) {
             return true
+        }
+        if let landed = seekMatroskaByClusterLocked(ctx, to: timestamp, streamIndex: streamIndex, landing: .nearby, armsDeadline: true) {
+            finishByteSpaceRepositionLocked(ctx, landedTimestampSeek: landed)
+            return landed
         }
         let ret = avformat_seek_file(
             ctx,
@@ -4307,6 +4380,7 @@ public final class Demuxer: @unchecked Sendable {
     /// Caller holds `accessLock`.
     private func beginByteSpaceRepositionLocked(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Bool {
         guard isSourceSeekable else { return false }
+        dropsUntilKeyframe = nil
         dropPeekedPacketsLocked()
         clearLatchedReadStateLocked(ctx)
         return true
@@ -4401,7 +4475,7 @@ public final class Demuxer: @unchecked Sendable {
     /// reader whose positioning read was cut by its deadline restarted until it gave up for the
     /// session). Cleared before every reposition, and after one that ran under a deadline. A closed or
     /// stopped source keeps its error, so a real teardown still wins. Caller holds `accessLock`.
-    private func clearLatchedReadStateLocked(_ ctx: UnsafeMutablePointer<AVFormatContext>) {
+    func clearLatchedReadStateLocked(_ ctx: UnsafeMutablePointer<AVFormatContext>) {
         // A reposition owns the read position from here, so an `interruptActiveRead()` aimed at the
         // read it replaced must not fail its own reads. Under `accessLock`, so the interrupted read
         // has already returned: clearing any earlier (for example as the seek is queued) lets that
@@ -4639,7 +4713,8 @@ public final class Demuxer: @unchecked Sendable {
             clearLatchedReadStateLocked(ctx)  // AE#944: a read the deadline cut must not outlive it
             return completed ? .landed : .stalled
         }
-        let ret = avformat_seek_file(ctx, anchor, Int64.min, timestamp, Int64.max, 0)
+        let ret: Int32 = seekMatroskaByClusterLocked(ctx, to: timestamp, streamIndex: anchor, landing: .keyframe, armsDeadline: false)
+            .map { $0 ? 0 : -1 } ?? avformat_seek_file(ctx, anchor, Int64.min, timestamp, Int64.max, 0)
         // matroska may return success with a partial index after abort; deadline flag
         // is authoritative, not ret.
         let capped = avioProvider?.readDeadlineFired ?? false
@@ -4935,6 +5010,10 @@ public final class Demuxer: @unchecked Sendable {
         guard let ctx = formatContext else { return false }
         noteCompositionRepairSeekLocked()  // #409: re-anchor on the next keyframe
         guard beginByteSpaceRepositionLocked(ctx) else { return false }
+        if Self.isMatroska(ctx) {
+            latchMatroskaIndexReachLocked(ctx)
+            matroskaIndexHasHoles = true
+        }
         let ret = avformat_seek_file(ctx, -1, Int64.min, byteTarget, Int64.max, AVSEEK_FLAG_BYTE)
         finishByteSpaceRepositionLocked(ctx)
         return ret >= 0
@@ -5010,11 +5089,13 @@ public final class Demuxer: @unchecked Sendable {
     /// extraction so a disposable scrub thumbnail bounds its decode and never freezes
     /// the serial decode queue (issue #27). No-op for file:// / custom sources.
     func beginReadDeadline(secondsFromNow seconds: TimeInterval) {
+        callerArmedReadDeadline = true
         avioProvider?.beginReadDeadline(secondsFromNow: seconds)
     }
 
     /// Disarm the read deadline armed by `beginReadDeadline`.
     func endReadDeadline() {
+        callerArmedReadDeadline = false
         avioProvider?.endReadDeadline()
     }
 

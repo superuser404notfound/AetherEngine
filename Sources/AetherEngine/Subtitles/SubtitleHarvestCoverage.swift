@@ -137,6 +137,25 @@ struct SubtitleHarvestCoverage: Sendable, Equatable {
         return cursor >= through
     }
 
+    /// The read stretch around `seconds`, joined across seams.
+    func span(containing seconds: Double) -> Span? {
+        var joined: Span?
+        for span in sortedSpans() {
+            if let current = joined, span.from <= current.through + Self.seamSeconds {
+                joined?.through = max(current.through, span.through)
+            } else if let current = joined, current.through >= seconds {
+                break
+            } else {
+                joined = span
+            }
+        }
+        guard let joined, joined.from <= seconds + Self.seamSeconds, joined.through >= seconds else { return nil }
+        return joined
+    }
+
+    /// The run this reader is on.
+    func openSpan(of writer: SubtitlePacketStore.Writer) -> Span? { open[writer] }
+
     /// Every span this ledger holds, open runs included, sorted by start. Small by construction
     /// (`maxSpans` plus one run per writer), so the sort is cheaper than keeping a second index.
     func sortedSpans() -> [Span] {

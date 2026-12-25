@@ -32,7 +32,8 @@ public enum ItemFailureDisposition: Sendable, Equatable {
         /// The startup readiness gate holds the item and decides between a master reload, a fallback
         /// playlist and a terminal error.
         case readinessGate
-        /// The display refused the HDR or Dolby Vision master; the engine serves the media playlist.
+        /// The display refused the HDR or Dolby Vision master, or an AirPlay receiver refused the master
+        /// (AE#1356); the engine serves the media playlist.
         case displayRejection
         /// The origin refused the native mount; the engine's own live ingest takes the session.
         case originRefusal
@@ -49,6 +50,8 @@ enum ItemFailureRoute: Equatable {
     case readinessGate
     case originRefusal
     case displayRejection(code: Int)
+    /// AE#1356: the AirPlay receiver refused the master; the engine hands it the media playlist.
+    case receiverRefusal(code: Int)
     case stereoRefusal
     case softwarePath
     case surface
@@ -64,7 +67,7 @@ enum ItemFailureRoute: Equatable {
         switch self {
         case .readinessGate: return .absorbed(.readinessGate)
         case .originRefusal: return .absorbed(.originRefusal)
-        case .displayRejection: return .absorbed(.displayRejection)
+        case .displayRejection, .receiverRefusal: return .absorbed(.displayRejection)
         case .stereoRefusal: return .absorbed(.stereoRefusal)
         case .softwarePath: return .absorbed(.softwarePath)
         case .surface: return .surfaced

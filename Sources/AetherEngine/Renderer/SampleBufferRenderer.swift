@@ -284,6 +284,25 @@ final class SampleBufferRenderer: @unchecked Sendable {
         reorderLock.unlock()
     }
 
+    /// AE#1383: the video frame tap, given every accepted frame before subtitles are drawn on it.
+    /// Same locking as the observer.
+    private var _videoFrameTap: VideoFrameTapWorker?
+    func setVideoFrameTap(_ tap: VideoFrameTapWorker?) {
+        reorderLock.lock()
+        _videoFrameTap = tap
+        reorderLock.unlock()
+    }
+
+    /// The master clock on the source axis, nil while it stands.
+    var runningClockSeconds: Double? {
+        reorderLock.lock()
+        let timeline = _timeline
+        reorderLock.unlock()
+        guard let timebase = videoRenderer.timebase as CMTimebase?, CMTimebaseGetRate(timebase) > 0 else { return nil }
+        let seconds = CMTimeGetSeconds(CMTimebaseGetTime(timebase))
+        return timeline?.sourceSeconds(forRenderer: seconds) ?? seconds
+    }
+
     /// AE#395: the session's renderer axis, shared with the `AudioOutput` whose synchronizer this
     /// renderer runs on. Only the stamp on the sample buffer moves onto it; the reorder buffer, the
     /// frontier and the frame-time reports stay on the source axis. Guarded by `reorderLock`.
@@ -1340,9 +1359,11 @@ final class SampleBufferRenderer: @unchecked Sendable {
         let observer = _frameEnqueuedObserver
         let generation = _flushGeneration
         let handoverHook = accepted ? _handoverHook : nil
+        let videoFrameTap = accepted ? _videoFrameTap : nil
         reorderLock.unlock()
         observer?(SoftwareVideoFrameTime(presentation: pts, generation: generation))
         if let handoverHook, pts.isNumeric { handoverHook(CMTimeGetSeconds(pts)) }
+        videoFrameTap?.offer(pixelBuffer, sourceSeconds: CMTimeGetSeconds(pts), generation: generation)
 
         reorderLock.lock()
         enqueueCount += 1

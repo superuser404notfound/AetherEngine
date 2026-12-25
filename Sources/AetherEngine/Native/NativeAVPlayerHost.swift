@@ -80,6 +80,9 @@ final class NativeAVPlayerHost {
     /// AE#682: whether the session's server withheld its I-frame playlist from this item (see
     /// `MasterFallbackDecision.isMasterRejection(_:mediaErrorCodes:iFramePlaylistWithheld:)`).
     var iFramePlaylistWithheld: (@Sendable () -> Bool)?
+    /// AE#1356: whether an AirPlay receiver was handed this session's master, so a refusal still has the
+    /// media playlist to go to. Set by the engine at mount.
+    var receiverHoldsMaster: (@MainActor () -> Bool)?
     /// AE#561: what the session can still offer when AVPlayer refuses the media, answered by the
     /// engine because the host owns none of it. Set at mount, read only while classifying a failure.
     var softwarePathAvailability: (@MainActor () -> SoftwarePathEscalation.Availability?)?
@@ -282,6 +285,8 @@ final class NativeAVPlayerHost {
     /// engine's fallback subscriber reads it, decides, and either reloads the media playlist or
     /// surfaces the failure. Reset on each load.
     @Published private(set) var pendingDisplayRejection: DisplayRejection?
+    /// AE#1356: the AirPlay receiver refused the master this item handed it.
+    @Published private(set) var pendingReceiverRefusal: DisplayRejection?
 
     /// AE#561: a failure this host would otherwise have made terminal, offered to the engine's own
     /// decoder instead. The engine's subscriber rebuilds the session on the software path at the
@@ -308,6 +313,11 @@ final class NativeAVPlayerHost {
     /// engine's remote-HLS load subscribes and mirrors it into `sourceVideoFormat` / `videoFormat` and, for
     /// HDR, programs `preferredDisplayCriteria` (the panel switch AVPlayer needs to present HDR at all).
     @Published private(set) var detectedVideoFormat: VideoFormat?
+
+    /// Whether the item's sample entry carries a Dolby Vision record (`dvcC` / `dvvC`). Profile 8.1 and 8.4
+    /// report `hvc1` with the record beside it, so `detectedVideoFormat` reads HDR10 or HLG for a title
+    /// AVPlayer composes in Dolby Vision (AE#493). Set before `detectedVideoFormat`.
+    private(set) var itemCarriesDolbyVisionRecord = false
 
     /// AetherEngine#168: the same-read nominal frame rate, so the engine's remote-HLS criteria also carry
     /// Match Frame Rate (the reporter's 4K item is 50 fps). nil when no video track / rate resolves.
@@ -372,6 +382,18 @@ final class NativeAVPlayerHost {
     var startupDisplayRejectionCode: Int? {
         guard let item = playerItem, item.status == .failed else { return nil }
         return displayRejectionCode(of: item)
+    }
+
+    /// AE#1356: the current item failed because the AirPlay receiver refused the master.
+    var startupReceiverRefused: Bool {
+        guard let item = playerItem, item.status == .failed else { return false }
+        return receiverRefusalRoute(item.error as NSError?) != nil
+    }
+
+    func receiverRefusalRoute(_ error: NSError?) -> ItemFailureRoute? {
+        guard let error, AirPlayPlaylistDecision.isReceiverRefusal(error),
+              receiverHoldsMaster?() == true else { return nil }
+        return .receiverRefusal(code: error.code)
     }
 
     private func displayRejectionCode(of item: AVPlayerItem) -> Int? {
@@ -441,13 +463,20 @@ final class NativeAVPlayerHost {
     private var videoFrameSampleAt: Double?
     private var videoFrameSummaryAt: Double?
     private var videoPresentation = VideoPresentationProgress()
+    private var videoCadence = VideoCadenceProgress()
+    private var videoCadenceRepaired = false
+    /// AE#1346: the engine holds the player for a moment (`restartTransport`). Not a pause anyone made.
+    private(set) var isRestartingTransport = false
+    private var transportRestartTask: Task<Void, Never>?
+    nonisolated static let transportRestartHold: Duration = .milliseconds(500)
     private var hasPresentedVideo = false
     /// Item-axis mirror of `loadedTimeRanges`, kept by KVO so it also moves while paused. The
     /// remote-HLS route publishes its buffer frontier from it (AE#935).
     @Published private(set) var loadedVideoRanges: [(Double, Double)] = []
     private var loadedVideoObservation: NSKeyValueObservation?
     private var videoHealthSummaryAt: Double?
-    var onVideoPresentationRecovery: ((VideoPresentationProgress.Action, Double) -> Void)?
+    /// `sparse`: pictures still arrive, but only one per GOP (AE#1346).
+    var onVideoPresentationRecovery: ((_ action: VideoPresentationProgress.Action, _ position: Double, _ sparse: Bool) -> Void)?
     var pictureInPictureActive = false {
         didSet {
             // Detach BEFORE AVKit takes the layer, not on the first background polling tick.
@@ -455,6 +484,7 @@ final class NativeAVPlayerHost {
                 playerItem?.remove(output)
                 diagnosticVideoOutput = nil
                 videoFrameProgress.reset()
+                videoCadence.interrupt()
             }
         }
     }
@@ -893,6 +923,7 @@ final class NativeAVPlayerHost {
         routedFailures = [:]
         startupEndConfirmItem = nil
         pendingDisplayRejection = nil
+        pendingReceiverRefusal = nil
         pendingSoftwarePathEscalation = nil
         pendingStereoRefusal = nil
         lastSuppressedStartupFailure = nil
@@ -1061,6 +1092,8 @@ final class NativeAVPlayerHost {
                 guard let self, self.sessionID == sid else { return }
                 // AE#287: swallow the pause AVPlayer takes while a premature-end recovery re-seeks.
                 if status == .paused, self.prematureEndRecoveryInFlight { return }
+                // AE#1346: the hold's own pause. Whatever ends the hold publishes the status it leaves.
+                if status == .paused, self.isRestartingTransport { return }
                 self.waitingReason = waitingReason.map(AVPlayer.WaitingReason.init(rawValue:))
                 self.timeControlStatus = status
                 self.startLiveJoinImmediatelyIfHolding(waitingReason: reason)
@@ -1220,7 +1253,7 @@ final class NativeAVPlayerHost {
                 let rate = self.avPlayer.rate
                 let ready = self.playerItem?.status == .readyToPlay
                 let old = self.playIntent
-                let intent = (self.prematureEndRecoveryInFlight || !ready)
+                let intent = (self.prematureEndRecoveryInFlight || self.isRestartingTransport || !ready)
                     ? old
                     : Self.playIntentAfterRateChange(reason: reason, rate: rate, current: old)
                 EngineLog.emit(
@@ -1498,6 +1531,9 @@ final class NativeAVPlayerHost {
             // this death leaves the status at readyToPlay, so a gate-held one reached no one.
             return .confirmStartupEndFailure
         }
+        // AE#1356: before the confirmation below, since a refusing receiver can flicker to .playing first
+        // (#227) and its refusal does not heal.
+        if !startupReadinessGateActive, let route = receiverRefusalRoute(item.error as NSError?) { return route }
         // #50: after the first .playing a failure may be a self-healing transient, so it is confirmed
         // before anything acts on it.
         if hasEverPlayed { return .confirmAfterPlayback }
@@ -1606,6 +1642,11 @@ final class NativeAVPlayerHost {
             pendingDisplayRejection = DisplayRejection(code: rejection,
                                                        message: desc,
                                                        domain: failureError?.domain)
+        case .receiverRefusal(let refusal):
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(sessionID) the AirPlay receiver refused the master (code=\(refusal)); "
+                + "signalling engine for the media playlist instead of surfacing", category: .engine)
+            pendingReceiverRefusal = DisplayRejection(code: refusal, message: desc, domain: failureError?.domain)
         case .stereoRefusal:
             stereoRefusalFallbackArmed = false
             EngineLog.emit(
@@ -1757,7 +1798,7 @@ final class NativeAVPlayerHost {
 
     // MARK: - Playback control
 
-    var isEffectivelyPlaying: Bool { avPlayer.timeControlStatus != .paused }
+    var isEffectivelyPlaying: Bool { isRestartingTransport || avPlayer.timeControlStatus != .paused }
     var liveTimeControlStatus: AVPlayer.TimeControlStatus { avPlayer.timeControlStatus }
 
     /// #122: durable engine-routed transport intent (the last play/pause/setRate command), untouched
@@ -2568,7 +2609,45 @@ final class NativeAVPlayerHost {
             + "the nearest \(where_) (playhead \(head))" + status
     }
 
+    /// AE#1346: stop the player for a moment and let it run on, without a seek. Leaves the play intent
+    /// alone, and the engine publishes no pause for it. A transport command or a seek meanwhile ends it.
+    func restartTransport() {
+        guard playIntent, !isRestartingTransport, avPlayer.timeControlStatus == .playing else { return }
+        isRestartingTransport = true
+        avPlayer.pause()
+        transportRestartTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.transportRestartHold)
+            guard !Task.isCancelled, let self, self.isRestartingTransport else { return }
+            self.play()
+        }
+    }
+
+    private func endTransportRestart() {
+        transportRestartTask?.cancel()
+        transportRestartTask = nil
+        isRestartingTransport = false
+    }
+
+    /// The system takes the audio (interruption, headphones pulled) while the hold has the player at
+    /// rate 0. AVPlayer has nothing left to pause then, so the hold becomes the pause it would have made.
+    func turnTransportRestartIntoPause() {
+        guard isRestartingTransport else { return }
+        endTransportRestart()
+        timeControlStatus = avPlayer.timeControlStatus
+    }
+
+    /// A pause that lands in the hold moves no status on AVPlayer, so nothing else would report it.
+    /// On the next turn, like the KVO path, so the caller's own state write comes first.
+    private func publishPauseAfterHold() {
+        let sid = sessionID
+        Task { @MainActor [weak self] in
+            guard let self, self.sessionID == sid, !self.isRestartingTransport else { return }
+            self.timeControlStatus = self.avPlayer.timeControlStatus
+        }
+    }
+
     func play() {
+        endTransportRestart()
         // Set intent before play() so readyToPlay observer can re-assert if the replaceCurrentItem swap swallowed it.
         playIntent = true
         // Call play() immediately (no defer-until-ready): item.status never advances past .unknown until AVPlayer is told to play.
@@ -2576,6 +2655,7 @@ final class NativeAVPlayerHost {
     }
 
     func pause() {
+        if isRestartingTransport { endTransportRestart(); publishPauseAfterHold() }
         playIntent = false
         avPlayer.pause()
     }
@@ -2825,6 +2905,12 @@ final class NativeAVPlayerHost {
     /// so `LoadOptions.vodStartsPromptly` leaves it to AVPlayer.
     @discardableResult
     func seek(to seconds: Double, deadlineSeconds: Double?, opensLanding: Bool = true) async -> Bool {
+        if isRestartingTransport { play() }
+        if opensLanding, videoCadenceRepaired {
+            // The hold worked or the viewer moved on: a new seek can bring the state back at once.
+            videoCadenceRepaired = false
+            videoPresentation.rearm()
+        }
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         noteSeekLanding(seconds)
         if opensLanding {
@@ -2980,6 +3066,7 @@ final class NativeAVPlayerHost {
     }
 
     func setRate(_ value: Float) {
+        if isRestartingTransport { endTransportRestart(); if value == 0 { publishPauseAfterHold() } }
         // Non-zero rate counts as play intent (must survive replaceCurrentItem swap like play() does).
         playIntent = (value != 0)
         // #436: `play()` is rate 1.0 by definition, and it is re-issued from paths no client can see:
@@ -3135,9 +3222,10 @@ final class NativeAVPlayerHost {
         // so only the separately opted-in recovery policy can act on stalled decoded output.
         let stalled = sessionContract.nativeVideoFrameRecovery
             && videoFrameProgress.isStalled(at: now, lastSampleAt: videoFrameSampleAt, frameDuration: duration)
-        let missing = !isVideoReadyForDisplay || stalled
+        let sparse = sessionContract.nativeVideoFrameRecovery && videoCadence.isSparse
+        let missing = !isVideoReadyForDisplay || stalled || sparse
         let healthy = !sessionContract.nativeVideoFrameRecovery
-            || (videoFrameProgress.samples >= 3 && (age ?? .infinity) < Swift.max(0.35, 3 * (duration ?? 0)))
+            || (!sparse && videoFrameProgress.samples >= 3 && (age ?? .infinity) < Swift.max(0.35, 3 * (duration ?? 0)))
         let previousAttempts = videoPresentation.attempts
         let action = videoPresentation.observe(clock: clock, now: now, eligible: eligible,
             missingVideo: missing, frameDuration: duration, hasHealthyVideo: healthy)
@@ -3147,12 +3235,14 @@ final class NativeAVPlayerHost {
         if action != nil || recovered || summarize {
             videoHealthSummaryAt = now
             let phase = action?.rawValue ?? (recovered ? "resumed" : "sample")
-            let reason = !isVideoReadyForDisplay ? "layer_unready" : (frozenOutput || stalled ? "output_stalled" : "none")
+            let reason = !isVideoReadyForDisplay ? "layer_unready"
+                : (sparse ? "output_sparse" : (frozenOutput || stalled ? "output_stalled" : "none"))
             EngineLog.emit("[NativeVideoHealth] action=\(phase) sid=\(sessionID) clock=\(String(format: "%.3f", clock)) buffer=\(String(format: "%.3f", ahead)) layerReady=\(isVideoReadyForDisplay) frameAge=\(String(format: "%.3f", age ?? -1)) samples=\(videoFrameProgress.samples) attempt=\(videoPresentation.attempts) pip=\(pictureInPictureActive) foreground=\(foreground) eligible=\(eligible) reason=\(reason) repairEnabled=\(sessionContract.nativeVideoFrameRecovery)", category: .engine)
         }
         if let action, sessionContract.nativeVideoFrameRecovery {
-            if stalled { videoFrameProgress.beginRecovery() }
-            onVideoPresentationRecovery?(action, clock)
+            if stalled || sparse { videoFrameProgress.beginRecovery() }
+            if sparse { videoCadenceRepaired = true }
+            onVideoPresentationRecovery?(action, clock, sparse && isVideoReadyForDisplay)
         }
     }
 
@@ -3171,6 +3261,7 @@ final class NativeAVPlayerHost {
         eligible = eligible && avPlayer.timeControlStatus == .playing && avPlayer.rate > 0
         guard eligible else {
             videoFrameProgress.reset(preservingRecovery: mayContinueRepair)
+            videoCadence.interrupt()
             videoFrameSampleAt = nil
             videoFrameSummaryAt = nil
             // Do not keep an extra video consumer attached across HDR/external/background modes.
@@ -3199,10 +3290,14 @@ final class NativeAVPlayerHost {
             EngineLog.emit("[NativeVideoFrames] event=observer_delay sid=\(session) age=\(String(format: "%.3f", now - previous)) kind=sampling_delay", category: .engine)
             videoFrameProgress.reset()
         }
+        let previousSampleAt = videoFrameSampleAt
         videoFrameSampleAt = now
         let duration = detectedVideoFrameRate.flatMap { $0 > 0 ? 1 / $0 : nil }
         let event = videoFrameProgress.observe(frame: frame, clock: currentTime, now: now,
                                                 eligible: eligible, frameDuration: duration)
+        if let frame {
+            videoCadence.observe(frame: frame, now: now, previousSampleAt: previousSampleAt, frameDuration: duration)
+        }
         if let event {
             let phase: String, age: Double, advance: Double
             switch event {
@@ -3228,6 +3323,8 @@ final class NativeAVPlayerHost {
         if let output = diagnosticVideoOutput { playerItem?.remove(output) }
         diagnosticVideoOutput = nil
         videoFrameProgress.reset(preservingRecovery: inPlaceSwap)
+        videoCadence.interrupt()
+        endTransportRestart()
         videoFrameSampleAt = nil
         videoFrameSummaryAt = nil
         // Invalidating KVO does not cancel callbacks already queued onto the main actor. Retire
@@ -3257,7 +3354,12 @@ final class NativeAVPlayerHost {
         loadedVideoObservation = nil
         loadedVideoRanges = []
         videoHealthSummaryAt = nil
-        if !inPlaceSwap { videoPresentation = VideoPresentationProgress(); hasPresentedVideo = false }
+        if !inPlaceSwap {
+            videoPresentation = VideoPresentationProgress()
+            videoCadence = VideoCadenceProgress()
+            videoCadenceRepaired = false
+            hasPresentedVideo = false
+        }
         layerReadyObservation?.invalidate()
         layerReadyObservation = nil
         for obs in notificationObservers {
@@ -3270,6 +3372,7 @@ final class NativeAVPlayerHost {
         startupEndConfirmItem = nil
         // Audit Vcore-102: the same replay would hand the successor's sinks this item's refusal.
         pendingDisplayRejection = nil
+        pendingReceiverRefusal = nil
         pendingSoftwarePathEscalation = nil
         didReachEnd = false
         // #315: same reason. The layer itself still reads true for a few tens of ms past this point
@@ -3284,6 +3387,7 @@ final class NativeAVPlayerHost {
         didSampleSettledRoute = false
         // #168: a reused host must not report the prior session's dynamic range before the new item resolves.
         detectedVideoFormat = nil
+        itemCarriesDolbyVisionRecord = false
         detectedVideoFrameRate = nil
         detectedVideoCodecName = nil
         detectedVideoDescription = nil
@@ -3657,6 +3761,7 @@ final class NativeAVPlayerHost {
             // Rate, codec and description before format: the engine's format sink reads them when it fires.
             if let rate, rate > 0 { detectedVideoFrameRate = rate }
             detectedVideoCodecName = RemoteHLSFormatDetection.codecName(videoSubType: subType)
+            itemCarriesDolbyVisionRecord = RemoteHLSFormatDetection.carriesDolbyVisionRecord(extensions: ext)
             let description = RemoteHLSStreamDescription.video(from: cm)
             if detectedVideoDescription != description { detectedVideoDescription = description }
             if detectedVideoFormat != fmt {
@@ -3902,8 +4007,8 @@ extension NativeAVPlayerHost {
     /// AE#495: classify a failed item before publishing it. AVFoundation's own error is what
     /// `item.error` reports (`-11800` and friends), and a refused certificate rides one or two levels
     /// below it in `NSUnderlyingErrorKey`, so a host reading domain and code alone sees AVFoundation
-    /// giving up and nothing about why. Everything that is not a trust refusal keeps
-    /// `nativeItemFailed` exactly as before.
+    /// giving up and nothing about why. An AirPlay receiver's refusal has its own kind too (AE#1356).
+    /// Everything else keeps `nativeItemFailed`.
     ///
     /// `relayRefusalCode` is the same verdict reached one hop away. With the AE#495 relay mounted the
     /// player's request went to loopback and came back a plain 502, so the chain it would have been
@@ -3916,6 +4021,8 @@ extension NativeAVPlayerHost {
                                      underlyingDomain: NSURLErrorDomain,
                                      underlyingCode: code)
         }
-        return PlaybackErrorInfo(kind: .nativeItemFailed, message: desc, underlying: itemError)
+        let refusedByReceiver = AirPlayPlaylistDecision.isReceiverRefusal(itemError as NSError?)
+        return PlaybackErrorInfo(kind: refusedByReceiver ? .airPlayReceiverRefused : .nativeItemFailed,
+                                 message: desc, underlying: itemError)
     }
 }
