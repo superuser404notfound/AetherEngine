@@ -139,7 +139,7 @@ enum LoadOptionChange {
 /// and optionally activate an embedded subtitle track (`--subs <codec-or-lang>`)
 /// and log every overlay cue that arrives. Repro harness for "loads but never
 /// plays" reports and for live teletext end-to-end validation (#107).
-func runPlay(url: URL, seconds: Double, live: Bool, nativeHLS: Bool = false, liveIngest: Bool = false, fastZap: Bool = false, liveStartImmediately: Bool = true, liveRebufferResume: Double? = nil, liveCushion: Double? = nil, liveJoinAtStart: Bool = false, dvrWindow: Double?, subsPick: String?, hostCalls: [String], audioStats: Bool = false, liveReopenParameter: String? = nil, seekEvery: Double? = nil, seekPattern: [Double] = [], seekCount: Int? = nil, seekAfter: Int? = nil, startPosition: Double? = nil, mallocCensus: Bool = false, forceSoftware: Bool = false, softwareEscalation: Bool = true,
+func runPlay(url: URL, seconds: Double, live: Bool, nativeHLS: Bool = false, liveIngest: Bool = false, fastZap: Bool = false, liveStartImmediately: Bool = true, liveRebufferResume: Double? = nil, liveCushion: Double? = nil, liveJoinAtStart: Bool = false, dvrWindow: Double?, subsPick: String?, hostCalls: [String], audioStats: Bool = false, frameTap: Bool = false, liveReopenParameter: String? = nil, seekEvery: Double? = nil, seekPattern: [Double] = [], seekCount: Int? = nil, seekAfter: Int? = nil, startPosition: Double? = nil, mallocCensus: Bool = false, forceSoftware: Bool = false, softwareEscalation: Bool = true,
                     censusThresholdMB: Int? = nil, censusHz: Double? = nil, frameTimes: Bool = false, presentTimes: Bool = false, servedURL: Bool = false, pictureProbe: Bool = false, pictureOrigin: Double = 0, nativeVideoFrameDiagnostics: Bool = false, nativeVideoFrameRecovery: Bool = false,
                     sidecars: [ExternalSubtitleTrack] = [], audioSwitch: AudioSwitchRequest? = nil,
                     teletextPage: Int? = nil, teletextSwitch: TeletextPageSwitchRequest? = nil, subtitleReach: SubtitleReachRequest? = nil,
@@ -187,7 +187,7 @@ func runPlay(url: URL, seconds: Double, live: Bool, nativeHLS: Bool = false, liv
     // CFRunLoopRun, not a blocking semaphore: AetherEngine is @MainActor, so parking the main thread would deadlock the executor.
     let box = UncheckedBox<Int32?>(nil)
     Task { @MainActor in
-        box.value = await playSmokeTest(url: url, seconds: seconds, live: live, forceSoftware: forceSoftware, softwareEscalation: softwareEscalation, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: fastZap, liveStartImmediately: liveStartImmediately, liveRebufferResume: liveRebufferResume, liveCushion: liveCushion, liveJoinAtStart: liveJoinAtStart, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, liveReopenParameter: liveReopenParameter, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, seekAfter: seekAfter, startPosition: startPosition, frameTimes: frameTimes, presentTimes: presentTimes, servedURL: servedURL, pictureProbe: pictureProbe, pictureOrigin: pictureOrigin, nativeVideoFrameDiagnostics: nativeVideoFrameDiagnostics, nativeVideoFrameRecovery: nativeVideoFrameRecovery, sidecars: sidecars, audioSwitch: audioSwitch, teletextPage: teletextPage, teletextSwitch: teletextSwitch, subtitleReach: subtitleReach, audioDelayMs: audioDelayMs, audioDelaySwitches: audioDelaySwitches, audioShaping: audioShaping, audioShapingSwitches: audioShapingSwitches, pausedMount: pausedMount, optionCorrection: optionCorrection, sequentialOrigin: sequentialOrigin, maxConcurrentRequests: maxConcurrentRequests, heldConnection: heldConnection, progressiveSegments: progressiveSegments, objectAudioRendering: objectAudioRendering, rendersDTSX: rendersDTSX, preferDualLayerDolbyVision: preferDualLayerDolbyVision, dualLayerRoute: dualLayerRoute, upscalesLowResolutionVideo: upscalesLowResolutionVideo, upscaleScaler: upscaleScaler, upscalesFullHDVideo: upscalesFullHDVideo, ewaLanczos: ewaLanczos, lineArt: lineArt, videoProcessing: videoProcessing, attachSurface: attachSurface, declaredDuration: declaredDuration, httpHeaders: httpHeaders, decryption: decryption, deinterlaceFieldRate: deinterlaceFieldRate, deinterlaceDecomb: deinterlaceDecomb, inverseTelecine: inverseTelecine, assertDolbyVision: assertDolbyVision, preserveASSMarkup: preserveASSMarkup, skipAttachments: skipAttachments, attachmentsAtOpen: attachmentsAtOpen, attachmentsAtFirstFrame: attachmentsAtFirstFrame, serveIFrames: serveIFrames, bitmapText: bitmapText, dolbyVisionHandling: dolbyVisionHandling, record: record, recordBehind: recordBehind, readinessBudget: readinessBudget, timelineOrigin: timelineOrigin)
+        box.value = await playSmokeTest(url: url, seconds: seconds, live: live, forceSoftware: forceSoftware, softwareEscalation: softwareEscalation, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: fastZap, liveStartImmediately: liveStartImmediately, liveRebufferResume: liveRebufferResume, liveCushion: liveCushion, liveJoinAtStart: liveJoinAtStart, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, frameTap: frameTap, liveReopenParameter: liveReopenParameter, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, seekAfter: seekAfter, startPosition: startPosition, frameTimes: frameTimes, presentTimes: presentTimes, servedURL: servedURL, pictureProbe: pictureProbe, pictureOrigin: pictureOrigin, nativeVideoFrameDiagnostics: nativeVideoFrameDiagnostics, nativeVideoFrameRecovery: nativeVideoFrameRecovery, sidecars: sidecars, audioSwitch: audioSwitch, teletextPage: teletextPage, teletextSwitch: teletextSwitch, subtitleReach: subtitleReach, audioDelayMs: audioDelayMs, audioDelaySwitches: audioDelaySwitches, audioShaping: audioShaping, audioShapingSwitches: audioShapingSwitches, pausedMount: pausedMount, optionCorrection: optionCorrection, sequentialOrigin: sequentialOrigin, maxConcurrentRequests: maxConcurrentRequests, heldConnection: heldConnection, progressiveSegments: progressiveSegments, objectAudioRendering: objectAudioRendering, rendersDTSX: rendersDTSX, preferDualLayerDolbyVision: preferDualLayerDolbyVision, dualLayerRoute: dualLayerRoute, upscalesLowResolutionVideo: upscalesLowResolutionVideo, upscaleScaler: upscaleScaler, upscalesFullHDVideo: upscalesFullHDVideo, ewaLanczos: ewaLanczos, lineArt: lineArt, videoProcessing: videoProcessing, attachSurface: attachSurface, declaredDuration: declaredDuration, httpHeaders: httpHeaders, decryption: decryption, deinterlaceFieldRate: deinterlaceFieldRate, deinterlaceDecomb: deinterlaceDecomb, inverseTelecine: inverseTelecine, assertDolbyVision: assertDolbyVision, preserveASSMarkup: preserveASSMarkup, skipAttachments: skipAttachments, attachmentsAtOpen: attachmentsAtOpen, attachmentsAtFirstFrame: attachmentsAtFirstFrame, serveIFrames: serveIFrames, bitmapText: bitmapText, dolbyVisionHandling: dolbyVisionHandling, record: record, recordBehind: recordBehind, readinessBudget: readinessBudget, timelineOrigin: timelineOrigin)
         CFRunLoopStop(CFRunLoopGetMain())
     }
     CFRunLoopRun()
@@ -452,6 +452,34 @@ final class NativeFrameTimeProbe: @unchecked Sendable {
     }
 }
 
+/// AE#1383: what the video frame tap delivered in the last second.
+@MainActor
+private final class FrameTapMonitor {
+    private var frames = 0
+    private var total = 0
+    private var last: VideoTapFrame?
+    private var lag = 0.0
+
+    func consume(_ frame: VideoTapFrame, sourceTime: Double) {
+        frames += 1
+        total += 1
+        last = frame
+        lag = sourceTime - frame.presentationTime
+    }
+
+    func line(state: VideoFrameTapState) -> String {
+        defer { frames = 0 }
+        guard frames > 0, let last else { return "  FRAMETAP n=0 total=\(total) state=\(state)" }
+        var sum = [0, 0, 0]
+        for index in 0..<(last.width * last.height) {
+            for channel in 0..<3 { sum[channel] += Int(last.rgba[index * 4 + channel]) }
+        }
+        let mean = sum.map { String($0 / (last.width * last.height)) }.joined(separator: "/")
+        return "  FRAMETAP n=\(frames) total=\(total) \(last.width)x\(last.height) rgb=\(mean) "
+            + String(format: "pts=%.3f lag=%.3f", last.presentationTime, lag) + " state=\(state)"
+    }
+}
+
 /// Decoded-PCM continuity monitor fed by the engine audio tap (#95 infrastructure).
 /// Tracks per-buffer source-PTS abutment (gap = next.start - prev.end) and the running
 /// end-of-enqueued-audio position, so the telemetry loop can print the audio lead
@@ -599,7 +627,7 @@ private func seekIntentDrill(
 }
 
 @MainActor
-private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware: Bool = false, softwareEscalation: Bool = true, nativeHLS: Bool = false, liveIngest: Bool = false, fastZap: Bool = false, liveStartImmediately: Bool = true, liveRebufferResume: Double? = nil, liveCushion: Double? = nil, liveJoinAtStart: Bool = false, dvrWindow: Double?, subsPick: String?, hostCalls: [String], audioStats: Bool, liveReopenParameter: String? = nil, seekEvery: Double? = nil, seekPattern: [Double] = [], seekCount: Int? = nil, seekAfter: Int? = nil, startPosition: Double? = nil, frameTimes: Bool = false, presentTimes: Bool = false, servedURL: Bool = false, pictureProbe: Bool = false, pictureOrigin: Double = 0, nativeVideoFrameDiagnostics: Bool = false, nativeVideoFrameRecovery: Bool = false, sidecars: [ExternalSubtitleTrack] = [], audioSwitch: AudioSwitchRequest? = nil, teletextPage: Int? = nil, teletextSwitch: TeletextPageSwitchRequest? = nil, subtitleReach: SubtitleReachRequest? = nil, audioDelayMs: Int = 0, audioDelaySwitches: [AudioDelaySwitchRequest] = [], audioShaping: AudioShaping = AudioShaping(), audioShapingSwitches: [AudioShapingSwitchRequest] = [], pausedMount: Bool = false, optionCorrection: LoadOptionCorrectionRequest? = nil, sequentialOrigin: Bool = false, maxConcurrentRequests: Int? = nil, heldConnection: Bool = false, progressiveSegments: Bool = true, objectAudioRendering: ObjectAudioRendering = .off, rendersDTSX: Bool = true, preferDualLayerDolbyVision: Bool = false, dualLayerRoute: DualLayerRoute = .softwareHost, upscalesLowResolutionVideo: Bool = false, upscaleScaler: UpscaleScaler = .automatic, upscalesFullHDVideo: Bool = false, ewaLanczos: EWALanczosSettings? = nil, lineArt: LineArtSettings = LineArtSettings(), videoProcessing: VideoProcessingOptions? = nil, attachSurface: Bool = false, declaredDuration: Double? = nil, httpHeaders: [String: String] = [:], decryption: ClearKeyDecryption? = nil, deinterlaceFieldRate: DeinterlaceFieldRate = .field, deinterlaceDecomb: Bool = false, inverseTelecine: InverseTelecineMode = .auto, assertDolbyVision: Bool = false, preserveASSMarkup: Bool = false, skipAttachments: Bool = false, attachmentsAtOpen: Bool = false, attachmentsAtFirstFrame: Bool = false, serveIFrames: Bool = false, bitmapText: Bool = false, dolbyVisionHandling: DolbyVisionHandling = .automatic, record: URL? = nil, recordBehind: Double? = nil, readinessBudget: Double? = nil, timelineOrigin: Double? = nil) async -> Int32 {
+private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware: Bool = false, softwareEscalation: Bool = true, nativeHLS: Bool = false, liveIngest: Bool = false, fastZap: Bool = false, liveStartImmediately: Bool = true, liveRebufferResume: Double? = nil, liveCushion: Double? = nil, liveJoinAtStart: Bool = false, dvrWindow: Double?, subsPick: String?, hostCalls: [String], audioStats: Bool, frameTap: Bool = false, liveReopenParameter: String? = nil, seekEvery: Double? = nil, seekPattern: [Double] = [], seekCount: Int? = nil, seekAfter: Int? = nil, startPosition: Double? = nil, frameTimes: Bool = false, presentTimes: Bool = false, servedURL: Bool = false, pictureProbe: Bool = false, pictureOrigin: Double = 0, nativeVideoFrameDiagnostics: Bool = false, nativeVideoFrameRecovery: Bool = false, sidecars: [ExternalSubtitleTrack] = [], audioSwitch: AudioSwitchRequest? = nil, teletextPage: Int? = nil, teletextSwitch: TeletextPageSwitchRequest? = nil, subtitleReach: SubtitleReachRequest? = nil, audioDelayMs: Int = 0, audioDelaySwitches: [AudioDelaySwitchRequest] = [], audioShaping: AudioShaping = AudioShaping(), audioShapingSwitches: [AudioShapingSwitchRequest] = [], pausedMount: Bool = false, optionCorrection: LoadOptionCorrectionRequest? = nil, sequentialOrigin: Bool = false, maxConcurrentRequests: Int? = nil, heldConnection: Bool = false, progressiveSegments: Bool = true, objectAudioRendering: ObjectAudioRendering = .off, rendersDTSX: Bool = true, preferDualLayerDolbyVision: Bool = false, dualLayerRoute: DualLayerRoute = .softwareHost, upscalesLowResolutionVideo: Bool = false, upscaleScaler: UpscaleScaler = .automatic, upscalesFullHDVideo: Bool = false, ewaLanczos: EWALanczosSettings? = nil, lineArt: LineArtSettings = LineArtSettings(), videoProcessing: VideoProcessingOptions? = nil, attachSurface: Bool = false, declaredDuration: Double? = nil, httpHeaders: [String: String] = [:], decryption: ClearKeyDecryption? = nil, deinterlaceFieldRate: DeinterlaceFieldRate = .field, deinterlaceDecomb: Bool = false, inverseTelecine: InverseTelecineMode = .auto, assertDolbyVision: Bool = false, preserveASSMarkup: Bool = false, skipAttachments: Bool = false, attachmentsAtOpen: Bool = false, attachmentsAtFirstFrame: Bool = false, serveIFrames: Bool = false, bitmapText: Bool = false, dolbyVisionHandling: DolbyVisionHandling = .automatic, record: URL? = nil, recordBehind: Double? = nil, readinessBudget: Double? = nil, timelineOrigin: Double? = nil) async -> Int32 {
     let engine: AetherEngine
     do {
         engine = try AetherEngine()
@@ -1114,6 +1142,24 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
             // A finished stream and a stream that stopped yielding look identical from the
             // buffer counter, and they are different defects (#356).
             print("  AUDIOTAP stream finished (buffers=\(mon.bufferCount))")
+        }
+    }
+
+    var frameTapTask: Task<Void, Never>?
+    if frameTap {
+        let mon = FrameTapMonitor()
+        let stream = engine.installVideoFrameTap()
+        print("  FRAMETAP installed (state=\(engine.videoFrameTapState))")
+        frameTapTask = Task { @MainActor in
+            let ticker = Task { @MainActor in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    if !Task.isCancelled { print(mon.line(state: engine.videoFrameTapState)) }
+                }
+            }
+            for await frame in stream { mon.consume(frame, sourceTime: engine.sourceTime) }
+            ticker.cancel()
+            print("  FRAMETAP stream finished")
         }
     }
 
@@ -1816,6 +1862,7 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
     let recordingState = engine.recordingState
     engine.stop()
     tapTask?.cancel()
+    frameTapTask?.cancel()
     print("")
     print("=== PLAY RESULT ===")
     if !seekLandings.isEmpty {

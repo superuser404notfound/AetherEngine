@@ -1321,17 +1321,17 @@ public final class AetherEngine: ObservableObject {
             updatePictureFit()
             refreshUpscaleWindowRequest()
             nativeHost?.pictureInPictureActive = pictureInPictureActive
+            videoFrameTapController?.refresh()
             // SW-PiP Phase C: flip the frame compositor with the PiP state so subtitles appear in the
             // window and never double-draw under the fullscreen host overlay.
             softwareHost?.updateSubtitleCompositor(cues: subtitleCues + secondarySubtitleCues, enabled: pictureInPictureActive, delaySeconds: softwareSubtitleDelaySeconds)
             noteVideoPresentationToHost()
-            #if os(tvOS)
             // PiP window closed while backgrounded: nothing keeps the app running anymore, so the
-            // wedge-safe teardown is due before idle suspension (mirrors the iOS pause-while-backgrounded path).
+            // wedge-safe teardown is due before idle suspension. The pause does not cover it on iOS
+            // (AE#1372): AVKit pauses at will-stop, with this flag still up until did-stop.
             if closingPictureInPictureOwesBackgroundDecision(wasActive: oldValue) {
                 settleBackgroundDecisionAfterPictureInPictureClosed()
             }
-            #endif
         }
     }
     /// A load left the flag up for a window the host built itself. The source it belonged to is gone
@@ -3470,6 +3470,12 @@ public final class AetherEngine: ObservableObject {
     /// #95 audio tap lifecycle owner; nil when no tap installed. Torn down by stopInternal.
     var audioTapController: AudioTapController?
 
+    /// AE#1383 video frame tap; nil when none is installed. Torn down by stopInternal.
+    var videoFrameTapController: VideoFrameTapController?
+
+    /// Whether the video frame tap delivers, and if not, why. See `installVideoFrameTap(maxFPS:maxWidth:)`.
+    @Published public internal(set) var videoFrameTapState: VideoFrameTapState = .off
+
     /// #77: in-band CEA-608 tap state. The tap owns the cue buffer and publishes snapshots; `ccCueSnapshot`
     /// is the latest, mirrored into `subtitleCues` while the CC track is active.
     var closedCaptionTap: ClosedCaptionTap?
@@ -3667,12 +3673,6 @@ public final class AetherEngine: ObservableObject {
         /// answered "not yet" rather than held.
         func markPending() { targets.forEach { $0.store.markExternalFillPending() } }
     }
-
-    /// Native WebVTT rendition store for the in-band CEA-608 track (#98). The CC tap feeds it (via
-    /// `updateClosedCaptionCues`) so 608 captions ride a native AVKit-selectable rendition and
-    /// survive PiP / AirPlay, not just the overlay. Nil when there is no 608 track or native
-    /// subtitles are off. Set in the load path, cleared with the tap.
-    var ccNativeStore: NativeSubtitleCueStore?
 
     /// Last ordinal the host requested via setNativeSubtitleSelected (nil after a deselect).
     /// The #93 stage-2 recovery reload swaps AVPlayerItems and legible selection is per-item,
@@ -4764,6 +4764,11 @@ public final class AetherEngine: ObservableObject {
         guard Self.stalledConsumerRecoveryAllowed(
             consumerIsPaused: player.timeControlStatus == .paused,
             allowPausedConsumer: allowPausedConsumer) else { return }
+        if let session = nativeVideoSession, Self.lostServerNeedsRebuild(
+            serverListening: session.ensureServerListening(), refusal: sessionReloadRefusal) {
+            reloadAfterLostServer()
+            return
+        }
         // AE#422: mirror, not `currentTime()`. See `reengageStalledConsumer`; this path runs one
         // grace window deeper into the same stall.
         let anchor = Self.recoveryAnchorPosition(
@@ -9126,19 +9131,14 @@ public final class AetherEngine: ObservableObject {
     }
 
     /// #112 rework: the playhead jumped (seek landing or wedge reconcile). Reset the PGS
-    /// stale-arrival gates (#100: a held stale arrival belongs to the old position) and reset the
-    /// CC tap at the discontinuity. Drained overlay channels keep their retained cues: a backward
+    /// stale-arrival gates (#100: a held stale arrival belongs to the old position). Closed captions
+    /// keep every cue (AE#1380): nothing reads a cached segment's captions again, and the tap resets
+    /// its decoder itself when a producer starts. Drained overlay channels keep their retained cues: a backward
     /// in-window seek re-displays instantly (the old retained-coverage semantics), and the drainer's
     /// jump detection rebuilds its decoder and re-decodes the window around the new position on the
     /// next tick.
     func reanchorSubtitleOverlays() {
         pgsStaleArrivalGates = [:]
-        if activeEmbeddedSubtitleStreamIndex >= 0,
-           activeSubtitleStreamIsClosedCaption(activeEmbeddedSubtitleStreamIndex) {
-            subtitleCues = []
-            ccCueSnapshot = []
-            closedCaptionTap?.requestReset()
-        }
     }
 
     /// Re-base the loopback producer onto the recovery position after a seek deadline, so the
@@ -11245,6 +11245,7 @@ public final class AetherEngine: ObservableObject {
         }
         audioTapController?.teardown()
         audioTapController = nil
+        removeVideoFrameTap()
         // #214 follow-up: the confirmation ledger is NOT cleared here. It is keyed to the source and a
         // session-preserving reload runs through stopInternal too; clearing would re-pay the pass on
         // every audio switch. A new item invalidates it in startAtmosConfirmation().

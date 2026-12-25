@@ -2740,7 +2740,7 @@ extension AetherEngine {
                   self.nativeVideoSession != nil else { return }
             let position = self.sourceTime
             let readMax = self.nativeSubtitleReaderParams.flatMap { params in
-                ordinal < params.stores.count ? params.stores[ordinal].readMaxCueEnd() : nil
+                ordinal < params.stores.count ? params.stores[ordinal].readHead(fromSource: position) : nil
             } ?? 0
             if Self.nativeSubtitleReadersCover(
                 position: position,
@@ -2935,8 +2935,8 @@ extension AetherEngine {
                 // with no text in it for the rest of the session.
                 let began = Date()
                 var exit = "target"
-                while store.readMaxCueEnd() < target, Date() < deadline {
-                    let m = store.readMaxCueEnd()
+                while store.readHead(fromSource: sourceTime) < target, Date() < deadline {
+                    let m = store.readHead(fromSource: sourceTime)
                     if m > lastMax {
                         lastMax = m
                         stall = 0
@@ -2949,9 +2949,9 @@ extension AetherEngine {
                     if stall >= 6 { exit = "stall"; break }   // ~900ms with no new cues after producing => EOF / read-ahead parked
                     try? await Task.sleep(nanoseconds: 150_000_000)
                 }
-                if exit == "target", store.readMaxCueEnd() < target { exit = "deadline" }
+                if exit == "target", store.readHead(fromSource: sourceTime) < target { exit = "deadline" }
                 let waited = Int(Date().timeIntervalSince(began) * 1000)
-                EngineLog.emit("[AetherEngine] native subtitle pre-fill done: readMax=\(String(format: "%.1f", store.readMaxCueEnd())) target=\(String(format: "%.1f", target)) cues=\(store.cueCount) exit=\(exit) waited=\(waited)ms readersRunning=\(nativeSubtitleReadersTask != nil)", category: .engine)
+                EngineLog.emit("[AetherEngine] native subtitle pre-fill done: readMax=\(String(format: "%.1f", store.readHead(fromSource: sourceTime))) target=\(String(format: "%.1f", target)) cues=\(store.cueCount) exit=\(exit) waited=\(waited)ms readersRunning=\(nativeSubtitleReadersTask != nil)", category: .engine)
                 prefilledCues = store.cueCount
             }
             // Sodalite#156: never hand AVKit an EMPTY rendition. The comment above says why the

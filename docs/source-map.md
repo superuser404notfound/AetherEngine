@@ -69,6 +69,7 @@ Which file owns what, folder by folder. Paths are relative to `Sources/AetherEng
 | `AetherEngine+RendererClockTestHooks.swift` | DEBUG-only hooks for the aetherctl `--host-calls stallclock` drill (AE#549): a master clock stopped by something other than the host. |
 | `AetherEngine+HeldPicture.swift` | Holds the current picture on a `HeldStillSurface` across an in-place item swap (audio-track switch), with a timeout if the next item never shows a frame. Also the host's own hold across its next `load()` (`holdOutgoingPicture(on:)`, AE#1113), a separate slot released by the host. |
 | `AetherEngine+FrameCapture.swift` | `captureDisplayedFrame()` (AE#1318): the frame on screen at source resolution for a screenshot, read back from the native output or the software renderer, or decoded at the playhead where no readback is possible (Dolby Vision on the native path, a playing software session). |
+| `AetherEngine+VideoFrameTap.swift` | `installVideoFrameTap(maxFPS:maxWidth:)` (AE#1383), the rule for when the tap may read the picture, and `VideoFrameTapController`, which follows the session and holds the native output. |
 | `AetherEngine+CompositorPreview.swift` | `showScrubPreview(atSeconds:in:)` and `ScrubPreviewPlacement`: compositor-drawn scrub previews for DV Profile 5 / AV1 10.0. |
 | `AetherEngine+DualLayerOutputRoute.swift` | Session lifecycle of `DualLayerOutputRoute` (`LoadOptions.dualLayerRoute == .avPlayerOutput`): prepare, start, forward-buffer cap. |
 | `AetherEngine+EnhancementLayerProbe.swift` | `probeDolbyVisionEnhancementLayer` and `DolbyVisionEnhancementLayer`: FEL or MEL from a Profile 7 source's first RPU. |
@@ -569,6 +570,7 @@ Live recording (AE#560): `AetherEngine+Recording.swift` starts it; these files c
 | `SubtitleRectText.swift` | Plain-text and raw ASS event-line extraction from subtitle rects, shared by the inline and sidecar decoders. |
 | `SubtitleTextCharset.swift` | Re-encodes a plain-text subtitle packet that is not UTF-8 from the Windows code page its language names (1252 or 1254 when none does) before libavcodec, which drops invalid UTF-8 text. `Reader` keeps one track's state. Used by the embedded and the sidecar decoder. |
 | `WebVTTBuilder.swift` | Builds a plain-text WebVTT body (ASS markup stripped) on the AVPlayer timeline for the separate HLS SUBTITLES rendition, so AVKit renders subtitles in PiP (#15, #55). |
+| `ClosedCaptionTimeline.swift` | The session's CEA-608 cues in order, without overlaps, and the harvest a parked session hands on (AE#1380). |
 | `SubtitlePacketStore.swift` | Session-long store of compressed subtitle packets harvested from the owning host's demux pump (#112 rework). See note. |
 | `SubtitleHarvestCoverage.swift` | Which spans of the source the harvest runs actually read (#416). See note. |
 | `SubtitleOverlayDrainer.swift` | Playhead-paced decode planning for the overlay (#112 rework). See note. |
@@ -729,6 +731,15 @@ Only with the `DolbyVisionFelCurves` trait. See the `FelCurves/` note below.
 | `FelCurveModel.swift` | The Profile 8.1 curve, NLQ and RPU values the fold reads and writes. |
 | `FelCurveFoldRun.swift` | Diagnostic: folds a whole FEL source and returns its RPUs (`aetherctl felcurves`). |
 | `FelCurveCheck.swift` | Diagnostic, with `DualLayerDolbyVision` as well: measures the fold frame by frame against the composed FEL picture (`aetherctl felcheck`). |
+
+### `Video/Tap/`
+
+| File | What it does |
+| --- | --- |
+| `VideoTapFrame.swift` | `VideoTapFrame`, `VideoFrameTapState` and `VideoFrameTapSuspension`, the public types of the video frame tap (AE#1383). |
+| `VideoFrameTapWorker.swift` | The tap's own queue: thins frames to `maxFPS`, holds software frames until the clock reaches them, pulls native ones from the output. |
+| `VideoFrameTapScaler.swift` | Decoder buffer to a small sRGB picture: VideoToolbox shrinks, the last step is a block average. |
+| `VideoFrameTapColour.swift` | Y'CbCr to sRGB with tables, including the PQ and HLG curves, the highlight roll-off and the BT.2020 / P3 to BT.709 step. |
 
 ### `Video/Metal/`
 

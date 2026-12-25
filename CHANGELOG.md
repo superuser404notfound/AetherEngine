@@ -12,6 +12,12 @@ the public-API contract.
 
 ### Added
 
+- **A host can read small frames of the running picture (AE#1383, requested by @ErxhanSelmani).**
+  `installVideoFrameTap(maxFPS:maxWidth:)` delivers sRGB pictures of up to 512 pixels width at up to 60 fps, each when it
+  is shown, on the native and the software path. It is meant for ambient light such as Philips Hue. HDR is tone-mapped.
+  `videoFrameTapState` says when and why nothing comes: paused, background, PiP, AirPlay, or a native Dolby Vision
+  title, whose picture would lose its Dolby Vision processing if the engine read it.
+
 - **Inverse telecine finds film in HD, and in interlaced VC-1 and H.264 (AE#1348, reported by @classicjazz).** `.auto`
   looked at SD MPEG-2 only, so a 1080i film disc was deinterlaced and ran at 29.97. On demand and at 29.97 / 30 fps, it
   now gets its film frames back at 23.976 fps, where the GPU can run the filters. An HD title is sampled before its
@@ -30,6 +36,28 @@ the public-API contract.
   one keeps playing.
 
 ### Fixed
+
+- **A Resume or a seek no longer runs beside the clock in files whose audio is ahead of the picture (AE#1319, reported
+  by @samimt55).** In such an MKV the audio opened a segment before its keyframe was read, so the last pictures of the
+  previous one came first. AVPlayer puts the first picture on the segment's start, and picture and sound then ran up to
+  half a second late against the reported time and the subtitles. The audio now waits for the keyframe, up to 4 s. This is the
+  0.125 s shift that 7.86.0 still showed.
+
+- **Closed captions stay after a seek and on an AirPlay receiver (AE#1380, reported by @RootBloader).** The caption
+  tap kept 180 s behind the newest cue and was emptied at every seek, while cached segments are never read again. So
+  captions were missing after a jump back, for the first seconds after a jump ahead, and for good on a receiver that
+  fetched the whole file at once. The cues now stay for the session, and a producer restart resets only the decoder.
+  Resuming a session kept with `retainsSessionCacheAfterStop` brings its captions back too.
+
+- **iOS: closing the PiP window in the background no longer leaves a paused session to be suspended whole (AE#1372,
+  reported by @RootBloader).** AVKit pauses while `pictureInPictureActive` is still true, so the pause asked for
+  nothing, and only tvOS asked again when the flag cleared. iOS now does too: the grace window is armed and the
+  pipeline is released before the suspension. A session that is still playing keeps its audio.
+
+- **A loopback listener that a suspension killed is found and bound again (AE#1373, reported by @RootBloader).** The
+  dead socket still named its port, so the check from 7.79.0 took it for alive, and every request failed with `-1004`
+  until the item died. The engine now connects to its own port to find out, on return to the foreground and before it
+  reloads a stalled or dead item.
 
 - **Most route reads of a load are off the main actor (AE#1287, found by @secunit404).** With
   `objectAudioRendering = .render`, a software or audio-only session asked for the route there to choose between PCM and
@@ -67,6 +95,16 @@ the public-API contract.
   back as "TELLO 123". It now reads a copy with a 4 pixel black border, as the fast reader already got a border of its
   own, and the boxes still refer to the cue's own picture. See
   [Formats › Bitmap cues as text](docs/formats.md#bitmap-cues-as-text-ae1114).
+
+- **A section at another frame rate keeps its even steps (AE#1376, reported with measurements by @Brady3035).** In a file
+  that switches from 23.976 to 29.97 for a while, or from 60 to 50, every fifth frame of many segments was moved by up
+  to three eighths of a frame, since 7.77.0. The frame grid now lets go once the frames stop fitting and comes back one
+  regular segment later. In a file built from his recipe, 40 s of the 29.97 section went from 356 uneven steps to none. A seek into a
+  section that is only 0.1% off, like 24 in 23.976 or 59.94 in 60, can still move the first second or two.
+
+- **Two frames no longer share one time at a fragment's start (AE#1376).** When a fragment's first frame decoded a
+  fraction of a millisecond before the previous one ended, the muxer lost its presentation time and showed it a frame
+  early. A drifting 23.976 file with a 29.97 section did that about once a second, in 7.76.0 already.
 
 ## [7.86.0] - 2026-12-24
 
