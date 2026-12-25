@@ -10,7 +10,7 @@ import AetherLibavutil
 /// throws its history away rather than grow memory. The reach shrinks, playback never waits.
 ///
 /// The ring holds one continuous timestamp axis. A timestamp that goes back, or jumps ahead by more
-/// than `seamSeconds`, clears it first, so one session-to-source mapping places every packet in it.
+/// than `seamSeconds`, clears it first. A shorter jump stays in it; on the software route `LiveFoldAxis` maps both sides.
 ///
 /// A recording takes a `RecordingLookbackCursor`, a snapshot of the packets from the start point at
 /// or before its `from` up to the newest one appended. The snapshot holds its chunk files and staged
