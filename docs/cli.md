@@ -604,6 +604,7 @@ Other lines `play` prints:
 | `--throttle-kbps N` | See [Shared flags](#shared-flags). | no cap |
 | `--prewarm` | Warms the source before the load (AE#551) with the engine's default budget (8 MB). | off |
 | `--prewarm-bytes N` | Warms N bytes instead. | none |
+| `--prewarm-start` | Also warms the bytes at `--start-position`. | off |
 
 **Live**
 
@@ -632,6 +633,7 @@ Other lines `play` prints:
 | `--subs <codec-or-lang-or-id>` | From t=5 (at load with `subsatload`), activates the first track whose libavcodec name or language contains the value (case-insensitive), or the track with that id when the value is a number. Logs every overlay cue and cue trim. | off |
 | `--sidecar [<lang>=]<path-or-url>[,...]` | Fills `LoadOptions.externalSubtitles`. An entry without `<lang>=` is named after its file and has no language. | none |
 | `--teletext-page N` | `LoadOptions.teletextPage`. | none |
+| `--cc 608\|708\|both` | `LoadOptions.embeddedClosedCaptionPreference`: `608` is `.prefer608`, `708` is `.prefer708`, `both` is `.both`. Any other value exits 64. | engine default (`708`) |
 | `--switch-teletext-page <page\|auto>[@ms]` | Changes the teletext page on a playing channel. | +20 s |
 | `--subtitle-offset-reach SECONDS` | Sets `maximumSubtitleOffsetSeconds` before the load (0 to 600). | engine default |
 | `--subtitle-delay-reach SECONDS`, `--subtitle-advance-reach SECONDS` | Set `maximumSubtitleDelaySeconds` / `maximumSubtitleAdvanceSeconds` before the load (0 to 600), after `--subtitle-offset-reach` (AE#1031). | engine default |
@@ -655,6 +657,7 @@ Other lines `play` prints:
 | `--atmos-bed <layout>`, `--bed-format apac\|lpcm\|auto` | Object-audio bed. See [Shared flags](#shared-flags). | off, `apac` |
 | `--drop-audio` | Forces every audio pipeline to fail (AE#462). | off |
 | `--audio-stats` | Installs the audio tap and reports PCM continuity and audio lead. | off |
+| `--frame-tap` | Installs the video frame tap and prints a `FRAMETAP` line per second. | off |
 
 **Decode path and video**
 
@@ -945,6 +948,19 @@ Build a fixture with a late track by offsetting one input:
 ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30:duration=40 -f lavfi -i sine=frequency=440:duration=40 -itsoffset 12 -f lavfi -i sine=frequency=660:duration=28 -map 0:v -map 1:a -map 2:a -c:v libx264 -c:a libopus late-audio.mkv
 ```
 
+### Closed captions in the video
+
+`--cc` picks the format read from captions embedded in the video, and `--subs` picks the track to show:
+
+| Run | What it shows |
+| --- | --- |
+| `--cc 708 --subs eia_608` | The main caption track (id 99608): CEA-708 service 1, or CEA-608 where 708 carries no text. |
+| `--cc 608 --subs eia_608` | The same track, fed by CEA-608 only. |
+| `--cc both --subs eia_708` | The first CEA-708 service as its own track (id 99701). `--subs 99702` picks the second service by id. |
+| `--cc both --subs eia_608` | The CEA-608 track, with the 708 tracks listed next to it. |
+
+The main track keeps the codec name `eia_608` whichever format feeds it, so `--subs eia_608` selects it in every mode. The line `closed captions: main track fed by ...` says which format feeds it, and is logged again each time that changes. A caption track appears at its first caption text, so on a clip whose captions start late, `--subs` at t=5 can come too early: play from a point where captions are running.
+
 ### Teletext pages
 
 `--teletext-page N` sets `LoadOptions.teletextPage` for the load. `--switch-teletext-page <page|auto>[@ms]` changes it on a channel that is already playing. The default is +20 s, deliberately long: the switch has to land after `--subs` has a teletext track showing, or the run only measures the load option it could already measure.
@@ -1044,6 +1060,7 @@ The mid-session switch is the harder case. At load the offset is just a number h
 | `dolby-vision` | a `DolbyVisionHandling` raw value, for example `baseLayerOnly` | `dolbyVisionHandling` |
 | `untagged-color` | `standard\|hdr10\|hlg` | `untaggedVideoColor` (AE#1103), the per-title "Force HDR" switch a host offers |
 | `prefer-dual-layer-dv` (alias `fel-mode`) | `true\|false` | `LoadOptions.preferDualLayerDolbyVision`, so a running session can move on or off the Profile 7 FEL route |
+| `cc` | `608\|708\|both` | `embeddedClosedCaptionPreference`. With a CEA-708 track selected by `--subs eia_708`, the run shows where the selection goes once that track has no id of its own. |
 | `is-live` | `true\|false` | Drives the refusal: a field that names the session must be observably refused, not observably ignored. |
 | `autoplay` | `true\|false` | Drives the third answer: a field the session owns, neither refused nor applied. |
 
@@ -1137,13 +1154,22 @@ Nothing binds a render surface in a CLI run, so the absolute drop level belongs 
 
 ### Inverse telecine (#853)
 
-`--inverse-telecine auto|off|force` sets `LoadOptions.inverseTelecine`. On a hard-telecined NTSC MPEG-2 source the load logs its decision before the `[AetherEngine] load` line, and that line's `rate=` is the rate asked of the display:
+`--inverse-telecine auto|off|force` sets `LoadOptions.inverseTelecine`. On a hard-telecined NTSC source the load logs its decision before the `[AetherEngine] load` line, and that line's `rate=` is the rate asked of the display:
 
 ```
 [Deinterlace] inverse telecine on: film, progressive 100% of 60 decided frames, cadence 100%, 61 frames in 155 ms, 155 ms with the rewind (#853)
 [AetherEngine] load url=... rate=23.976
 [Deinterlace] engaged [hardware]: 720x480 pixFmt=0 (format=nv12,hwupload,fieldmatch_videotoolbox=order=auto:combmatch=full,decimate_videotoolbox,bwdif_videotoolbox=mode=send_frame:parity=auto:deint=interlaced) outTB=1001/48000 built in 5.8ms
 ```
+
+A second line carries the numbers behind the verdict (AE#1348), under `force` too, where the first one reads `inverse telecine forced, the sample says ...`:
+
+```
+[Deinterlace] inverse telecine evidence: 60/60 progressive, 10 cadence hits in 11 moving cycles, every frame moved in 0; cycles of 5 [- 2:0.01 2:0.02 2:0.01 ...]; cycles of 6 [- 1:0.01 5:0.32 4:0.00 ...] (AE#1348)
+```
+
+- Each entry is one cycle: the position of its lowest frame-to-frame difference, then that difference divided by the next lowest. `-` is a cycle without motion, or the first one, which has no frame before it.
+- 3:2 film shows one position and ratios near 0 in the cycles of 5. 25p film on 29.97i shows that in the cycles of 6, while its cycles of 5 count upwards. Interlaced video shows changing positions and ratios near 1 in both.
 
 That is the GPU cadence (#1108). When it cannot run (see [formats › Inverse telecine](formats.md#inverse-telecine)), `fieldmatch` and `decimate` sit before `format=nv12,hwupload` on the CPU instead, and a build failure logs a line saying so.
 
@@ -1218,6 +1244,8 @@ The file has to be much larger than the reader's 32 MB range window, or the wind
 **`--max-concurrent-requests N`** sets `LoadOptions.maxConcurrentSourceRequests` (#377): the most requests the reader may have open against the origin at once, across every path it fetches on. `1` also switches off the speculative parallel paths, which is the shape of a connection-metered CDN. Count the requests in the origin's own log, or read the `[AVIOReader]` connection lines, with and without the flag.
 
 **`--prewarm` / `--prewarm-bytes N`** (AE#551) warm the source before the load, the way a host warms the next episode. They print what was retained and how long it took. Bare `--prewarm` takes the engine's default budget (8 MB).
+
+**`--prewarm-start`** also warms the bytes at `--start-position`, the way a host warms a film the viewer will resume. Compare it with `--prewarm` on the same position to see what the resumed start saves.
 
 The load that follows adopts those bytes: its reads inside the warm head cost no request, and its data connection starts at the warm frontier instead of byte zero.
 
@@ -1304,6 +1332,18 @@ Besides the 30 s sample it arms a jump trigger, because the 30 s memprobe cannot
 - per second, appended to the telemetry: `alead` (last decoded audio PTS minus the synchronizer clock) and `abufs` (buffers delivered).
 
 `alead` is the audio renderer's safety margin. On the SW live path the look-ahead pump holds it near `AudioLookaheadPolicy.targetLeadSeconds`. A collapse toward zero means the source or the feeder cannot keep real time. This is how the #107 audio-chopping report was diagnosed.
+
+### Video frame tap (`--frame-tap`)
+
+`--frame-tap` installs the video frame tap (AE#1383) after the load and prints one line per second:
+
+```
+FRAMETAP n=20 total=54 64x36 rgb=33/27/17 pts=2.625 lag=-0.017 state=active
+```
+
+- `n` is the number of frames in the last second, `rgb` the mean colour of the newest one.
+- `lag` is `sourceTime` minus the frame's time when it arrived. `sourceTime` is published about ten times a second, less often on the software path, so a few hundredths to a quarter second below zero is that step and not an early frame.
+- `state` is `videoFrameTapState`. A native Dolby Vision title reads `suspended(...dolbyVision)` with `n=0`.
 
 ### Recording (`--record`)
 

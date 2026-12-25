@@ -32,6 +32,12 @@ enum RemoteHLSFormatDetection {
         return .sdr
     }
 
+    /// Whether a sample entry has a Dolby Vision configuration record among its extension atoms.
+    static func carriesDolbyVisionRecord(extensions: [String: Any]) -> Bool {
+        let atoms = extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any]
+        return ["dvcC", "dvvC", "dvwC"].contains { atoms?[$0] != nil }
+    }
+
     /// Whether the nativeRemoteHLS bypass should program `preferredDisplayCriteria` for a detected format.
     /// Only an HDR range needs the panel switch that lets AVPlayer present HDR at all; SDR is presented in
     /// any panel mode, and criteria owned by AVKit or the host are left untouched so the engine and the

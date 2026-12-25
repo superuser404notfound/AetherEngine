@@ -46,6 +46,7 @@ extension AetherEngine {
     func noteOutputRouteRemoved() {
         resumeAfterInterruption = false
         playDeferredByInterruption = false
+        nativeHost?.turnTransportRestartIntoPause()
         guard softwareHost != nil || audioHost != nil else { return }
         // A seek in flight is playing as far as the viewer is concerned and resumes into the new route.
         guard state == .playing || state == .seeking else { return }

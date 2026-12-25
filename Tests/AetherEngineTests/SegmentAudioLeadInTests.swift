@@ -46,7 +46,7 @@ struct SegmentAudioLeadInTests {
         let ms = AVRational(num: 1, den: 1000)
         func offset(audio: Int64) -> Double {
             MP4SegmentMuxer.heldStartOffsetSeconds(
-                videoStartPts: 4000, openingSyncPts: 4167, videoTimeBase: ms,
+                videoStartPts: 4000, openingVideoPts: 4167, videoTimeBase: ms,
                 audioStartPts: audio, audioTimeBase: ms)
         }
         // Held from the first leading picture when the audio is there too, or when there is none.
@@ -67,7 +67,7 @@ struct SegmentAudioLeadInTests {
         // The reporter's numbers: leading pictures from 140.140, audio from 140.392, keyframe 140.265.
         let ms = AVRational(num: 1, den: 1000)
         let offset = MP4SegmentMuxer.heldStartOffsetSeconds(
-            videoStartPts: 140_140, openingSyncPts: 140_265, videoTimeBase: ms,
+            videoStartPts: 140_140, openingVideoPts: 140_265, videoTimeBase: ms,
             audioStartPts: 140_392, audioTimeBase: ms)
         let reported = HLSVideoEngine.placementReading(
             advertisedStart: 140.265, worth: 0, assumedBase: 0, observedItemStart: 140.392,
@@ -159,19 +159,26 @@ struct SegmentAudioLeadInTests {
         for (dts, pts) in [(3, 7), (4, 5), (5, 6)] { try write(dts: Int64(dts), pts: Int64(pts), key: dts == 3) }
         try cut(2)
         #expect(abs(muxer.lastCutHeldStartOffsetSeconds + 0.08) < 1e-6)
-        #expect(abs((muxer.lastCutOpeningSyncSeconds ?? 0) - 0.28) < 1e-6)
+        #expect(abs((muxer.lastCutOpeningVideoSeconds ?? 0) - 0.28) < 1e-6)
         for (dts, pts) in [(6, 8), (7, 9), (8, 10)] { try write(dts: Int64(dts), pts: Int64(pts), key: dts == 6) }
-        _ = muxer.finalize()
+        try cut(3)
         #expect(abs(muxer.lastCutHeldStartOffsetSeconds) < 1e-6)
-        #expect(abs((muxer.lastCutOpeningSyncSeconds ?? 0) - 0.32) < 1e-6)
+        #expect(abs((muxer.lastCutOpeningVideoSeconds ?? 0) - 0.32) < 1e-6)
+        // Opened early on the previous GOP's last pictures: the first sample counts, not the keyframe after it.
+        for (dts, pts) in [(9, 12), (10, 11), (11, 13)] { try write(dts: Int64(dts), pts: Int64(pts), key: dts == 11) }
+        _ = muxer.finalize()
+        #expect(abs((muxer.lastCutOpeningVideoSeconds ?? 0) - 0.48) < 1e-6)
+        #expect(abs(muxer.lastCutHeldStartOffsetSeconds + 0.04) < 1e-6)
     }
 
     @Test("AE#1319: only a decode-axis plan leaves the keyframe a lead")
     func keyframeLead() {
         // Measured on the open-GOP clip in MP4: advertised 4.000, keyframe at item 4.250.
-        #expect(abs(HLSVideoEngine.keyframeLead(openingSyncSeconds: 4.25, advertisedStart: 4) - 0.25) < 1e-9)
-        #expect(HLSVideoEngine.keyframeLead(openingSyncSeconds: 4.1667, advertisedStart: 4.167) == 0)
-        #expect(HLSVideoEngine.keyframeLead(openingSyncSeconds: nil, advertisedStart: 4) == 0)
+        #expect(abs(HLSVideoEngine.keyframeLead(openingVideoSeconds: 4.25, advertisedStart: 4) - 0.25) < 1e-9)
+        #expect(HLSVideoEngine.keyframeLead(openingVideoSeconds: 4.1667, advertisedStart: 4.167) == 0)
+        #expect(HLSVideoEngine.keyframeLead(openingVideoSeconds: nil, advertisedStart: 4) == 0)
+        // Measured on audio 0.6 s ahead: the segment opened on a picture before its advertised start.
+        #expect(abs(HLSVideoEngine.keyframeLead(openingVideoSeconds: 11.875, advertisedStart: 12.375) + 0.5) < 1e-9)
     }
 
     // MARK: - The cache keeps the lead-in with the bytes it describes

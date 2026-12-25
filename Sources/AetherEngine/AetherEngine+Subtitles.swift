@@ -114,15 +114,18 @@ extension AetherEngine {
         // demuxer. Selecting it just makes it the active track and mirrors the tap's cue snapshot. Tear down
         // any running embedded reader first (no reuse: CC won't touch the side demuxer, so don't pin a remote
         // connection open while it plays).
-        if let codec = subtitleTracks.first(where: { $0.id == index })?.codec,
-           Self.isEmbeddedClosedCaptionCodec(codec) {
+        // A synthetic caption id is tap-fed whether or not its track is listed yet: after a reload
+        // that probes again, the selection is restored before the tap has seen caption data and
+        // listed the track. Taking the drainer path there would poll a stream that does not exist.
+        if Self.isSyntheticClosedCaptionTrackID(index)
+            || subtitleTracks.first(where: { $0.id == index }).map({ Self.isEmbeddedClosedCaptionCodec($0.codec) }) == true {
             cancelSidecarTask()
             clearSubtitleDrainTarget(channel: .primary, reason: .closedCaptionsSelected)   // #112 rework: CC is tap-fed, not drained
             isSubtitleActive = true
             activeEmbeddedSubtitleStreamIndex = streamIndex
             activeSubtitleTrackIndex = index
             isLoadingSubtitles = false
-            subtitleCues = ccCueSnapshot
+            subtitleCues = ccCueSnapshots[streamIndex] ?? []
             return
         }
 
@@ -2740,7 +2743,7 @@ extension AetherEngine {
                   self.nativeVideoSession != nil else { return }
             let position = self.sourceTime
             let readMax = self.nativeSubtitleReaderParams.flatMap { params in
-                ordinal < params.stores.count ? params.stores[ordinal].readMaxCueEnd() : nil
+                ordinal < params.stores.count ? params.stores[ordinal].readHead(fromSource: position) : nil
             } ?? 0
             if Self.nativeSubtitleReadersCover(
                 position: position,
@@ -2935,8 +2938,8 @@ extension AetherEngine {
                 // with no text in it for the rest of the session.
                 let began = Date()
                 var exit = "target"
-                while store.readMaxCueEnd() < target, Date() < deadline {
-                    let m = store.readMaxCueEnd()
+                while store.readHead(fromSource: sourceTime) < target, Date() < deadline {
+                    let m = store.readHead(fromSource: sourceTime)
                     if m > lastMax {
                         lastMax = m
                         stall = 0
@@ -2949,9 +2952,9 @@ extension AetherEngine {
                     if stall >= 6 { exit = "stall"; break }   // ~900ms with no new cues after producing => EOF / read-ahead parked
                     try? await Task.sleep(nanoseconds: 150_000_000)
                 }
-                if exit == "target", store.readMaxCueEnd() < target { exit = "deadline" }
+                if exit == "target", store.readHead(fromSource: sourceTime) < target { exit = "deadline" }
                 let waited = Int(Date().timeIntervalSince(began) * 1000)
-                EngineLog.emit("[AetherEngine] native subtitle pre-fill done: readMax=\(String(format: "%.1f", store.readMaxCueEnd())) target=\(String(format: "%.1f", target)) cues=\(store.cueCount) exit=\(exit) waited=\(waited)ms readersRunning=\(nativeSubtitleReadersTask != nil)", category: .engine)
+                EngineLog.emit("[AetherEngine] native subtitle pre-fill done: readMax=\(String(format: "%.1f", store.readHead(fromSource: sourceTime))) target=\(String(format: "%.1f", target)) cues=\(store.cueCount) exit=\(exit) waited=\(waited)ms readersRunning=\(nativeSubtitleReadersTask != nil)", category: .engine)
                 prefilledCues = store.cueCount
             }
             // Sodalite#156: never hand AVKit an EMPTY rendition. The comment above says why the
@@ -3320,6 +3323,7 @@ extension AetherEngine {
         carryover.nextExternalOrdinal = nextExternalSubtitleOrdinal
         carryover.hostExplicitSubtitleAction = hostExplicitSubtitleAction
         carryover.activeSubtitleTrackIndex = activeSubtitleTrackIndex
+        carryover.mainCaptionTrackFedBy708 = closedCaptionTap?.mainTrackIsFedBy708 ?? false
         carryover.primarySidecarURL = (isSubtitleActive && activeSubtitleTrackIndex == nil
             && activeEmbeddedSubtitleStreamIndex < 0) ? loadedSidecarURL : nil
         carryover.primarySidecarHeaders = carryover.primarySidecarURL == nil ? nil : loadedSidecarHeaders
@@ -3369,7 +3373,10 @@ extension AetherEngine {
             postLoadSubtitleActive: isSubtitleActive
         ) {
         case .reselect(let index):
-            selectSubtitleTrack(index: index, startAt: startAt)
+            // A reload may run under a changed `embeddedClosedCaptionPreference`, which can move
+            // CEA-708 text to another track.
+            reselectEmbeddedSubtitleAfterReload(index: index, startAt: startAt,
+                                                mainTrackWasFedBy708: carryover.mainCaptionTrackFedBy708)
         case .sidecar(let url):
             startSidecarDecode(url: url, httpHeaders: carryover.primarySidecarHeaders, externalTrackID: nil)
         case .clear:

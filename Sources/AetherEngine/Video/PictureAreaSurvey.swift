@@ -32,11 +32,24 @@ public enum PictureAreaDetection: Sendable, Equatable, Codable {
 /// Samples are taken in an order that stays spread over the film whatever number of them fits the
 /// budget (a van der Corput sequence over `span`), so a slow source gets fewer samples, not a cluster.
 /// A passage shorter than the spacing between samples can still be missed; that is the remaining risk.
+///
+/// A few samples outside `span` (`edgeShares`) can widen the area but never help it settle. The survey
+/// ends early once the area is the full frame, because a union never shrinks again.
 public enum PictureAreaSurvey {
-    /// The share of the runtime sampled; the first and last minutes are usually logos and credits.
+    /// The share of the runtime whose samples decide; the first and last minutes are usually logos and credits.
     public static let span: ClosedRange<Double> = 0.05...0.95
-    /// The survey stops after this many samples even with budget left.
-    public static let maximumSamples = 24
+    /// The most samples taken inside `span`. One less than a power of two, so a full pass is evenly
+    /// spaced: 31 samples are 1/32 of `span` apart, where 24 left gaps of 1/16 (found by hp561).
+    public static let maximumSamples = 31
+    /// Shares of the runtime outside `span` that are sampled too. They only widen the area: a film can
+    /// open on a wider passage, but a logo or a credit card is no evidence that it has bars. The first
+    /// and last 2 % stay out, since a full-frame distributor logo there would cost the film its box.
+    public static let edgeShares: [Double] = [0.02, 0.98, 0.035, 0.965]
+    /// `edgeShares` samples closer than this to either end are dropped. Logos and end cards last about as
+    /// long on an episode as on a film, so on a short title a share alone lands on them.
+    public static let minimumEdgeSeconds: Double = 120
+    /// The samples inside `span` taken before `edgeShares`: an even pass at 1/16 of `span`.
+    static let samplesBeforeEdges = 15
     /// Fewer answered samples than this never settle.
     public static let minimumSamples = 12
     /// Fewer frames that define edges than this never settle, however many dark frames agree.
@@ -48,12 +61,15 @@ public enum PictureAreaSurvey {
     public static let analysisWidth = 1920
 
     /// One answered sample: its time and what its still showed (nil when no still came back).
+    /// `widensOnly` marks a sample from `edgeShares`.
     struct Sample: Sendable {
         let seconds: Double
         let evidence: PictureAreaEvidence?
+        var widensOnly = false
     }
 
-    /// Samples `source` until `budget` runs out or `maximumSamples` answered, then decides.
+    /// Samples `source` until `budget` runs out, every planned sample was taken or the area is the full
+    /// frame, then decides.
     /// A sample still running at the deadline is abandoned, not awaited, so the call returns on time.
     public static func run(source: any StillSource, duration: Double, budget: Duration) async -> PictureAreaDetection {
         await run(source: source, duration: duration, deadline: WallClockDeadline(budget: budget))
@@ -66,24 +82,35 @@ public enum PictureAreaSurvey {
         let clock = ContinuousClock()
         let started = clock.now
         var samples: [Sample] = []
-        for t in sampleTimes(duration: duration) {
+        for (t, widensOnly) in plan(duration: duration) {
             if Task.isCancelled { break }
             guard let outcome = await outcome(of: source, at: t, before: deadline) else { break }
             switch outcome {
             case .yielded:
                 continue
             case .unavailable:
-                samples.append(Sample(seconds: t, evidence: nil))
+                samples.append(Sample(seconds: t, evidence: nil, widensOnly: widensOnly))
             case .image(let image):
-                samples.append(Sample(seconds: t, evidence: PictureAreaDetector.evidence(of: image, maxWidth: analysisWidth)))
+                samples.append(Sample(seconds: t,
+                                      evidence: PictureAreaDetector.evidence(of: image, maxWidth: analysisWidth),
+                                      widensOnly: widensOnly))
             }
+            if union(of: samples)?.isFullFrame == true { break }
         }
         let result = decide(samples, duration: duration)
         log(result, samples: samples, elapsed: clock.now - started)
         return result
     }
 
-    /// The sample times in the order they are taken.
+    /// Every sample in the order it is taken: an even pass over `span`, the edges, then the rest.
+    static func plan(duration: Double) -> [(seconds: Double, widensOnly: Bool)] {
+        let inside = sampleTimes(duration: duration).map { (seconds: $0, widensOnly: false) }
+        let edges = edgeShares.map { (seconds: duration * $0, widensOnly: true) }
+            .filter { min($0.seconds, duration - $0.seconds) >= minimumEdgeSeconds }
+        return Array(inside.prefix(samplesBeforeEdges)) + edges + Array(inside.dropFirst(samplesBeforeEdges))
+    }
+
+    /// The sample times inside `span` in the order they are taken.
     static func sampleTimes(duration: Double, count: Int = maximumSamples) -> [Double] {
         let lo = span.lowerBound, hi = span.upperBound
         return (1...count).map { duration * (lo + (hi - lo) * radicalInverse($0)) }
@@ -91,28 +118,44 @@ public enum PictureAreaSurvey {
 
     /// The decision on a set of answered samples. See the type's comment for the rule.
     static func decide(_ samples: [Sample], duration: Double) -> PictureAreaDetection {
-        guard samples.count >= minimumSamples, duration > 0 else { return .unsettled }
-        var defining: [PictureAreaReading] = []
-        var lit: [CGRect] = []
-        var evidenceTimes: [Double] = []
-        for sample in samples {
+        guard duration > 0, let area = union(of: samples) else { return .unsettled }
+        // No further sample could change it, and it declares nothing.
+        if area.isFullFrame { return .settled(area) }
+        let deciding = samples.filter { !$0.widensOnly }
+        var defining = 0
+        var evidenceShares: [Double] = []
+        for sample in deciding {
             switch sample.evidence {
-            case .defines(let reading):
-                defining.append(reading)
-                evidenceTimes.append(sample.seconds)
-            case .lit(let rect):
-                lit.append(rect)
-                evidenceTimes.append(sample.seconds)
+            case .defines:
+                defining += 1
+                evidenceShares.append(sample.seconds / duration)
+            case .lit:
+                evidenceShares.append(sample.seconds / duration)
             case .black, nil:
                 break
             }
         }
-        guard defining.count >= minimumDefiningFrames,
-              largestGap(evidenceTimes.map { $0 / duration }) <= maximumEvidenceGap,
-              // No display aspect: the union as measured, never snapped (see the type's comment).
-              let area = PictureAreaDetector.combine(rects: defining.map(\.rect), lit: lit, displayAspect: 0)
-        else { return .unsettled }
+        guard deciding.count >= minimumSamples, defining >= minimumDefiningFrames,
+              largestGap(evidenceShares) <= maximumEvidenceGap else { return .unsettled }
         return .settled(area)
+    }
+
+    /// Everything the samples showed as picture, or nil while no sample inside `span` defined edges.
+    static func union(of samples: [Sample]) -> PictureArea? {
+        var defining: [CGRect] = []
+        var widening: [CGRect] = []
+        for sample in samples {
+            switch sample.evidence {
+            case .defines(let reading):
+                if sample.widensOnly { widening.append(reading.rect) } else { defining.append(reading.rect) }
+            case .lit(let rect):
+                widening.append(rect)
+            case .black, nil:
+                break
+            }
+        }
+        // No display aspect: the union as measured, never snapped (see the type's comment).
+        return PictureAreaDetector.combine(rects: defining, lit: widening, displayAspect: 0)
     }
 
     /// The longest stretch without evidence, edges of `span` included, as a share of the runtime.
@@ -158,7 +201,9 @@ public enum PictureAreaSurvey {
 
     private static func log(_ result: PictureAreaDetection, samples: [Sample], elapsed: Duration) {
         var defining = 0, lit = 0, black = 0, failed = 0
-        for sample in samples {
+        // Edge samples count apart, so the counts are the ones the thresholds were held against.
+        let deciding = samples.filter { !$0.widensOnly }
+        for sample in deciding {
             switch sample.evidence {
             case .defines: defining += 1
             case .lit: lit += 1
@@ -176,8 +221,8 @@ public enum PictureAreaSurvey {
                 + (area.isFullFrame ? " full frame" : "")
         }
         let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
-        EngineLog.emit("[PictureArea] AE#1260 survey: samples=\(samples.count) defining=\(defining) lit=\(lit) "
-                       + "black=\(black) failed=\(failed) \(verdict) took=\(Int(ms))ms", category: .engine)
+        EngineLog.emit("[PictureArea] AE#1260 survey: samples=\(deciding.count) defining=\(defining) lit=\(lit) "
+                       + "black=\(black) failed=\(failed) edges=\(samples.count - deciding.count) \(verdict) took=\(Int(ms))ms", category: .engine)
     }
 }
 

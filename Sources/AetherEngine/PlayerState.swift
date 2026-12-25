@@ -347,6 +347,26 @@ public struct DisplayCapabilities: Sendable, Equatable {
     }
 }
 
+/// Which closed-caption format the engine reads from captions embedded in the video (ATSC A/53
+/// `cc_data` in H.264 / HEVC SEI or MPEG-2 user data). US broadcasts carry CEA-608 and CEA-708 side
+/// by side, usually with the same words. Set with `LoadOptions.embeddedClosedCaptionPreference`.
+public enum EmbeddedClosedCaptionPreference: String, Sendable, Equatable, CaseIterable {
+    /// CEA-608 only. CEA-708 is not decoded. One caption track, id `AetherEngine.a53ClosedCaptionTrackID`.
+    case prefer608
+    /// CEA-708 where it carries text, CEA-608 where it does not. The main caption track keeps the id
+    /// `AetherEngine.a53ClosedCaptionTrackID`: it shows 708 service 1 while that service writes text
+    /// and falls back to 608 CC1 when it stops (a stream whose 708 packets are only padding, or a
+    /// stretch without 708). Further 708 services that carry text get a track each.
+    case prefer708
+    /// Both, as separate tracks: 608 CC1 on `AetherEngine.a53ClosedCaptionTrackID`, and every 708
+    /// service that carries text on `AetherEngine.cea708ClosedCaptionTrackIDBase` plus its number.
+    /// For a host that lets the viewer choose, and for checking one format against the other.
+    case both
+
+    /// The value `LoadOptions` starts with: 708 first, 608 as the fallback.
+    public static let engineDefault: EmbeddedClosedCaptionPreference = .prefer708
+}
+
 /// Deinterlacer selection for the software-decode path (interlaced MPEG-2 / VC-1 / MPEG-4, and
 /// interlaced H.264, which routes software because AVPlayer does not deinterlace, #107 /
 /// `VideoRoutingPolicy`).
@@ -379,15 +399,16 @@ public enum DeinterlaceFieldRate: String, Sendable, Equatable {
 /// (titles and credits made at video rate) still go through the deinterlacer `DeinterlaceMode`
 /// picks.
 public enum InverseTelecineMode: String, Sendable, Equatable {
-    /// A load-time sample decides (VOD, SD NTSC-rate interlaced MPEG-2 only). A sample that is not
-    /// clearly film keeps the deinterlacer, so true interlaced video plays as before.
+    /// A load-time sample decides, for VOD at 29.97 / 30 fps in interlaced MPEG-2, VC-1 or H.264; above
+    /// 576 lines only where the GPU runs the cadence filters. A sample that is not clearly film keeps
+    /// the deinterlacer, so true interlaced video plays as before.
     case auto
     /// Never: interlaced sources are deinterlaced, as before #853.
     case off
-    /// Always, without the sample, on any interlaced NTSC-rate (29.97 / 30 fps) source of a codec
-    /// that has no native route (MPEG-2, VC-1, MPEG-4 Part 2, not H.264 / HEVC / AV1), so the
-    /// display rate it asks for always meets the graph. On true interlaced video it drops one frame
-    /// in five.
+    /// Always, on any interlaced NTSC-rate (29.97 / 30 fps) source that plays on the software path
+    /// (MPEG-2, VC-1, MPEG-4 Part 2, interlaced H.264), so the display rate it asks for always meets
+    /// the graph. The sample still runs where the source can be read twice, for its log line only. On
+    /// true interlaced video it drops one frame in five.
     case force
 }
 
@@ -542,6 +563,7 @@ public struct LoadOptions: Sendable, Equatable {
     /// Opt-in bounded repair of stalled SDR decoded output on native loopback playback.
     /// Enables frame observation independently of diagnostics. Default off; short gaps,
     /// unavailable output, PiP, background, external playback, pause and seeks never repair.
+    /// Output that shows only its keyframes counts as stalled too (AE#1346).
     public var nativeVideoFrameRecovery: Bool = false
 
     /// The host owns the retry after a verified live replay exhausts in-engine recovery: the engine
@@ -993,8 +1015,8 @@ public struct LoadOptions: Sendable, Equatable {
     public var declaresDetectedPictureArea: Bool = false
 
     /// The most the `declaresDetectedPictureArea` survey may add to a load, in seconds. A survey that has
-    /// no clear answer by then declares nothing. A Mac took all 24 samples of a local 1080p file in about
-    /// 0.35 s; a slow remote source fits fewer and gives up more often. Default 3.
+    /// no clear answer by then declares nothing. A Mac took all 35 samples of a local 1080p file in 0.4 to
+    /// 0.5 s; a slow remote source fits fewer and gives up more often. Default 3.
     public var pictureAreaDetectionBudgetSeconds: Double = 3
 
     /// Treat the source as a live stream. `seek(to:)` becomes a no-op; `isLive` surface reflects this for host UIs. Set explicitly: auto-detection from `probe.durationSeconds == 0` is too noisy (VOD MKVs with broken duration headers). Default `false`.
@@ -1590,6 +1612,7 @@ public struct LoadOptions: Sendable, Equatable {
         copy.progressiveSegmentDelivery = true
         copy.autoplay = true
         // None of these changes a byte of a segment. `vodSegmentDuration` does, and stays in the key.
+        // So does `embeddedClosedCaptionPreference`: the parked captions hold only the formats it read.
         copy.vodStartsPromptly = false
         copy.sourceTailPrefetchBytes = nil
         copy.boundsResumedHeadFetch = false
@@ -1653,6 +1676,12 @@ public struct LoadOptions: Sendable, Equatable {
     /// (`txt_page=subtitle`); an explicit page (e.g. 801 for AU) targets channels whose caption page
     /// libzvbi does not flag as a subtitle page. Only affects teletext streams (#107).
     public var teletextPage: Int? = nil
+
+    /// Which closed-caption format to read from captions embedded in the video: CEA-608, CEA-708 with
+    /// 608 as fallback, or both as separate tracks. See `EmbeddedClosedCaptionPreference`. Default
+    /// `.prefer708` (`EmbeddedClosedCaptionPreference.engineDefault`). A caption track of its own in
+    /// the container (QuickTime `c608`) carries 608 only and is not affected.
+    public var embeddedClosedCaptionPreference: EmbeddedClosedCaptionPreference = .engineDefault
 
     /// Deinterlacer for the software-decode path: `.auto` (default) tries the Metal/VideoToolbox
     /// hardware graph and falls back to software bwdif; `.software` forces the CPU path. See
@@ -1877,6 +1906,7 @@ public struct LoadOptions: Sendable, Equatable {
         progressiveSegmentDelivery: Bool = true,
         autoplay: Bool = true,
         teletextPage: Int? = nil,
+        embeddedClosedCaptionPreference: EmbeddedClosedCaptionPreference = .engineDefault,
         audioDelaySeconds: Double = 0,
         audioShaping: AudioShaping = AudioShaping(),
         normalizationGainDB: Double? = nil,
@@ -1979,6 +2009,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.progressiveSegmentDelivery = progressiveSegmentDelivery
         self.autoplay = autoplay
         self.teletextPage = teletextPage
+        self.embeddedClosedCaptionPreference = embeddedClosedCaptionPreference
         self.audioDelaySeconds = audioDelaySeconds
         self.audioShaping = audioShaping.clamped
         self.normalizationGainDB = normalizationGainDB.flatMap {

@@ -60,6 +60,9 @@ struct DemuxerOpenProfile: Sendable {
     /// ~300 ms). nil keeps the open-ended behaviour for every other path (playback streams from 0).
     var boundedInitialFetch: Int64? = nil
 
+    /// Where playback begins, in seconds, so the reader knows whether a warm's start span is for this load.
+    var startPosition: Double? = nil
+
     /// `LoadOptions.sequentialOrigin`: the origin fabricates range answers, so the AVIO reader must
     /// run its forward-only streaming mode (one unranged GET from byte 0) and never issue a ranged
     /// request. Lives in the profile so the probe demuxer, the session demuxer, and every fresh
@@ -186,6 +189,12 @@ struct DemuxerOpenProfile: Sendable {
               boundedInitialFetch == nil else { return self }
         var copy = self
         copy.boundedInitialFetch = Self.resumedHeadFetchBytes
+        return copy
+    }
+
+    func withStartPosition(_ seconds: Double?) -> DemuxerOpenProfile {
+        var copy = self
+        copy.startPosition = seconds
         return copy
     }
 
@@ -1257,6 +1266,7 @@ public final class Demuxer: @unchecked Sendable {
             chunkRequestTimeout: openProfile.avioRequestTimeout,
             chunkMaxRetries: openProfile.avioMaxRetries,
             boundedInitialFetch: openProfile.boundedInitialFetch,
+            startPosition: openProfile.startPosition,
             sequentialOnly: openProfile.avioSequentialOnly,
             detourBlockCap: openProfile.avioDetourBlockCap,
             tailPrefetchBytes: openProfile.avioTailPrefetchBytes,
@@ -3829,6 +3839,21 @@ public final class Demuxer: @unchecked Sendable {
         return result
     }
 
+    /// Byte position of each audio track's last indexed sample at or before `seconds` on the source axis.
+    func audioIndexPositions(atOrBefore seconds: Double) -> [Int64] {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard let ctx = formatContext else { return [] }
+        return (0..<Int(ctx.pointee.nb_streams)).compactMap { i in
+            guard let stream = ctx.pointee.streams[i], stream.pointee.time_base.num > 0,
+                  stream.pointee.codecpar?.pointee.codec_type == AVMEDIA_TYPE_AUDIO else { return nil }
+            let ticks = seconds * Double(stream.pointee.time_base.den) / Double(stream.pointee.time_base.num)
+            guard let target = Int64(exactly: ticks.rounded(.down)) else { return nil }
+            let entry = av_index_search_timestamp(stream, target, AVSEEK_FLAG_BACKWARD)
+            return entry >= 0 ? avformat_index_get_entry(stream, entry)?.pointee.pos : nil
+        }
+    }
+
     /// Ticks (stream time base) by which a delivered keyframe may precede its `indexedKeyframeEntries`
     /// timestamp: a #409 repair that synthesizes the decode ladder moves a late-written IDR back onto
     /// its sequence. 0 when packets sit exactly on the index.
@@ -4083,6 +4108,37 @@ public final class Demuxer: @unchecked Sendable {
         return packet
     }
 
+    /// A dropped stray IDR unit was logged once for this demuxer. Guarded by `accessLock`.
+    private var strayIDRUnitLogged = false
+
+    /// AE#1388: takes the units `NALUnitChain.leadingStrayIDRBytes` finds off the head of an H.264
+    /// sample. libavcodec's software decoder skips them, VideoToolbox loses the keyframe over them, so
+    /// AVPlayer and the hwaccel both stayed black until the next one. Here because every route and the
+    /// picture-order repairs read through this demuxer. Only the packet's start moves, its buffer may
+    /// be shared. Caller holds `accessLock`.
+    private func dropStrayIDRUnitsLocked(_ packet: UnsafeMutablePointer<AVPacket>) {
+        let index = Int(packet.pointee.stream_index)
+        guard let ctx = formatContext, index >= 0, index < Int(ctx.pointee.nb_streams),
+              let parameters = ctx.pointee.streams[index]?.pointee.codecpar,
+              parameters.pointee.codec_id == AV_CODEC_ID_H264,
+              let data = packet.pointee.data, packet.pointee.size > 0,
+              let prefixSize = NALUnitChain.lengthPrefixSize(
+                  codecID: AV_CODEC_ID_H264, extradata: parameters.pointee.extradata,
+                  extradataSize: Int(parameters.pointee.extradata_size)) else { return }
+        let stray = NALUnitChain.leadingStrayIDRBytes(
+            UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)), lengthPrefixSize: prefixSize)
+        guard stray > 0 else { return }
+        packet.pointee.data = data + stray
+        packet.pointee.size -= Int32(stray)
+        guard !strayIDRUnitLogged else { return }
+        strayIDRUnitLogged = true
+        EngineLog.emit(
+            "[Demuxer] #1388 stream \(index): dropped \(stray) bytes ahead of the IDR slice at "
+            + "dts=\(packet.pointee.dts), a unit that claims to be an IDR slice with nal_ref_idc 0 (logged once)",
+            category: .demux
+        )
+    }
+
     /// What a failed `av_read_frame` means for a demuxer in this state: the code to throw, or nil for
     /// the source's own end of file.
     ///
@@ -4145,7 +4201,10 @@ public final class Demuxer: @unchecked Sendable {
             trackedPacketFree(&packet)
             throw DemuxerError.encryptedWithoutKey
         }
-        if let pkt = packet { boundTimestampsLocked(pkt) }
+        if let pkt = packet {
+            boundTimestampsLocked(pkt)
+            dropStrayIDRUnitsLocked(pkt)
+        }
         // #407: before anything reads a timestamp off this packet. The PTS on these streams was
         // invented by `+genpts` out of decode order and transposes every B/P pair; dropping it leaves
         // the decoder's own reorder to place the picture. See `VFWDecodeOrderPTSRepair`.

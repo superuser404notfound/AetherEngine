@@ -25,6 +25,17 @@ extension AetherEngine {
         return sessionCodec
     }
 
+    /// The receiver answer a rebuild (an audio switch) keeps. A session on the route keeps it with the
+    /// codec. One that loaded without a receiver keeps it too, or it would not follow one picked later;
+    /// not across a disc title switch, which is another source.
+    nonisolated static func transcodeReceiverAnswerCarriedByRebuild(
+        answer: Bool?, sessionCodec: VideoTranscodeCodec?, carriedCodec: VideoTranscodeCodec?,
+        optionOn: Bool, hostAskedForSoftware: Bool, titleChanges: Bool
+    ) -> Bool? {
+        if sessionCodec != nil { return carriedCodec != nil ? answer : nil }
+        return optionOn && !hostAskedForSoftware && !titleChanges ? answer : nil
+    }
+
     @MainActor
     func armAirPlayTranscodeWatchdog(gen: UInt64) {
         airPlayTranscodeWatchdog?.cancel()

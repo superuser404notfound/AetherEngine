@@ -4,7 +4,7 @@ import Foundation
 enum LiveSegmentFormat: Equatable {
     case mpegts          // sync byte 0x47
     case adtsAAC         // 0xFF, second byte & 0xF6 == 0xF0 (raw ADTS, no ID3 prefix)
-    case id3PackedAudio  // "ID3" magic; ADTS frames follow the tag
+    case id3PackedAudio  // "ID3" magic; `PackedAudioCodec` names the frames behind the tag
 
     /// nil for fMP4 `ftyp`, WebVTT, or garbage.
     static func classify(_ bytes: Data) -> LiveSegmentFormat? {
@@ -36,8 +36,44 @@ enum LiveSegmentFormat: Equatable {
     }
 }
 
-/// ID3v2 tag parser for Apple HLS packed-audio segments. Extracts the PRIV frame "com.apple.streaming.transportStreamTimestamp" (8-byte big-endian 90 kHz PTS masked to 33 bits). FFmpeg's "aac" demuxer discards these tags; the ingest parses them here to anchor `HLSSegmentProducer.PackedAudioSynthClock`.
+/// What a packed-audio segment carries behind its ID3 tag (AE#1344). The raw value is the FFmpeg demuxer name.
+enum PackedAudioCodec: String {
+    case aac
+    case ac3
+    case eac3
+
+    /// Anything without an AC-3 syncword stays with the ADTS demuxer, which searches for its own sync.
+    static func detect(in segment: Data) -> PackedAudioCodec {
+        let head = [UInt8](PackedAudioID3.strippingLeadingTags(from: segment).prefix(6))
+        guard head.count == 6, head[0] == 0x0B, head[1] == 0x77 else { return .aac }
+        // bsid sits in the same place in both syntaxes: up to 10 is AC-3, 11 to 16 is E-AC-3.
+        return head[5] >> 3 <= 10 ? .ac3 : .eac3
+    }
+
+    /// FFmpeg's ADTS demuxer steps over an ID3 tag between frames. The raw AC-3 demuxers do not: the
+    /// tag comes out as a 73-byte packet lasting a whole frame, so the sound slips 32 ms per segment.
+    var needsTagsStripped: Bool { self != .aac }
+
+    /// Samples per frame, for a packet that states no duration.
+    var samplesPerFrame: Int64 { self == .aac ? 1024 : 1536 }
+}
+
+/// ID3v2 tag parser for Apple HLS packed-audio segments. Extracts the PRIV frame "com.apple.streaming.transportStreamTimestamp" (8-byte big-endian 90 kHz PTS masked to 33 bits). FFmpeg's raw audio demuxers ignore that timestamp; the ingest parses it here to anchor `HLSSegmentProducer.PackedAudioSynthClock`.
 enum PackedAudioID3 {
+
+    /// `segment` without the ID3v2 tags it opens with. A tag that claims more bytes than there are is left alone.
+    static func strippingLeadingTags(from segment: Data) -> Data {
+        var rest = segment
+        while true {
+            let b = [UInt8](rest.prefix(10))
+            guard b.count == 10, b[0] == 0x49, b[1] == 0x44, b[2] == 0x33,
+                  let size = syncsafe32(b, at: 6) else { return rest }
+            let footer = b[5] & 0x10 != 0 ? 10 : 0
+            let total = 10 + size + footer
+            guard total <= rest.count else { return rest }
+            rest = rest.dropFirst(total)
+        }
+    }
 
     static let appleTimestampOwner = "com.apple.streaming.transportStreamTimestamp"
 

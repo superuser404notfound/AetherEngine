@@ -14,7 +14,7 @@ How to add AetherEngine to an app, what it needs, and how to turn on the optiona
 Swift Package Manager:
 
 ```swift
-.package(url: "https://github.com/superuser404notfound/AetherEngine", from: "7.85.0")
+.package(url: "https://github.com/superuser404notfound/AetherEngine", from: "7.86.0")
 ```
 
 Then link the `AetherEngine` product. Add `AetherEngineSMB` too if you want to play from SMB shares ([guide.md › SMB shares](guide.md#smb-shares)).
@@ -29,8 +29,11 @@ Next step: [guide.md › First player](guide.md#first-player).
 | tvOS | 17.4 |
 | macOS | 14.4 |
 | visionOS | 1.0 |
+| Mac Catalyst | 17.4 (macOS 14.4) |
 | Swift | 6.4 |
 | Xcode | 27.0 |
+
+**Sandboxed Mac apps.** An app for macOS or Mac Catalyst that runs in the App Sandbox (the Mac App Store requires it) needs [`com.apple.security.network.server`](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.network.server), and [`com.apple.security.network.client`](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.network.client) to connect. The native path plays through a small HTTP server inside the app. Without the server entitlement that server cannot open its port and the title fails to load, a local file too. An iOS app never needed either, so this shows up when you add the Catalyst destination.
 
 **Toolchain.** The Swift and Xcode rows are the toolchain main's CI builds and tests with (GitHub's `xcode-27` image), and every merge runs there. Older toolchains are not supported. The OS floor is iOS / tvOS 17.4 and macOS 14.4, with newer calls behind `#available`. Every build checks those calls against the floor, so a call that needs a newer OS without a check does not compile.
 
@@ -42,7 +45,7 @@ What CI runs:
 | --- | --- | --- |
 | `ci.yml` | Every change (a pull request runs part of it, see below) | Tests on macOS with and without the optional components, the integration tests in a job of their own, builds the test target for the iOS and tvOS Simulator, and checks the doc links |
 | `ci-rerun.yml` | After a `ci.yml` run on `main` | Starts jobs again that GitHub cancelled because no runner was free, up to three times and only for the newest commit. A run with a real failure stays red. |
-| `ci-extended.yml` | Nightly, and before each release | Release build, visionOS, the device SDKs with every optional component, a test pass on a one-thread pool, the probe harnesses, and the flake census (three passes, red tests reported on [#1325](https://github.com/superuser404notfound/AetherEngine/issues/1325)) |
+| `ci-extended.yml` | Nightly, and before each release | Release build, visionOS, Mac Catalyst, the device SDKs with every optional component, a test pass on a one-thread pool, the probe harnesses, and the flake census (three passes, red tests reported on [#1325](https://github.com/superuser404notfound/AetherEngine/issues/1325)) |
 | `xcode26-compat.yml` | Weekly (best effort), and before each release | Builds the package for tvOS and iOS with Xcode 26.3 (Swift 6.2). A break there is known before a release ships, but it does not block one. |
 | `floor-smoke.yml` | Weekly (best effort), and before each release | Plays a VP9 and an H.264 clip on the iOS 17.5 and tvOS 17.5 Simulators ([Probes/FloorSmoke](../Probes/FloorSmoke/README.md)), so the code paths below 18 run somewhere. |
 
@@ -117,7 +120,7 @@ How each works and how close the fold gets to the composed picture: [Dolby Visio
 List the traits on the package dependency:
 
 ```swift
-.package(url: "https://github.com/superuser404notfound/AetherEngine", from: "7.85.0",
+.package(url: "https://github.com/superuser404notfound/AetherEngine", from: "7.86.0",
          traits: ["TrueHDObjectAudio", "DTSXObjectAudio", "DolbyVisionFelCurves", "DolbyVisionStillReshaping"])
 ```
 
@@ -225,4 +228,4 @@ AetherEngine uses [Semantic Versioning](https://semver.org). The public API (eve
 | Minor | Adds public API or codec / format support |
 | Patch | Fixes bugs, no public API change |
 
-Teams that want to opt into minor versions explicitly pin `.upToNextMinor(from: "7.85.0")`.
+Teams that want to opt into minor versions explicitly pin `.upToNextMinor(from: "7.86.0")`.

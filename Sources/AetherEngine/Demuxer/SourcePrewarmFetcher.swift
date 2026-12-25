@@ -6,6 +6,9 @@ public struct SourcePrewarmReport: Sendable, Equatable {
     public let retainedBytes: Int
     /// The source's total size, once the origin has stated it.
     public let contentLength: Int64?
+    /// How many of `retainedBytes` sit at the start position the warm was given. Zero without one, and
+    /// where the container's index did not say where that position is.
+    public let startPositionBytes: Int
     /// Why no bytes were retained, in one sentence, or nil when they were. A host can log it; the
     /// engine logs it either way.
     public let declined: String?
@@ -58,6 +61,8 @@ enum SourcePrewarmFetcher {
     static func warm(url: URL,
                      extraHeaders: [String: String],
                      byteBudget: Int,
+                     startPosition: Double? = nil,
+                     vodSegmentDuration: Double? = nil,
                      into store: SourcePrewarmStore = .shared) async -> SourcePrewarmReport {
         let budget = max(0, byteBudget)
         guard budget > 0 else { return decline(url, "byte budget is zero") }
@@ -190,9 +195,66 @@ enum SourcePrewarmFetcher {
             + (warmed.resolvedURL.map { ", resolved to host=\($0.host ?? "?")" } ?? "")
             + " (#551)",
             category: .demux)
-        return SourcePrewarmReport(retainedBytes: warmed.byteCount,
+        // After the commit on purpose: a load that arrives while this one is still running finds the
+        // head and the tail in the store.
+        var startBytes = 0
+        if let startPosition, startPosition > 0 {
+            startBytes = await warmStart(at: startPosition, vodSegmentDuration: vodSegmentDuration,
+                                         of: warmed, source: url, target: tailURL, headers: tailHeaders,
+                                         byteBudget: budget, session: session, store: store)
+            if Task.isCancelled {
+                store.discard(warmID: warmed.warmID, for: url)
+                return decline(url, "cancelled")
+            }
+        }
+        return SourcePrewarmReport(retainedBytes: warmed.byteCount + startBytes,
                                    contentLength: head.total,
+                                   startPositionBytes: startBytes,
                                    declined: nil)
+    }
+
+    /// Fetches the bytes a load at `startPosition` reads first. Returns how many were stored.
+    private static func warmStart(at startPosition: Double, vodSegmentDuration: Double?,
+                                  of warmed: PrewarmedSource, source: URL, target: URL,
+                                  headers: [String: String], byteBudget: Int,
+                                  session: URLSession, store: SourcePrewarmStore) async -> Int {
+        let name = source.lastPathComponent
+        let located = await BlockingWork.detached(priority: .utility) {
+            SourcePrewarmStartPoint.locate(head: warmed.head.data, tail: warmed.tail,
+                                           total: warmed.contentLength, startPosition: startPosition,
+                                           vodSegmentDuration: vodSegmentDuration)
+        }.value
+        guard let located else {
+            EngineLog.emit("[SourcePrewarm] \(name): no index in the warm bytes names "
+                           + "\(String(format: "%.1f", startPosition))s; the head alone is warm", category: .demux)
+            return 0
+        }
+        // The budget counts from the picture, not from the audio in front of it. What the head already
+        // holds is not fetched again.
+        let end = min(located.offset + located.leadBytes + Int64(byteBudget), warmed.contentLength)
+        let point = located.starting(at: max(located.offset, warmed.head.end))
+        let length = Int(clamping: end - point.offset)
+        guard length > 0, !Task.isCancelled else { return 0 }
+        // The origin may have started refusing while the head and the tail were on the wire.
+        guard !OriginRequestBudget.shared.requiresSerialRequests(target),
+              !OriginRequestBudget.shared.isPaced(target) else { return 0 }
+        let handle = InFlightWarmedStart(point: point)
+        guard store.registerInFlightStart(handle, for: source) else { return 0 }
+        let fetched = try? await RangeFetch.run(
+            url: target, extraHeaders: headers, requestedStart: point.offset, requestedLength: length,
+            label: "prewarm start", session: session, inFlightStart: handle)
+        let span = fetched.flatMap { result in
+            result.total == warmed.contentLength && point.accepts(result.body)
+                ? WarmedStart(span: ResidentSpan(start: point.offset, data: result.body), positions: point.positions)
+                : nil
+        }
+        guard store.commitStart(span, replacing: handle, for: source), let span else {
+            EngineLog.emit("[SourcePrewarm] \(name): start position not retained", category: .demux)
+            return 0
+        }
+        EngineLog.emit("[SourcePrewarm] \(name): warmed \(span.span.data.count)B at \(point.offset) for a start at "
+                       + "\(String(format: "%.1f", startPosition))s", category: .demux)
+        return span.span.data.count
     }
 
     private static func fetchTail(url: URL,
@@ -216,7 +278,7 @@ enum SourcePrewarmFetcher {
     private static func decline(_ url: URL, _ reason: String) -> SourcePrewarmReport {
         EngineLog.emit("[SourcePrewarm] \(url.lastPathComponent) not warmed: \(reason) (#551)",
                        category: .demux)
-        return SourcePrewarmReport(retainedBytes: 0, contentLength: nil, declined: reason)
+        return SourcePrewarmReport(retainedBytes: 0, contentLength: nil, startPositionBytes: 0, declined: reason)
     }
 }
 
@@ -250,6 +312,7 @@ enum RangeFetch {
                     label: String,
                     session: URLSession,
                     inFlightHandle: InFlightPrewarm? = nil,
+                    inFlightStart: InFlightWarmedStart? = nil,
                     earlyHeadThreshold: Int? = nil,
                     onEarlyHead: (@Sendable (Data, Int64, URL?) -> Void)? = nil) async throws -> Result {
         guard let ticket = OriginRequestBudget.shared.tryAcquire(for: url, label: label) else {
@@ -275,6 +338,8 @@ enum RangeFetch {
                 cancel: { task.cancel() }
             )
         }
+
+        inFlightStart?.attach(receivedBytes: { delegate.receivedBody() }, cancel: { task.cancel() })
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Result, Error>) in
@@ -389,6 +454,14 @@ private final class RangeFetchDelegate: EngineTLS.TaskDelegate, URLSessionDataDe
             requestHeaders: extraHeaders,
             resolvedURL: respondedURL,
             contentType: contentType)
+    }
+
+    /// What has arrived of an accepted range, for a load that takes a start span mid-transfer.
+    func receivedBody() -> Data? {
+        dataLock.lock()
+        defer { dataLock.unlock() }
+        guard rejection == nil, contentRange != nil else { return nil }
+        return Data(buffer)
     }
 
     /// Install the handler, and fire it at once if the outcome has already landed. Called exactly

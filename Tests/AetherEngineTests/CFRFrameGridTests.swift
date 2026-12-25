@@ -289,15 +289,20 @@ struct CFRFrameGridTests {
     }
 
     // An edit (or a joined file) shifts the track against the grid. The band of the segment the shift lands in
-    // no longer fits, but the next segment opens its own, so the track is back on the grid a segment later, for
-    // a continuous producer as much as for one that started after the edit.
-    @Test("A shift in the track's phase is caught at the next segment")
-    func phaseShiftIsCaughtAtTheNextSegment() throws {
+    // no longer fits, and that looks like a section at another rate (AE#1376), so the segment after it is only
+    // watched. It is regular, so the one after that opens its band again.
+    @Test("A shift in the track's phase is caught one regular segment later")
+    func phaseShiftIsCaughtAfterOneRegularSegment() throws {
         let anchored = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: AVRational(num: 24000, den: 1001), startPts: 0))
         let edit: Int64 = 5_000
         func shifted(_ n: Int64) -> Int64 { matroskaPts(n, rate: 24000.0 / 1001.0) + (n >= edit ? 10 : 0) }
         let placed = produce(anchored.trackingCopy(), 0..<10_000, pts: shifted)
-        let firstFullSegment = (edit / segmentFrames + 1) * segmentFrames
+        let firstFullSegment = (edit / segmentFrames + 2) * segmentFrames
+        // Until then every frame is within a tick of its own time.
+        for n in edit + 3..<firstFullSegment {
+            let time = placed[Int(n)] ?? anchored.rescale(shifted(n))
+            #expect(abs(time - anchored.rescale(shifted(n))) <= 24, "frame \(n)")
+        }
         for n in firstFullSegment..<10_000 { #expect(placed[Int(n)] == n * 1001, "frame \(n)") }
         // Frames before the edit stayed on the grid too.
         for n in 0..<edit { #expect(placed[Int(n)] == n * 1001, "frame \(n)") }
@@ -409,5 +414,105 @@ struct CFRFrameGridTests {
         }
         let phase = try #require(grid.phase)
         #expect(phase.low >= -grid.scale / 2 && phase.high <= grid.scale / 2)
+    }
+
+    // MARK: A section at another rate (AE#1376)
+
+    /// Source times of a file that runs at `base`, then at `section` for 60 s, then at `base` again.
+    private func mixedRate(base: Double, section: Double, lead: Double = 120) -> (times: [Int64], from: Int, to: Int) {
+        var times: [Int64] = [], t = 0.0, bounds: [Int] = []
+        for (seconds, step) in [(lead, 1000 / base), (60, 1000 / section), (120, 1000 / base)] {
+            for _ in 0..<Int((seconds * 1000 / step).rounded()) {
+                times.append(Int64(t.rounded()))
+                t += step
+            }
+            bounds.append(times.count)
+        }
+        return (times, bounds[0], bounds[1])
+    }
+
+    /// How far each frame of `range` is moved from its own time, in ms, with a segment every `perSegment` frames.
+    private func moves(_ grid: CFRFrameGrid, _ times: [Int64], _ range: Range<Int>, perSegment: Int) -> [Double] {
+        let tick = Double(grid.rescale(1) - grid.rescale(0))
+        return range.map { n in
+            grid.beginSegment(n / perSegment)
+            let own = grid.rescale(times[n])
+            return abs(Double((grid.snap(times[n]) ?? own) - own)) / tick
+        }
+    }
+
+    // Brady3035's files. Five 29.97 frames last as long as four at 23.976, so every fifth frame fitted the band
+    // the segment's first frame opened and was moved by up to 3/8 of a slot between four that were not.
+    @Test("A section at another rate keeps its own times",
+          arguments: [(24000.0 / 1001, 30000.0 / 1001), (60, 50), (24000.0 / 1001, 24), (60, 24), (60, 25)] as [(Double, Double)])
+    func sectionAtAnotherRateKeepsItsTimes(base: Double, section: Double) throws {
+        let rate = base == 60 ? AVRational(num: 60, den: 1) : AVRational(num: 24000, den: 1001)
+        let anchored = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: rate, startPts: 0))
+        let (times, from, to) = mixedRate(base: base, section: section)
+        let perSegment = Int(base * 4)
+        let moved = moves(anchored.trackingCopy(), times, 0..<times.count, perSegment: perSegment)
+        // The base rate before the section stays on the grid.
+        #expect(moved[..<from].allSatisfy { $0 <= 1 })
+        // While the section is being found out one frame can still move (24 in 60, every other frame fits).
+        #expect(moved[from..<to].filter { $0 > 2 }.count <= 1, "\(moved[from..<to].max() ?? 0)")
+        #expect(moved[(from + 2 * perSegment)..<to].allSatisfy { $0 <= 1 })
+    }
+
+    @Test("A producer started inside the section moves a few frames at most")
+    func restartInsideASection() throws {
+        let anchored = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: AVRational(num: 24000, den: 1001), startPts: 0))
+        let (times, from, to) = mixedRate(base: 24000.0 / 1001, section: 30000.0 / 1001)
+        for start in stride(from: (from / 96 + 1) * 96, to: to - 960, by: 96) {
+            let moved = moves(anchored.trackingCopy(), times, start..<start + 960, perSegment: 96)
+            #expect(moved.filter { $0 > 1 }.count <= 3, "start \(start)")
+            #expect(moved.dropFirst(8).allSatisfy { $0 <= 1 }, "start \(start)")
+        }
+    }
+
+    @Test("A drifting track gets its band back one regular segment after the section")
+    func bandReturnsAfterTheSection() throws {
+        let anchored = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: AVRational(num: 60, den: 1), startPts: 0))
+        let (times, _, to) = mixedRate(base: 60 / (1 + 2e-5), section: 50)
+        let grid = anchored.trackingCopy()
+        let first = (to / 240 + 2) * 240
+        var placed: [Int64?] = []
+        for n in times.indices {
+            grid.beginSegment(n / 240)
+            placed.append(grid.snap(times[n]))
+        }
+        #expect(placed[first...].allSatisfy { $0 != nil })
+        #expect(zip(placed[first...].dropFirst(), placed[first...]).allSatisfy { $0! - $1! == 1000 })
+    }
+
+    @Test("A segment that starts without a band is marked, a restart would start with one")
+    func segmentsBehindASectionAreContested() throws {
+        let anchored = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: AVRational(num: 24000, den: 1001), startPts: 0))
+        let (times, from, to) = mixedRate(base: 24000.0 / 1001, section: 30000.0 / 1001)
+        let grid = anchored.trackingCopy()
+        var contested: Set<Int> = []
+        for n in times.indices {
+            grid.beginSegment(n / 96)
+            _ = grid.snap(times[n])
+            if grid.bandWasContested(segment: n / 96) { contested.insert(n / 96) }
+        }
+        #expect(!contested.contains { $0 < from / 96 })
+        #expect(((from / 96 + 1)...(to / 96)).allSatisfy { contested.contains($0) })
+    }
+
+    @Test("Irregular keyframes do not keep the band off after an edit")
+    func irregularKeyframesDoNotKeepTheBandOff() throws {
+        let anchored = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: AVRational(num: 24000, den: 1001), startPts: 0))
+        // 5 ms off the anchored grid, 4 ms more from frame 500 on, and every keyframe 6 ms late.
+        func pts(_ n: Int64) -> Int64 {
+            matroskaPts(n, rate: 24000.0 / 1001.0) + 5 + (n >= 500 ? 4 : 0) + (n % 96 == 0 ? 6 : 0)
+        }
+        let grid = anchored.trackingCopy()
+        for n in Int64(0)..<3_000 {
+            grid.beginSegment(Int(n / 96))
+            let placed = grid.snap(pts(n))
+            // The edit falls into segment 5, segment 6 is only followed. The first two frames of a segment
+            // are the keyframe and the one that reopens the band.
+            if n >= 7 * 96, n % 96 > 1 { #expect(placed == n * 1001, "frame \(n)") }
+        }
     }
 }

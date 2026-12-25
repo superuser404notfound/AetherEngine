@@ -255,5 +255,6 @@ struct VODSegmentDurationTests {
         #expect(LoadOptions(vodSegmentDuration: 1).normalizedForSessionParking != plain)
         #expect(LoadOptions(sourceTailPrefetchBytes: 1 << 20, boundsResumedHeadFetch: true, vodStartsPromptly: true)
             .normalizedForSessionParking == plain)
+        #expect(LoadOptions(embeddedClosedCaptionPreference: .both).normalizedForSessionParking != plain)
     }
 }

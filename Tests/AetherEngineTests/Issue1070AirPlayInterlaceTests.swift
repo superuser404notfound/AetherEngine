@@ -43,6 +43,70 @@ struct Issue1070AirPlayInterlaceTests {
         }
     }
 
+    @Test("a title only the upscaler put on the software path moves to a video receiver")
+    func upscaledTitleFollowsTheReceiver() {
+        func answer(only: Bool = true, _ backend: PlaybackBackend = .software, _ stored: Bool = false,
+                    codec: AVCodecID = AV_CODEC_ID_H264) -> Bool? {
+            AetherEngine.upscaleReceiverAnswer(
+                softwareOnlyForUpscale: only, backend: backend, codecID: codec, answer: stored)
+        }
+        #expect(AetherEngine.interlaceRouteNeedsReload(
+            receiverAtLoad: answer(), receiverNow: true, sessionSettled: true, reopensAtPosition: true))
+        #expect(AetherEngine.airPlayPictureCanMoveToReceiver(
+            staysLocal: true, interlaceReceiverAtLoad: answer(), reopensAtPosition: true))
+        // The second route notification of a burst finds the answer already moved.
+        #expect(!AetherEngine.interlaceRouteNeedsReload(
+            receiverAtLoad: answer(.software, true), receiverNow: true, sessionSettled: true, reopensAtPosition: true))
+        #expect(answer(only: false) == nil, "a codec AVPlayer cannot play stays local")
+        #expect(answer(.native) == nil)
+        #expect(answer(codec: AV_CODEC_ID_AV1) == nil, "an Apple TV has no AV1 decoder")
+    }
+
+    @Test("with the transcode route on, an upscaled AV1 title moves too")
+    func upscaledAV1TakesTheTranscodeRoute() {
+        func decide(_ codec: AVCodecID, onlyForUpscale: Bool = true, receiver: Bool = false,
+                    live: Bool = false) -> AirPlayTranscodeDecision {
+            let routing = AirPlayTranscodeDecision.softwareRouting(
+                routedSoftware: true, upscaled: true, onlyForUpscale: onlyForUpscale, receiverHoldsRoute: receiver)
+            return AirPlayTranscodeDecision.decide(
+                enabled: true,
+                source: .init(codecID: codec, width: 1280, height: 720, isTenBit: false, isHDR: false,
+                              routedSoftware: routing.routedSoftware, isLive: live,
+                              softwareOnlyStage: routing.upscalerStage),
+                refusals: .init(), hardwareEncoder: { _ in true })
+        }
+        #expect(decide(AV_CODEC_ID_AV1).codec == .hevc)
+        #expect(decide(AV_CODEC_ID_VP9, onlyForUpscale: false).codec == .hevc)
+        #expect(decide(AV_CODEC_ID_H264) == .notTaken(.receiverPlaysSource), "the native route hands it over")
+        #expect(decide(AV_CODEC_ID_AV1, live: true) == .notTaken(.live))
+        #expect(decide(AV_CODEC_ID_AV1, receiver: true) == .notTaken(.softwareOnlyStage))
+    }
+
+    @Test @MainActor func onlyTheUpscalerHoldingThePathSetsTheFlag() throws {
+        #expect(!AetherEngine.upscalerHoldsSoftwarePath(
+            softwareOnlyForUpscale: true, bitstreamsTrack: true, hostAskedForSoftware: false),
+                "a bitstreamed track needs the software path itself")
+        #expect(!AetherEngine.upscalerHoldsSoftwarePath(
+            softwareOnlyForUpscale: true, bitstreamsTrack: false, hostAskedForSoftware: true))
+        let engine = try AetherEngine()
+        engine.sourceSoftwareOnlyForUpscale = true
+        engine.updateUpscalerHoldsSoftwarePath()
+        #expect(engine.upscalerHoldsSoftwarePath)
+        engine.sourceSoftwareOnlyForUpscale = false
+        engine.updateUpscalerHoldsSoftwarePath()
+        #expect(!engine.upscalerHoldsSoftwarePath)
+    }
+
+    @Test @MainActor func aSourceResetForgetsTheUpscalersReceiverAnswer() throws {
+        let engine = try AetherEngine()
+        engine.upscaleRouteReceiverAnswer = true
+        engine.upscalerHoldsSoftwarePath = true
+        #expect(engine.airPlayRouteReceiverAtLoad == nil)
+        engine.stop()
+        #expect(!engine.upscaleRouteReceiverAnswer && !engine.upscalerHoldsSoftwarePath)
+        #expect(engine.airPlayRouteReceiverAtLoad == nil)
+    }
+
     @Test("the host's 'show it on the TV' action is offered only where it moves the picture")
     func canMoveToReceiver() {
         #expect(AetherEngine.airPlayPictureCanMoveToReceiver(

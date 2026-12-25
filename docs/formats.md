@@ -95,7 +95,8 @@ The audio columns describe the native path. The software host decodes every trac
 | PGS (embedded or `.sup`), DVB, DVD | Yes | Host overlay, as images | OCR-fed renditions for PiP / AirPlay ([Bitmap subtitles through OCR](#bitmap-subtitles-through-ocr)) |
 | VobSub sidecar (`.idx` + `.sub`) | Local files only | Host overlay | [External subtitle files](#external-subtitle-files-as-first-class-tracks) |
 | DVB teletext | Yes | Host overlay | [DVB teletext](#dvb-teletext) |
-| CEA-608 (caption track, or A/53 in the video) | Yes, CC1 | Host overlay only | CEA-708 and field 2 are not decoded ([CEA-608](#in-band-cea-608-closed-captions)) |
+| CEA-608 (caption track, or A/53 in the video) | Yes, CC1 | Host overlay (`subtitleCues`) | A caption track also gets a native WebVTT rendition for PiP / AirPlay, opt-in. Field 2 is not decoded ([CEA-608](#in-band-cea-608-closed-captions)) |
+| CEA-708 (A/53 in the video) | Yes, every service that carries text | Host overlay only | Text only: colours, fonts and positions are not applied ([CEA-708](#in-band-cea-708-closed-captions)) |
 | Live HLS WebVTT renditions | Yes | Host overlay | [Live HLS subtitle renditions](#live-hls-subtitle-renditions-host-overlay) |
 
 Native renditions need a master playlist, so they are not served for HDR on an SDR panel, on the software path or for live sources ([Routing scope](#routing-scope)).
@@ -392,7 +393,7 @@ bwdecomb is bwdif plus a check per 16x16 block. Where a block's two fields come 
 - **Where it applies.** Wherever `bwdif_videotoolbox` runs, except under inverse telecine, which keeps `bwdif_videotoolbox` because `fieldmatch` has already put the film frames together.
 - **Which devices.** Only a GPU of the Apple7 family (A14 and later, so Apple TV 4K from the 3rd generation) or a Mac (Mac2 family). The filter's kernels sum with a SIMD-group reduction that older GPUs do not have. Elsewhere the option changes nothing.
 - **Fallback.** A build without the filter, an older GPU, a graph that fails to build, or one that errors while running all go to `bwdif_videotoolbox`. A missing filter or an older GPU is logged once as `[Deinterlace] decomb asked for, but ...; the usual GPU deinterlacer runs instead`. A decomb error does not count toward the three graph errors after which frames go out as decoded. The CPU fallback stays bwdif.
-- **Cost.** On the reporter's Apple TVs (FFmpegBuild 4.1.0), a 1080i frame held the decoder thread for 19.4 ms on an A15 (bwdif 14.4 ms) and 15.5 ms on an A19 (bwdif 12.0 ms), out of 33.4 ms, with no dropped frames. FFmpegBuild 4.2.1 cuts the filter's GPU time per field by 29 to 47% on an M1 Max with the same output, and 4.2.2 takes another 8 to 12% off at 1080i NV12. On an Apple TV neither is measured yet. `[Deinterlace] timing` shows it per device.
+- **Cost.** On the reporter's Apple TVs (FFmpegBuild 4.1.3), a 1080i frame held the decoder thread for 19.4 ms on an A15 (bwdif 14.4 ms) and 15.5 ms on an A19 (bwdif 12.0 ms), out of 33.4 ms, with no dropped frames. FFmpegBuild 4.2.1 cuts the filter's GPU time per field by 29 to 47% on an M1 Max with the same output, and 4.2.2 takes another 8 to 12% off at 1080i NV12. On an Apple TV neither gain is measured yet. `[Deinterlace] timing` shows it per device.
 - **Gain.** On the reporter's nine broadcast windows of the whole-picture kind, 5.0 dB PSNR over bwdif on average, up to 15.9 dB. On true interlace it is bwdif's output or within 0.001 dB.
 
 It stays off by default in the engine, so a host decides. Sodalite turns it on from 1.2, after the reporter compared it with bwdif on A15 and A19 Apple TVs.
@@ -405,14 +406,16 @@ What the graph costs the decoder's thread is logged as `[Deinterlace] timing` ev
 
 #### Inverse telecine
 
-Film put on NTSC video with its 3:2 pulldown baked into the pictures (hard telecine, the usual NTSC DVD of a film-shot series) gets its film frames back instead of being deinterlaced (#853). `fieldmatch` pairs each frame's fields with their matching ones, `decimate` drops the repeated frame of each five, and the display is asked for 23.976 Hz. The deinterlacer still runs, but only on the frames `fieldmatch` could not match: titles and credits made at video rate.
+Film put on NTSC video with its 3:2 pulldown baked into the pictures (hard telecine, the usual NTSC DVD of a film-shot series, and some 1080i discs and recordings) gets its film frames back instead of being deinterlaced (#853). `fieldmatch` pairs each frame's fields with their matching ones, `decimate` drops the repeated frame of each five, and the display is asked for 23.976 Hz. The deinterlacer still runs, but only on the frames `fieldmatch` could not match: titles and credits made at video rate.
 
-- **Which sources.** `LoadOptions.inverseTelecine = .auto`, the default, samples a VOD, seekable, 29.97 / 30 fps MPEG-2 source of 576 lines or fewer whose frames decode interlaced. Soft telecine (the decoder repeats fields) already decodes to film frames and is left alone. Live, HD, PAL (25 fps, 2:2 pulldown) and other codecs keep the deinterlacer.
-- **`.force` and `.off`.** `.force` matches fields without the sample on any NTSC-rate interlaced source of a codec that always decodes on the software path; on true interlaced video it loses one frame in five. `.off` never matches fields.
-- **The sample.** Before the display criteria are written, the load decodes from its start position through `fieldmatch` and `idet`. It decides film when, over the last 60 decided frames, at least 90% read progressive after matching and the repeated frame of each five keeps one phase in at least 15% of the cycle pairs (four at least). The repeat is judged by the worst 16x16 block, so video made from film by motion interpolation is not mistaken for it. It decides video early after 20 cycles in which every frame moved, with at most one such repeat. The sample stops at 300 frames, 3000 packets or 2 s, then rewinds. Anything short of film keeps the deinterlacer. Measurements: [measurements › Inverse telecine](measurements.md#inverse-telecine-853).
-- **The session keeps it.** Seeks, audio-track switches, `reloadAtCurrentPosition` and the return from background keep the first load's decision and display rate. A changed `inverseTelecine` takes effect at the next load.
+- **Which sources.** `LoadOptions.inverseTelecine = .auto`, the default, samples a VOD, seekable, 29.97 / 30 fps source in MPEG-2, VC-1 or interlaced H.264 (AE#1348) whose frames decode interlaced. Soft telecine (the decoder repeats fields) already decodes to film frames and is left alone. Live, PAL (25 fps, 2:2 pulldown) and other codecs keep the deinterlacer. So does interlaced H.264 that goes to an AirPlay receiver, because that takes the native route.
+- **HD.** Above 576 lines only when the GPU runs the cadence filters, which needs `deinterlaceMode = .auto`, a Metal device, 8-bit 4:2:0 and a height that is a multiple of 4. The CPU filters take 11.5 ms of a 1080i frame on an M1.
+- **`.force` and `.off`.** `.force` matches fields on any NTSC-rate interlaced source that plays on the software path; on true interlaced video it loses one frame in five. Where the source can be read twice it still runs the sample, only for the log, so it starts no faster than `.auto`. H.264 whose sampled frames are not interlaced after all is left alone. `.off` never matches fields.
+- **25p film on 29.97i is not matched yet.** It repeats one frame in six, not in five, so it reads as video and keeps the deinterlacer. The evidence line in the log shows the six-frame cycle (see [cli › Inverse telecine](cli.md#inverse-telecine-853)).
+- **The sample.** Before the display criteria are written, the load decodes from its start position through `fieldmatch` and `idet`. It decides film when, over the last 60 decided frames, at least 90% read progressive after matching and the repeated frame of each five keeps one phase in at least 15% of the cycle pairs (four at least). The repeat is judged by the worst 16x16 block, so video made from film by motion interpolation is not mistaken for it. A repeat at one phase in at least 90% of the cycle pairs (nine at least) is film whatever `idet` says, because `idet` reads some HD film as combed. It decides video early after 20 cycles in which every frame moved, with at most one such repeat; fewer than 5 cycles with motion decide nothing. Above 576 lines it judges only the middle quarter of the picture, which takes about half the time. The sample stops at 300 frames, 3000 packets or 2 s, then rewinds. Anything short of film keeps the deinterlacer. Measurements: [measurements › Inverse telecine](measurements.md#inverse-telecine-853).
+- **The session keeps it.** Seeks, audio-track switches, `reloadAtCurrentPosition` and the return from background keep the first load's decision and display rate. A changed `inverseTelecine` takes effect at the next load. The exception is interlaced H.264 that went to an AirPlay receiver: it plays native there, and is sampled again when it comes back.
 - **A disc title switch decides again.** Another title is another stream, so the new title is sampled like a fresh load, on a URL source and on a custom source (an ISO through a reader) alike. On a custom source the display keeps the rate the first title asked for, so a title that decides differently (a video-shot extra after a film episode) plays on that rate.
-- **Only when the graph can run.** The load decides film only when the linked FFmpeg has `fieldmatch` and `decimate` and the stream states its frame rate, because the decision also sets the display rate. An `audioOnly` load is never sampled.
+- **Only when the graph can run.** The load decides film only when the linked FFmpeg has `fieldmatch` and `decimate` and the stream itself states 29.97 or 30 fps, because the decision also sets the display rate. An `audioOnly` load is never sampled.
 - **The output.** 23.976 fps on a 1001/24000 timeline that starts again at every seek or timestamp gap, at frame rate whatever `deinterlaceFieldRate` says. Scrub stills keep the plain deinterlacer.
 - **Where it runs.** On the GPU engine (`LoadOptions.deinterlaceMode = .auto`) `fieldmatch` and `decimate` run as Metal kernels after the upload (`fieldmatch_videotoolbox`, `decimate_videotoolbox`, AE#1108). Their output equals the CPU filters frame for frame, so only the cost moves. The CPU filters take over before the upload when the linked FFmpeg lacks the GPU ones (FFmpegBuild before 3.19), when the frames are not 8-bit 4:2:0, when the height is not a multiple of 4, and for the rest of the session once the GPU filters failed to build or errored. The software engine always runs them on the CPU.
 - `decodedVideoFormat?.deinterlace?.inverseTelecine` tells a host it runs ([api › Stream and decoded format](api.md#stream-and-decoded-format)).
@@ -441,10 +444,12 @@ Some files carry timestamps or bitstreams that a player would show wrongly. The 
 | --- | --- | --- | --- |
 | MP4 with no composition offsets (`ctts`) while the H.264 or HEVC bitstream reorders pictures, so every sample reports `PTS == DTS` (#409, #699) | Rebuilds presentation times from the picture order count in the slice headers (`H264CompositionOffsetRepair`) | None, hardware decode stays | [architecture › MP4 without composition offsets](architecture-native.md#mp4-without-composition-offsets) |
 | The same, from a writer that also pushes timestamps to keep them monotonic | The same repair, with the frame step taken from the stream's rate and VUI timing | None | [architecture › Writers that push timestamps](architecture-native.md#writers-that-push-timestamps-to-keep-them-monotonic) |
+| The same, when the first sample opens with a unit that only looks like an IDR slice (seen in a recording by VLC 2.0.3, AE#1387) | The same repair: the demuxer drops the unit, and the stated rate is also compared with the unrounded average | None | [architecture › A first sample with a damaged unit](architecture-native.md#a-first-sample-with-a-damaged-unit) |
 | The same, on H.264 with a changing decode cadence | Assigns the file's own timestamp slots by display rank | None | [architecture › H.264 with a changing decode cadence](architecture-native.md#h264-with-a-changing-decode-cadence) |
 | Matroska whose presentation slots are in coding order (#511) | Moves each slot to the picture whose display rank owns it (`H264MatroskaSlotPermutation`) | None | [architecture › Matroska with presentation slots in coding order](architecture-native.md#matroska-with-presentation-slots-in-coding-order) |
 | MP4 whose composition offsets are missing only in later regions (judder after a seek) | Streams the same slot repair per sequence | None | [architecture › MP4 with composition offsets missing only in later regions](architecture-native.md#mp4-with-composition-offsets-missing-only-in-later-regions), [regression and reproduction](notes/partial-composition-regression.md) |
 | H.264 VOD whose parameter sets change mid-file (audio, no picture) | Moves the session to the software path | Software decode | [Below](#h264-vod-with-changing-parameter-sets) |
+| H.264 in `avcC` framing whose keyframe sample opens with a unit that only looks like an IDR slice, so Apple's decoder drops the keyframe and the picture stays black until the next one (AE#1388) | Drops the unit in the demuxer when the real IDR slice follows it | None | [architecture › A first sample with a damaged unit](architecture-native.md#a-first-sample-with-a-damaged-unit) |
 | A video sample whose NAL chain overruns it, or confirmed HEVC with an incomplete two-byte NAL header (AE#561, #960) | Cuts an overlong chain at its last complete NAL; removes incomplete HEVC headers while preserving valid NALs, dropping a sample with no complete header. A CoreMedia refusal that still happens rebuilds the session on the software path, once | None, or software decode | [architecture › A video sample whose NAL chain overruns it](architecture-native.md#a-video-sample-whose-nal-chain-overruns-it) |
 | HEVC coded 3840x2176 and cropped to 2160 by a conformance window, on tvOS. An Apple TV (AppleTV18,1, tvOS 27.2.1) restarts when its hardware decoder gets this SPS | On AppleTV18 and later, sets the window's offsets to zero in the init segment and in the in-band SPS of every sample, and crops the 16 padding lines with a `clap` box instead (`HEVCConformanceCrop`). Older models keep the window | None, hardware decode stays | [Below](#hevc-coded-3840x2176-and-cropped-to-2160) |
 | HDR (PQ, HLG or Dolby Vision) whose MP4 crops the picture with a `clap` box, such as a 2.40:1 film stored as 3840x2160 with a `clap` of 3840x1600. AVFoundation squeezes the whole frame into the `clap` instead of cropping | Leaves the crop out of the init segment, so the full frame plays with its bars (`MP4SegmentMuxer.dropsSourceCleanAperture`). SDR, and a crop of 16 lines or less, keeps the `clap` | Black bars show that the `clap` would have hidden | [Below](#hdr-with-a-clap-crop) |
@@ -620,7 +625,7 @@ The label can also be taken back from the item itself, where the platform has no
 
 A Dolby Vision source on macOS resolves to `.hdr10`, because `supportsDolbyVision` cannot be claimed there without a host assertion. Yet AVFoundation plays the `dvh1` sample entry the engine served anyway. Measured with the assertion off on a 16" XDR: a Profile 5 and a Profile 8.1 grade of Dolby's reference content both strobe. So the RPU (the per-frame Dolby Vision metadata) reaches the pixels with no claim set anywhere, and the clamp changed nothing but the label.
 
-The label is upgraded from `.hdr10` to `.dolbyVision` at `readyToPlay` when the probe says the source is Dolby Vision and one of two pieces of evidence is there:
+The label is upgraded from `.hdr10` or `.hdr10Plus` to `.dolbyVision` at `readyToPlay` when the probe says the source is Dolby Vision and one of two pieces of evidence is there:
 
 - the item's sample entry reads `dvh1` / `dvhe` (Profile 5), or
 - the engine served a Dolby Vision record in `init.mp4`. That covers Profile 8.1 and Profile 7 served as 8.1, whose items report `hvc1`. A source served as its base layer, Profile 8.2 and AV1 carry no such record.
@@ -631,6 +636,8 @@ It is an upgrade and not a mirror of what AVFoundation parsed, for two reasons:
 - On tvOS and iOS the per-mode table answers the capability question, so the label follows it rather than a sample entry that a Profile 5 master carries on every panel.
 
 Profile 8.1 reports `hvc1` with the DV configuration alongside it, so the item alone never said Dolby Vision. It composes on a Mac all the same (the measurement above), so the served record is the evidence there. Until Sodalite#268 it kept `.hdr10`, and a Mac badged every streaming-grade Dolby Vision title HDR10 while other players on the same Mac said Dolby Vision.
+
+A source can carry HDR10+ next to its Dolby Vision metadata. On a Mac such a session reads Dolby Vision too. The engine finds the HDR10+ while it packages the first segments, so the label may read `.hdr10Plus` for a moment and moves to `.dolbyVision` at `readyToPlay`. An HDR10+ payload found later does not move it back.
 
 ### What the display gets: `dynamicRangeState` (AE#1227)
 
@@ -870,6 +877,7 @@ HDR10+ metadata (ST 2094-40) stays in the HEVC bitstream as user-data-registered
 **The `videoFormat` label.** The published `videoFormat` starts at `.hdr10` for any BT.2020 / PQ source, and flips to `.hdr10Plus` the first time the producer validates a packet's HDR10+ metadata.
 
 - That includes a Dolby Vision source with an HDR10+ layer next to its RPU (Blu-ray Profile 7 has one, and so does a Profile 8.1 remuxed from one), whenever the label resolved to its HDR10 base. `sourceVideoFormat` keeps saying `.dolbyVision`.
+- On macOS a Dolby Vision source served with its record does not stay there: its label moves on to `.dolbyVision` at `readyToPlay` (Sodalite#268).
 - The evidence is latched per session, so a label republished later by the panel proof (AE#459) keeps it.
 - It is debounced across producer restarts, so a scrub does not re-fire it.
 - Hosts can drive an HDR10+ badge or analytics hook off the `$videoFormat` transition.
@@ -1625,7 +1633,7 @@ On the Samsung the HDMI side was the same for both players (eight channels, 192 
 | Sink | Setup | Stereo transport (DD, DD+, DTS, DTS-HD in stereo) | Eight channels (TrueHD, DTS-HD over 8) |
 | --- | --- | --- | --- |
 | Samsung HW-Q990F | Connected directly | DD+ plays on the HDMI clock and is static on the time-sync clock ("The output clock" below). Tested with the property, not yet with the Atmos clip. DTS:X shows plain DTS, since nearly every frame goes as its core | Needs `audioBitstreamMediaClock`. With it TrueHD and DTS-HD play, even on the first play after a restart. Without it both are static and show as multichannel PCM (mickey2266) |
-| Samsung HW-Q995GF | Connected directly, Sodalite 1.2.0 build 18 (7.85.0) | DD, DD+ and DTS play. DTS-HD in stereo stays silent | TrueHD plays. DTS-HD over eight channels made the picture flicker, then played decoded: the output fell back to two channels once the preference was cleared, see below (FunnyBoy, Discord). A fix is not tested on it yet. In NativePlayer's DTS:X test clips, its full bandwidth types 61, 65, 66 and 210 and the almost full type 205 played. The limited bandwidth types he tried were silent, though some made the bar show DTS:X. What the type numbers stand for is not known |
+| Samsung HW-Q995GF | Connected directly, Sodalite 1.2.0 build 18 (7.85.0) | DD, DD+ and DTS play. DTS-HD in stereo stays silent | TrueHD plays. DTS-HD over eight channels made the picture flicker, then played decoded: the output fell back to two channels once the preference was cleared, see below (FunnyBoy, Discord). A fix is not tested on it yet. In NativePlayer's DTS:X test clips, its full bandwidth types 61, 65, 66 and 210 and the almost full type 205 played. Most limited bandwidth types he tried were silent, though some made the bar show DTS:X. A few played with all of the sound from the front. Limited type 32 played with the right channels, and the bar showed DTS:X. On Apollo 13 with type 32, the German DTS:X track (about half the bit rate of the English one) showed DTS:X and ran clean. The English one (7.2 Mbit/s on average) showed plain DTS. That fits a stereo transport of about 6 Mbit/s, but no log confirms it. What the type numbers stand for is not known |
 | Samsung HW-Q990C | Connected directly, two setups in NuvioTVOS (tvOS 27.3 and 27.4 beta) | AC-3 and DD+ Atmos play. DTS-HD failed for one tester, without a log | "Multichannel PCM" and static, TrueHD and DTS-HD alike (bobsupra) |
 | Samsung HW-Q990D | Connected directly, two setups in NuvioTVOS before AE#1343 | Not reported | TrueHD Atmos plays. DTS-HD does too, the report does not say over which transport. TrueHD had short dropouts in loud passages, see "TrueHD bursts stay back to back" below. With that fix a tester played the scene that always dropped out before (Dune: Part Two, around 55:00) without a dropout (bobsupra) |
 | Samsung HW-Q990D, another one | Connected directly, and behind a Samsung S90F on eARC (Pass-through), in Sodalite | Static with every format when connected directly. Behind the TV, DD+ gave static too. Decoded sound was clean. No log yet (Mozart, Discord) | Static when connected directly |
@@ -1860,7 +1868,7 @@ No noise at any step. The engine sends bursts about 6 s after the load, and the 
 
 ## Subtitles
 
-Subtitle cues come from one read of the source. Every cue, whatever its codec, ends up in a single published `[SubtitleCue]` list (`subtitleCues`) that the host renders as an overlay. Each packet decodes through `avcodec_decode_subtitle2`, except in-band CEA-608, which has an in-house line-21 decoder ([below](#in-band-cea-608-closed-captions)).
+Subtitle cues come from one read of the source. Every cue, whatever its codec, ends up in a single published `[SubtitleCue]` list (`subtitleCues`) that the host renders as an overlay. Each packet decodes through `avcodec_decode_subtitle2`, except in-band closed captions, which have in-house decoders: [CEA-608](#in-band-cea-608-closed-captions) and [CEA-708](#in-band-cea-708-closed-captions).
 
 Some SubRip tracks store each line of a two- or three-line subtitle as its own entry with the same timing, top line first. So the list is sorted by start time, and cues that start together keep the order they were decoded in, which is the source's. A host can stack them top to bottom as they come.
 
@@ -1922,6 +1930,7 @@ Sidecars are fetched once. A text sidecar over HTTP (SRT, WebVTT, ASS/SSA, by ex
 | DVB teletext | `.text(String)`, or `.richText` when the page carries colour |
 | Bitmap codecs (PGS / HDMV PGS / DVB / DVD) | `.image(SubtitleImage)` |
 | In-band CEA-608 | `.text(String)` |
+| In-band CEA-708 | `.text(String)` |
 
 #### Text codecs
 
@@ -2002,7 +2011,7 @@ In-band CEA-608 (`eia_608` / QuickTime `c608`, a demuxable caption track) produc
 - FFmpegBuild ships no `ccaption` decoder, so these never reach `avcodec_decode_subtitle2`.
 - Instead, a read-only tap on the segment producer's existing source connection reads the caption track's `cc_data`. Its packets are kept in the demuxer's keep-set, observed, then dropped. They are never muxed, so the loopback-HLS output stays byte-identical.
 - An in-house line-21 decoder (validated against FFmpeg's `ccaption_dec.c`) turns it into cues, and they publish on the same `subtitleCues` overlay path as every other codec.
-- First cut: field-1 / channel CC1 only. CEA-708 (DTVCC) and field 2 are follow-ons.
+- Field 1 / channel CC1 only. Field 2 is not decoded. CEA-708 has a decoder of its own ([below](#in-band-cea-708-closed-captions)).
 - Only CC1 caption characters reach the screen. Field 1 also carries three other services, and the decoder keeps their characters out:
   - CC2, the second caption channel. Its control codes start with 0x18-0x1F instead of CC1's 0x10-0x17.
   - XDS (Extended Data Services), packets of programme data such as the network name. A packet starts with a byte from 0x01-0x0F.
@@ -2015,7 +2024,67 @@ In-band CEA-608 (`eia_608` / QuickTime `c608`, a demuxable caption track) produc
 - On the software-decode path (MPEG-2 and friends), the triplets come from `AV_FRAME_DATA_A53_CC` decoded-frame side data.
 - No caption AVStream exists, so a synthetic `eia_608` track (id 99608) appears lazily on the first real (non-padding) caption pair. Uncaptioned channels never show a dead menu entry.
 
-CEA-608 is host-overlay only (no PiP / AirPlay), like the bitmap codecs.
+**How long captions are kept (AE#1380).** The tap keeps every cue it decoded until the session ends, up to 10,000 per caption track, CEA-608 and CEA-708 alike. No other reader could bring one back: a segment served from the cache is not read again. So a seek, or a picture that moves to an AirPlay receiver and back, finds its captions still there. Reading a stretch a second time does not double them.
+
+- A producer restart resets only the decoder, before its first packet. A caption whose text was sent before the restart point and shown after it can be missing.
+- When the source's own timestamps restart (a live reopen, a chunk seam), the cues go, because their times no longer say when they belong.
+- A session kept with `retainsSessionCacheAfterStop` hands its captions on with its segments. A session under another `embeddedClosedCaptionPreference` starts over, segments included, because the captions it needs may never have been read.
+
+**PiP and AirPlay.** A demuxable caption track is also served as a native WebVTT rendition when the host sets `LoadOptions.prepareNativeSubtitles` (#98). Captions inside the video bitstream are host overlay only.
+
+#### In-band CEA-708 closed captions
+
+CEA-708 (DTVCC) captions carried inside the video produce `.text(String)` cues, like 608. They ride the same A/53 `cc_data` as 608, in H.264 / HEVC SEI on the native path and in MPEG-2 user data on the software path. US broadcasts carry both formats, usually with the same words. Some streams, Korean broadcasts for one, carry only 708.
+
+**Which format is read.** `LoadOptions.embeddedClosedCaptionPreference` (an `EmbeddedClosedCaptionPreference`) decides, at load:
+
+| Value | Stream with 608 and 708 | 708 only | 608 only |
+| --- | --- | --- | --- |
+| `.prefer708` (default) | One track, id 99608: 708 service 1, with 608 as fallback | Id 99608, fed by 708 | Id 99608, fed by 608 |
+| `.prefer608` | One track, id 99608: 608. 708 is not decoded | No track | Id 99608 |
+| `.both` | Two tracks: 99608 (608) and 99701 (708 service 1) | 99701 | 99608 |
+
+- **Track ids.** The main caption track is `a53ClosedCaptionTrackID` (99608), codec `eia_608`. A 708 service with a track of its own has the id `cea708ClosedCaptionTrackIDBase` (99700) plus its service number (1 to 63) and the codec `eia_708`.
+- **`.prefer708` keeps one entry.** The main track keeps its id and its codec string whichever format feeds it, so a host that remembers the caption track by id sees no change. A log line (`closed captions: main track fed by ...`) says which format feeds it.
+- **Fallback to 608.** The main track takes a 608 caption only when 708 service 1 has written or shown no text for 5 s. After a seek on a track that 708 fed, the 5 s start again. That covers a stream whose 708 packets are only padding, and a stretch without 708 (an advert break) in a stream that has it otherwise. When 708 writes text again it takes the track back. While a 608 caption is still on screen, a 608 erase takes it down even after 708 has started to load its next caption.
+- **Which services become tracks.** A service appears at its first non-space character. A service that only sends commands, or nothing, never becomes a menu entry. Under `.prefer708` and `.both`, a second or third service with text gets its own track.
+- **Changing the option with a reload.** `reloadAtCurrentPosition(applying:)` can change the preference, and the selected text can change track that way. The selection follows it, whether the session plays a URL or a custom source:
+  - **A selected 708 service loses its own track** (`.both` to another value). Service 1 moves to the main caption track: under `.prefer708` the same service feeds it, under `.prefer608` the 608 copy does. Another service has no 608 copy, so under `.prefer608` subtitles go off.
+  - **The selected main track was fed by 708, and the reload goes to `.both`.** The selection moves to service 1's own track, where that text is now. On a stream without 608 the main track would stay empty. A main track that 608 fed stays selected.
+  - **To `.prefer608` the main track stays selected** and shows 608 only. A stream without 608 then shows no captions, which is what the value asks for.
+- **Not affected.** A caption track of its own in the container (QuickTime `c608`) carries 608 only.
+
+**How it decodes.**
+
+- `A53ReorderBuffer` puts the caption data in presentation order, for 608 and 708 together. A 708 packet is split over several pictures, so decode order would scramble it.
+- `DTVCCPacketAssembler` builds packets from the `cc_data` triplets of type 3 (packet start) and 2 (packet data). A packet is complete when its announced size has arrived. A gap in the packet sequence numbers clears every window, because commands were lost. So does a packet whose end never arrived: it is dropped, and the next packet counts as following a gap.
+- `CEA708Decoder` reads the service blocks (extended service numbers included), the C0, C1, G0, G1, G2 and G3 code sets, 16-bit characters (P16), and the eight windows of each service: define, show, hide, toggle, clear, delete, pen location, carriage return, form feed, backspace, reset.
+- The visible windows become one text: windows from top to bottom by their place on screen, each window's rows from top to bottom, joined with a newline.
+- Cue timing is the 608 tap's: a caption starts at the frame that showed it and ends when the next one replaces or clears it.
+
+**When text is shown.** A receiver paints each character as it arrives. A cue per character would be noise, so text is shown at three kinds of moment:
+
+- A window command or a carriage return changed what is visible: at once. This covers pop-on captions (a hidden window is filled, then shown) and roll-up lines that end with a carriage return.
+- Characters went into a visible window and nothing followed for 0.5 s: then, with the time of the last character. Pictures without caption data count as time passing. Some broadcasts send the carriage return first and the line after it. Without this rule their captions would run one line behind.
+- A command is about to remove text that still waits for those 0.5 s (a clear, a hide, a delete, or the carriage return of a one-row window): the text first, with the time of its last character, then the command's result. Live captions typed without a pause would otherwise lose that text.
+
+**The first erase after a seek counts.** The decoder starts empty there, but a caption from before the seek can still be up. So the first clear, hide, delete or reset ends it, even when it names a window the decoder has not seen defined.
+
+**16-bit characters.** The standard does not say which character set a P16 code uses, and the descriptor that does is not visible to the decoder, so the bytes decide, per service:
+
+- A code with a zero high byte is Unicode (Korean broadcasts send ASCII this way).
+- A code whose two bytes are both in 0xA1 to 0xFE is read as EUC-KR.
+- Any other code counts as evidence for Unicode. When 2 of the service's last 16 codes are such codes, every 16-bit code of that service is read as Unicode, text already in its windows included. One damaged code in a Korean stream is then one wrong character and nothing more. A gap in the packet sequence drops the evidence.
+
+**What is not decoded.**
+
+- Colours, fonts, pen attributes and window positions. Positions only order the windows.
+- The delay command: text is shown when it arrives.
+- Print and scroll directions other than left to right and bottom to top.
+- The declared width of a window. A row holds up to 42 characters whatever the window declares, so a line a broadcaster filled past its window keeps its last words.
+- Text still waiting for its 0.5 s when the file ends.
+
+CEA-708 is host-overlay only (no PiP / AirPlay), like CEA-608 inside the video.
 
 ### External subtitle files as first-class tracks
 
@@ -2225,14 +2294,18 @@ A swap replays the subtitle pick onto the new item, as the rebuild carried it ov
 
 This is the same rule the engine already applies locally: an HDR source on a panel that is not in HDR mode is served the media playlist. DrHurt described it in #86. Changing the manifest does not help either. Against a parked receiver, dropping the DV `SUPPLEMENTAL-CODECS`, clamping the declared `BANDWIDTH`, omitting `RESOLUTION` and declaring `HDCP-LEVEL=TYPE-1` each changed nothing. Declaring the range as SDR was already disproven in #98.
 
-**Catching the silent refusal.** The refusal is silent, so the engine catches it by watching progress. There is no `-11868` and no failed item. The rate flickers to `playing` for a single tick, so even `hasEverPlayed` latches. The picture never starts, while AVKit shows its "not playable on this display" sign.
+**Catching the silent refusal.** An Apple TV refuses silently, so the engine catches it by watching progress. There is no `-11868` and no failed item. The rate flickers to `playing` for a single tick, so even `hasEverPlayed` latches. The picture never starts, while AVKit shows its "not playable on this display" sign.
 
 - On a master handed to a receiver, the engine looks four times a second. The receiver counts as started once it fetches a segment or the clock moves 0.5 s.
-- It counts as refused when the player has sat paused against the viewer's play intent for 2.5 s with the receiver fetching nothing, or after 5 s in any case. A refusal drops the sender's player to paused within about 0.14 s. Either way the LAN media playlist goes in, which every receiver takes (AE#1150).
+- It counts as refused when the player has sat paused against the viewer's play intent for 2.5 s with the receiver fetching nothing, or after 5 s in any case. A refusal drops the sender's player to paused within about 0.14 s. Either way the LAN media playlist goes in, which asks the least of a receiver (AE#1150).
 - A session the viewer has paused gets no verdict. Its receiver fetches nothing and its clock stands still just like a refusal, and the fallback would resume it against the pause.
 - Only fetches from the receiver count: a peer that is neither loopback nor one of the device's own addresses. The sender's own player fetches from the same server over the LAN address, which used to read as the receiver starting.
 - That receiver is remembered by route UID for the rest of the process, so it goes straight to media from then on.
+- Some receivers refuse out loud. An LG OLED from 2024 fetches the master and fails the sender's item with `-11870` (`AVError.externalPlaybackNotSupportedForAsset`). The engine takes that as a refusal at once and hands over the media playlist, without a second master (AE#1356).
+- After such a refusal the media playlist is watched too. If the receiver fetches no segment and the clock stands still for 15 s, or it fails that item with `-11870`, the session ends with `errorInfo.kind == .airPlayReceiverRefused`. A pause or the background starts the 15 s again. A silent refusal gets no such verdict, since a slow source looks the same.
 - A second master attempt, to exploit the output switch the first one triggers, was tried on device and only doubled the wait.
+
+**AirPlay to an LG TV does not work yet (AE#1356).** The reported 2024 OLED takes neither playlist, for HEVC Dolby Vision and for H.264 SDR, and why is not known. To help find out, the engine log marks every request a receiver makes with `receiver=<address>` and prints the headers of its first one.
 
 For subtitles on HDR content over AirPlay, the answer is the receiver's setting: fix its video format to HDR or Dolby Vision. `$nativeSubtitleRenditionsServed` reports which playlist is actually in use, so a host can tell the user their subtitles will not travel to this route rather than dropping them silently. A wired HDMI external display is a different route, and keeps the loopback plus its master.
 
@@ -2617,7 +2690,7 @@ A live HLS upstream can be ingested directly via `HLSLiveIngestReader` (a public
   - MPEG-TS segments, whole or as `EXT-X-BYTERANGE` sub-ranges of one resource (fetched with a `Range` request; an origin that answers 200 has the sub-range cut from the whole body),
   - fMP4 / CMAF segments (`EXT-X-MAP`), below,
   - demuxed-audio variants (`EXT-X-MEDIA` audio groups, fetched by a companion reader and merged by DTS), on the native path only. The rendition is the session's audio even when the variant's segments carry audio of their own, as RFC 8216 asks and AVPlayer does. The software path has no side-audio merge and keeps the variant's muxed audio,
-  - packed-audio renditions (raw ADTS framed by ID3 timestamps),
+  - packed-audio renditions (raw AAC, AC-3 or E-AC-3 frames without a container, each segment opening with an ID3 timestamp). Only the first timestamp is read, and the clock counts samples from there. After a lost audio segment or a jump in the video's timestamps, sound and picture are therefore out of step,
   - AES-128 clear-key segments (below).
 - **AES-128.** Clear-key segments (`EXT-X-KEY:METHOD=AES-128`, the standard FAST-channel scheme) are decrypted in-line by `HLSSegmentDecryptor`. The key is fetched once per clip and memoised, and each segment is decrypted (AES-128-CBC / PKCS7) before demux. When the segment or key origin has a request cap, each segment fetch finishes before its key request starts. This is standard HLS clear-key, not FairPlay / Widevine.
 - **Refused** with a typed `HLSIngestError`, so the host can fall back to a server-mediated URL: SAMPLE-AES, keyless AES-128 (no `URI`), and a key-fetch / decrypt failure.

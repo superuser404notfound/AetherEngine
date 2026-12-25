@@ -363,7 +363,7 @@ struct SoftwarePiPTransportTests {
         engine.softwareDisplaySize = CGSize(width: 1280, height: 720)
         engine.pictureInPictureActive = true
         #expect(host.displayLayer.frame != full)
-        engine.stopInternal()
+        engine.stopInternal(finalTeardown: true)
         #expect(engine.softwareDisplaySize == nil)
         #expect(!engine.pictureInPictureActive)
         // A view the next session binds does not inherit this one's rectangle.
@@ -376,10 +376,62 @@ struct SoftwarePiPTransportTests {
         let engine = try AetherEngine()
         engine.softwarePiPSource = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
         engine.pictureInPictureActive = true
-        engine.stopInternal()
+        engine.stopInternal(finalTeardown: true)
         #expect(engine.softwarePiPSource == nil)
         #expect(!engine.pictureInPictureActive)
         #expect(!engine.isResettingPictureInPictureForStop)
+    }
+
+    /// A host with its own controller swaps the content source and keeps the window open. With the flag
+    /// cleared, a next episode in the background counted as having no window and dropped its video.
+    @Test("a load keeps the flag for a window the host built itself, so the next session keeps its video")
+    @MainActor
+    func loadKeepsFlagForHostBuiltWindow() throws {
+        let engine = try AetherEngine()
+        engine.softwarePiPSource = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
+        engine.pictureInPictureActive = true
+        engine.stopInternal()
+        #expect(engine.softwarePiPSource == nil)
+        #expect(engine.pictureInPictureActive)
+
+        var inputs = engine.backgroundDecisionInputs
+        inputs.isTV = false
+        inputs.isBackgrounded = true
+        inputs.state = .playing
+        inputs.hasSoftwareHost = true
+        inputs.softwareHostHasAudio = true
+        #expect(AetherEngine.backgroundDecision(inputs, trigger: .owedDecisionSettled) == .step(.perform(.doNothing)))
+    }
+
+    /// The next load failed, was cancelled or is still opening: no source is there to go by.
+    @Test("a final stop after such a load still resets the flag")
+    @MainActor
+    func finalStopWithoutSourceResetsFlag() throws {
+        let engine = try AetherEngine()
+        engine.softwarePiPSource = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
+        engine.pictureInPictureActive = true
+        engine.stopInternal()
+        engine.stopInternal(finalTeardown: true)
+        #expect(!engine.pictureInPictureActive)
+
+        // A native window's flag never came from a software session and stays the host's.
+        engine.pictureInPictureActive = true
+        engine.stopInternal(finalTeardown: true)
+        #expect(engine.pictureInPictureActive)
+    }
+
+    @Test("a load ends PiP for a window the engine's own controller drives",
+          .enabled(if: SoftwarePiPTransportTests.pipSupported, "PiP is not supported on this host"))
+    @MainActor
+    func loadResetsFlagForEngineBuiltController() throws {
+        let engine = try AetherEngine()
+        let source = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
+        engine.softwarePiPSource = source
+        // Dropped at once: a host that lets go of its controller never sees a did-stop.
+        _ = try #require(source.makePictureInPictureController())
+        engine.pictureInPictureActive = true
+        engine.stopInternal()
+        #expect(!engine.pictureInPictureActive)
     }
 
     @Test("a window closing owes the background decision, the reset inside stopInternal does not")
