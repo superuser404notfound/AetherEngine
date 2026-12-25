@@ -322,12 +322,13 @@ struct EmbeddedClosedCaptionPreferenceTests {
         let feed = Feeder(tap)
         feed.caption708("HELLO THERE", at: 9.8)
         feed.send708(Bytes.deleteWindows(0xFF), at: 14.0)
+        feed.caption608("ADVERT", at: 20.0)   // the viewer leaves from a stretch 608 fed
         tap.beginRun(at: 10.05)
         feed.caption608("THERE", at: 10.3)
-        #expect(texts(tap, Self.mainID) == ["HELLO THERE"])
-        #expect(tap.cues(forTrack: Self.mainID).map(\.endTime) == [14.0])
+        #expect(texts(tap, Self.mainID) == ["HELLO THERE", "ADVERT"])
+        #expect(tap.cues(forTrack: Self.mainID).first?.endTime == 14.0)
         feed.caption608("NO 708 HERE", at: 16.0)
-        #expect(texts(tap, Self.mainID) == ["HELLO THERE", "NO 708 HERE"])
+        #expect(texts(tap, Self.mainID) == ["HELLO THERE", "NO 708 HERE", "ADVERT"])
     }
 
     @Test("Text loaded early and shown late still holds the 608 copy back")

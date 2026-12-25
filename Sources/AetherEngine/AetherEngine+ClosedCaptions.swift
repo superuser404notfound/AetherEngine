@@ -99,9 +99,9 @@ final class ClosedCaptionTap: @unchecked Sendable {
     /// Whether the video has carried any 708 packet data. Pictures without caption data only matter then.
     private var has708Data = false
     /// `.prefer708`: last time 708 service 1 put text on the main track. After a seek, the time the
-    /// run started: 708 fed the track before, so 608 has to wait out the fallback time again.
+    /// run started if 708 fed the track there, so 608 has to wait out the fallback time again.
     private var last708Display: Double?
-    private var holds608FromRunStart = false
+    private var runJustStarted = false
 
     init(engine: AetherEngine, ccStreamIndex: Int32, isLive: Bool = false,
          preference: EmbeddedClosedCaptionPreference = .prefer608) {
@@ -182,7 +182,7 @@ final class ClosedCaptionTap: @unchecked Sendable {
         reorder.reset()
         resetDecodersLocked()
         harvest.beginRun()
-        holds608FromRunStart = harvest.mainTrackFedBy708 == true
+        runJustStarted = true
     }
 
     private func resetDecodersLocked() {
@@ -190,7 +190,7 @@ final class ClosedCaptionTap: @unchecked Sendable {
         assembler.reset()
         decoder708.reset()
         last708Display = nil
-        holds608FromRunStart = false
+        runJustStarted = false
     }
 
     /// The captions of the segments a stopped session parked, for the session that adopts them.
@@ -235,9 +235,9 @@ final class ClosedCaptionTap: @unchecked Sendable {
             harvest.removeAll()
         }
         lastPTS = pts
-        if holds608FromRunStart {
-            holds608FromRunStart = false
-            last708Display = pts
+        if runJustStarted {
+            runJustStarted = false
+            if runStartsOn708Locked(at: pts) { last708Display = pts }
         }
         for p in pairs {
             if p.type == 0 {
@@ -294,8 +294,17 @@ final class ClosedCaptionTap: @unchecked Sendable {
            pts - last708 <= Self.cea708FallbackSeconds {
             return action == .clear && harvest.mainTrackFedBy708 == false
         }
-        noteMainTrackSourceLocked(is708: false)
+        if action != .clear { noteMainTrackSourceLocked(is708: false) }
         return true
+    }
+
+    /// Whether 708 fed the main track at the place a new run starts: its last caption there decides,
+    /// and where none is known, the format that fed the track last. Caller holds `lock`.
+    private func runStartsOn708Locked(at pts: Double) -> Bool {
+        guard preference == .prefer708 else { return false }
+        let cues = harvest.timeline.cues
+        let next = AetherEngine.upperBoundByStartTime(pts, in: cues)
+        return next > 0 ? harvest.mainCuesFrom708.contains(cues[next - 1].id) : harvest.mainTrackFedBy708 == true
     }
 
     /// Log which format feeds the main track when it changes (`.prefer708` only). Caller holds `lock`.

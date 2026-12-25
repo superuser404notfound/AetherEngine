@@ -129,6 +129,13 @@ the public-API contract.
   the same time as playing up to it, where it would have been 100 ms early. Measured on the 58-minute recording: every
   one of its 105,147 video packets had `PTS == DTS`, and all of them carry the repair's timestamps now.
 
+- **A caption track selected again after a reload no longer starts a reader for a stream that does not exist.**
+  Captions inside the video have no stream of their own, and their track is listed only when caption data
+  arrives. A reload that probes the source again restored the selection before that, so the engine took the
+  track for an ordinary subtitle stream, logged `#1281 subtitle decoder refused ... noStreamAtIndex` and polled
+  it twice a second for the rest of the session. The captions still arrived. The selection is now tap-fed from
+  the start.
+
 ## [7.86.0] - 2026-12-24
 
 ### Added
@@ -239,13 +246,6 @@ the public-API contract.
   playlist starts a segment at its keyframe's decode time, and AVPlayer puts the keyframe there when a seek makes it
   rebuild its timeline. In an open GOP that keyframe is shown later than the one the session started on, so
   `sourceTime` and `presentationAxisMap` ran 0.167 s behind on our 24 fps test clip until the next seek.
-
-- **A caption track selected again after a reload no longer starts a reader for a stream that does not exist.**
-  Captions inside the video have no stream of their own, and their track is listed only when caption data
-  arrives. A reload that probes the source again restored the selection before that, so the engine took the
-  track for an ordinary subtitle stream, logged `#1281 subtitle decoder refused ... noStreamAtIndex` and polled
-  it twice a second for the rest of the session. The captions still arrived. The selection is now tap-fed from
-  the start.
 
 - **Raw live MPEG-TS that arrives in bursts no longer stalls, on either route.** A panel that sent 10 s of media
   every 10 s was treated as continuous. The software path joined 4 s behind the newest media and moved back there
