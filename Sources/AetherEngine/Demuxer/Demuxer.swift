@@ -3317,6 +3317,17 @@ public final class Demuxer: @unchecked Sendable {
         return String(cString: name)
     }
 
+    /// A loose MPEG-TS file as a TV recorder writes it (AE#1348). Discs and files taken off a Blu-ray are
+    /// transport streams too, the latter with 192-byte packets.
+    var isBroadcastRecording: Bool {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard !isDiscSource, containerFormatName == "mpegts", let priv = formatContext?.pointee.priv_data else { return false }
+        var packetSize: Int64 = 0
+        return av_opt_get_int(priv, "ts_packetsize", 0, &packetSize) >= 0
+            && packetSize > 0 && packetSize != Int64(AVIOReader.m2tsPacketStride)
+    }
+
     /// The `mp4` demuxer reads this source (the libavformat name "mov,mp4,m4a,3gp,3g2,mj2").
     var isFragmentedMP4Container: Bool {
         containerFormatName?.split(separator: ",").contains("mp4") == true

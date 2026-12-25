@@ -86,7 +86,8 @@ extension AetherEngine {
             codecID: codecID, fieldOrder: fieldOrder, frameRate: frameRate, codedHeight: geometry.height,
             interlacedH264TakesSoftware: interlacedH264TakesSoftware,
             gpuRunsCadence: Self.gpuRunsInverseTelecine(
-                options: options, probe: probe, geometry: geometry))
+                options: options, probe: probe, geometry: geometry),
+            isBroadcastRecording: probe.isBroadcastRecording)
         // `.force` runs the same sample for its log line alone, where the source can be read twice.
         let forced = gate == .force
         switch gate {

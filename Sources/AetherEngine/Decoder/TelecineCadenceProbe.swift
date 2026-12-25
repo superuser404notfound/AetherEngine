@@ -52,7 +52,7 @@ enum TelecineCadenceProbe {
     static func gate(
         mode: InverseTelecineMode, isLive: Bool, isSeekable: Bool, codecID: AVCodecID,
         fieldOrder: AVFieldOrder, frameRate: Double?, codedHeight: Int32,
-        interlacedH264TakesSoftware: Bool, gpuRunsCadence: Bool
+        interlacedH264TakesSoftware: Bool, gpuRunsCadence: Bool, isBroadcastRecording: Bool = false
     ) -> Gate {
         if mode == .off { return .skip("LoadOptions.inverseTelecine is .off") }
         guard alwaysDecodesInSoftware(codecID) || (codecID == AV_CODEC_ID_H264 && interlacedH264TakesSoftware) else {
@@ -63,6 +63,8 @@ enum TelecineCadenceProbe {
         if mode == .force { return .force }
         guard sampledCodecs.contains(codecID) else { return .skip("not MPEG-2, VC-1 or H.264") }
         guard !isLive else { return .skip("live") }
+        // One decision holds for the session, and a recording mixes film commercials with a program shot on video.
+        guard !isBroadcastRecording else { return .skip("a transport stream recording, which can change between film and video") }
         guard isSeekable else { return .skip("the source cannot seek back after a sample") }
         guard codedHeight > 0 else { return .skip("unknown picture size") }
         guard codedHeight <= 576 || gpuRunsCadence else {
@@ -165,7 +167,8 @@ enum TelecineCadenceProbe {
         let ceiling = frameCeiling
         // The seek spends the same budget as the reads: on a slow origin a seek alone can outlast it.
         if let startSeconds, startSeconds > 1 {
-            guard demuxer.seekBounded(to: startSeconds, timeout: max(0.05, deadline.timeIntervalSinceNow)) else {
+            // The seek takes the file's own timestamps, and a recording can start hours into them.
+            guard demuxer.seekBounded(to: demuxer.resolvedSourceStartOrigin + startSeconds, timeout: max(0.05, deadline.timeIntervalSinceNow)) else {
                 return finish { .inconclusive(reason: "the start position did not seek", $0) }
             }
         }

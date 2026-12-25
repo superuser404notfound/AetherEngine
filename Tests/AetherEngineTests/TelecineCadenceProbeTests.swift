@@ -16,10 +16,11 @@ struct TelecineCadenceProbeTests {
     private func gate(_ mode: InverseTelecineMode = .auto, live: Bool = false, seekable: Bool = true,
                       codec: AVCodecID = AV_CODEC_ID_MPEG2VIDEO, order: AVFieldOrder = AV_FIELD_TT,
                       rate: Double? = 30000.0 / 1001.0, height: Int32 = 480,
-                      h264TakesSoftware: Bool = true, gpu: Bool = true) -> TelecineCadenceProbe.Gate {
+                      h264TakesSoftware: Bool = true, gpu: Bool = true, recording: Bool = false) -> TelecineCadenceProbe.Gate {
         TelecineCadenceProbe.gate(mode: mode, isLive: live, isSeekable: seekable, codecID: codec,
                                   fieldOrder: order, frameRate: rate, codedHeight: height,
-                                  interlacedH264TakesSoftware: h264TakesSoftware, gpuRunsCadence: gpu)
+                                  interlacedH264TakesSoftware: h264TakesSoftware, gpuRunsCadence: gpu,
+                                  isBroadcastRecording: recording)
     }
 
     @Test("interlaced NTSC-rate film candidates are sampled; everything else is not")
@@ -48,6 +49,12 @@ struct TelecineCadenceProbeTests {
         #expect(gate(codec: codec, height: height) == .sample)
         guard case .skip = gate(live: true, codec: codec, height: height) else { Issue.record("live"); return }
         guard case .skip = gate(codec: codec, rate: 25, height: height) else { Issue.record("PAL"); return }
+    }
+
+    @Test("AE#1348: a TV recording keeps the deinterlacer, unless the host forces the chain")
+    func gateRecording() {
+        guard case .skip = gate(height: 1080, recording: true) else { Issue.record("sampled"); return }
+        #expect(gate(.force, height: 1080, recording: true) == .force)
     }
 
     @Test("force needs the software route and an NTSC rate, nothing else")

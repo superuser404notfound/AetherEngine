@@ -98,6 +98,13 @@ the public-API contract.
 
 ### Fixed
 
+- **Inverse telecine no longer turns a TV recording into film (AE#1348, measured by @classicjazz).** `.auto` leaves plain
+  MPEG-TS files to the deinterlacer. Film commercials at the start decided for the whole recording, and a football game
+  then played at 24 frames a second.
+
+- **A resumed file is sampled for film where it resumes (AE#1348, found by @classicjazz).** The seek ignored the file's
+  start time, so a recording that starts hours into its timestamps was sampled at its head.
+
 - **AirPlay to a TV that refuses the master playlist no longer reads the source twice (AE#1356, reported by
   @promonteiro89).** The subtitle readers kept running although the playlist the TV fell back to has no subtitles, and
   on Matroska they pull the whole file again. They stop now, and stay off until a playlist with subtitles is back.
