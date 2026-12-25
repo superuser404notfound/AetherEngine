@@ -1048,6 +1048,26 @@ Current rule: [architecture-software.md › Hardware decode for H.264 and HEVC](
 - Peak memory footprint rose about 8 to 12 MB at 1080i (three or four more buffers in FFmpeg's pool while two frames are in flight).
 - No Apple TV figure yet.
 
+### Pool copy without the upscaler
+
+**Moving the copy off the decoder's thread takes 5.3 ms off each 1080i input frame at playback pace on an M1 Max.** Measured on 2026-12-23 (macOS 27.3) with a local harness, `main` at `2b228391` with the change against the same commit without it, interleaved, three runs per case. The values are the median time one input frame holds the decoder's thread, as the median of three runs with the range:
+
+| Clip | Pace | Copy on the decoder's thread | Copy on its own queue |
+|---|---|---|---|
+| MPEG-2 1080i, 29.97 | playback | 12.45 ms (12.29 to 12.52) | 7.13 ms (6.83 to 7.56) |
+| MPEG-2 1080i, 29.97 | as fast as it runs | 9.37 ms (9.20 to 9.41) | 3.67 ms (3.65 to 3.68) |
+| MPEG-2 480i, 29.97 | playback | 9.33 ms (8.69 to 9.94) | 5.65 ms (5.38 to 5.76) |
+| MPEG-2 480i, 29.97 | as fast as it runs | 4.30 ms (4.29 to 4.32) | 2.04 ms (2.03 to 2.05) |
+| H.264 1080p, 24 | playback | 10.24 ms (10.18 to 10.31) | 7.53 ms (6.86 to 7.69) |
+| H.264 1080p, 24 | as fast as it runs | 7.95 ms (7.77 to 7.99) | 5.17 ms (4.55 to 5.17) |
+
+- The copy itself is not faster: 2.3 ms per 1080i field at playback pace, two fields per input frame. It is the wait that moved.
+- That wait is for the hardware scaler, not the GPU: 492 of 496 samples of the copying thread sat in `IOSurfaceAcceleratorTransformSurface`.
+- Memory rose by up to 12 MB at 1080i (87 against 75 MB for the harness). At 4K in playback pace the peak rose by 2 MB for H.264 and HDR10 HEVC at 24 fps (143 against 141 MB, 262 against 260 MB) and by 25 MB for HDR10 HEVC at 59.94 fps (297 against 272 MB). As fast as it runs, it rose by 6 to 28 MB.
+- At 4K and playback pace the decoder's thread was held 12.7 instead of 17.1 ms for H.264 at 24 fps, 5.6 instead of 10.6 ms for HDR10 HEVC at 24 fps, and 5.0 instead of 9.6 ms at 59.94 fps.
+- The output was byte-identical, attachments included: 9,467 frames in 15 runs, with seeks, flushes and end of stream.
+- An Apple TV has not been measured with the change. There the copy took 7.2 to 7.4 ms per 1080i input frame on an A15 (AE#1112).
+
 ### Two frames in flight on the A12 (AE#957)
 
 Measured on an Apple TV 4K (A12, tvOS 27.2.1) on 2026-11-15, in playback through the HDR10 probe host. The answer first: **with two frames in flight, the upscaler holds the decoder's thread a third as long, and the GPU time per frame does not change.**

@@ -90,7 +90,7 @@ Every 240 input frames the decoder logs what the deinterlace graph cost its thre
 - `builds` appears only when a graph was built in the window: the first frame, after a seek, at an inverse telecine cadence break. It gives the count and their total time, which also counts into `max` and `held`.
 - `push` is `av_buffersrc_add_frame_flags` (plus the check that the standing graph still fits the frame). It only queues the frame (no `AV_BUFFERSRC_FLAG_PUSH`), so it reads near zero.
 - `pull` is every `av_buffersink_get_frame` after it. The whole graph runs here: the upload, the GPU filters with their waits, and the CPU cadence filters.
-- `transfer` is the `VTPixelTransferSession` copy of each output frame out of FFmpeg's pool, on the GPU engine. It reads near zero under the upscaler, which takes the frame without that copy. The CPU engine shows `convert` instead, the `sws_scale` into a pixel buffer.
+- `transfer` is the `VTPixelTransferSession` copy of each output frame out of FFmpeg's pool, when it runs on this thread. On the GPU engine it normally reads near zero: under the upscaler there is no copy, and without it the copy runs on its own queue and has its own line, `[PoolCopy] timing` ([The pool copy without the upscaler](#the-pool-copy-without-the-upscaler)). It still counts a frame whose range or depth has to be converted, and every frame with `AETHER_POOL_COPY=sync`. The CPU engine shows `convert` instead, the `sws_scale` into a pixel buffer.
 - `max` is the worst single input frame's build, push, pulls and copies.
 - `out` counts every frame the graph returned, including second fields dropped for a missing timestamp on live TS, so the output interval reflects the graph's own rate.
 - `decode` is the time this thread spent in `avcodec_send_packet` and `avcodec_receive_frame`. Under frame threading most decoding happens on libavcodec's worker threads, so this is the wait, not the whole decode.
@@ -101,6 +101,25 @@ Every 240 input frames the decoder logs what the deinterlace graph cost its thre
 Numbers from a Mac: [measurements.md › Deinterlace graph cost](measurements.md#deinterlace-graph-cost-ae1112).
 
 **In the background the graph is built in software (AE#1217).** iOS refuses GPU command buffers from an app in the background (`kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted`). The Metal graph built there cost about 300 ms on the decode thread and failed on its first frame, at every producer restart. `DeinterlaceFilter.appInBackground`, set by the engine's lifecycle observers, makes `.auto` build the software graph straight away. A GPU graph that the background stops anyway is dropped without counting toward `maxGraphErrors`, and the next graph built in the foreground tries the GPU again.
+
+### The pool copy without the upscaler
+
+With no GPU stage after the decoder, every VideoToolbox frame (deinterlaced on the GPU, or decoded there) is copied out of FFmpeg's pool before the display layer gets it (#107). **The copy runs on its own queue (`AsyncPoolCopy`), not on the decoder's thread.** `VTPixelTransferSession` is synchronous and its caller mostly waits: 7.2 to 7.4 ms per 1080i input frame on an A15 (AE#1112).
+
+- It runs in a `PipelinedFrameStage`, the one the upscaler uses, so order, back-pressure, seeks and end of stream follow [the same rules](#two-frames-in-flight-on-the-gpu). Up to two frames are undelivered at once.
+- The decoder hands the frame over as it does under the upscaler. A deinterlaced frame comes with a hold, so FFmpeg's pool cannot write the next field into it before it was copied. Without the hold that write lands during the copy: the pixels are wrong, and on an M1 Max the scaler and the GPU also blocked each other for good.
+- A frame that needs a range or depth conversion is still copied on the decoder's thread, and one the CPU converted is not copied at all. Both pass through in order.
+- A frame whose copy fails is dropped, never shown from FFmpeg's pool. After three failures in a row the decoder copies on its own thread again and logs `[PoolCopy] 3 copies failed in a row`.
+- The tone mapper's frames, the still extractor and the transcode stage keep the copy on the decoder's thread.
+- `AETHER_POOL_COPY=sync` puts the copy back on the decoder's thread for a comparison.
+
+`[SWDecoder] VideoToolbox frames are copied off the decoder's thread` says it is in use, once per decoder. Every 240 copied frames it logs the cost:
+
+```
+[PoolCopy] timing: last 240 frames: copy 2.30 ms per frame, max 4.63 ms, off the decoder's thread; hand-over held the decoder's thread 0.03 ms per frame
+```
+
+At field rate a frame here is one field. `hand-over` includes a wait for a free slot, so it grows when the copy cannot keep up. Numbers from a Mac: [measurements.md › Pool copy without the upscaler](measurements.md#pool-copy-without-the-upscaler).
 
 ### VP9 hardware decode
 
@@ -119,7 +138,7 @@ Playback stays on the software presentation route, because AVPlayer's HLS path d
 H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, Annex-B extradata, so every live MPEG-TS), decode in `SoftwareVideoDecoder`. By default that is libavcodec on the CPU. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
 
 - libavcodec still parses the stream, so A53 captions, timestamp repair, SAR and the colour backfill work as on the CPU.
-- A progressive frame is copied GPU-side into the decoder's own pool (`VTPixelTransferSession`), the same copy the hardware deinterlacer's frames take. A buffer from FFmpeg's pool must never reach the display layer: on tvOS the direct video plane wedges on the first one (#107).
+- A progressive frame is copied into a pool of the engine's own (`VTPixelTransferSession`), the same copy the hardware deinterlacer's frames take. A buffer from FFmpeg's pool must never reach the display layer: on tvOS the direct video plane wedges on the first one (#107). Without the upscaler that copy runs off the decoder's thread ([below](#the-pool-copy-without-the-upscaler)).
 - Under the upscaler that copy is skipped (`handsPoolFramesToStage`). The upscaler only reads its input and writes its own pool, so the decoder hands each frame over as decoded, marked for `PoolFrameCopier`. A frame the upscaler passes through (the stage still building, a format it does not take, a failure, the stage switched off) is copied on its way to the renderer instead, and dropped if that copy fails. Only a frame already in the decoder's own format is handed over. The `[SWDecoder] VideoToolbox frames go to the stage without the pool copy` line says it is in use, once per decoder. Skipping it saved 1.1 ms per 720p frame and 1.6 to 1.7 ms per 1080p frame on an M1 Max ([measurements.md](measurements.md#pool-copy-under-the-upscaler)).
 - A frame from the deinterlace graph is handed over too, with a reference to it that the stage keeps until the frame is delivered. Its buffer comes from FFmpeg's hwframes pool, an `AVBufferPool` that hands the same buffer to the next field as soon as the last reference to the frame goes, whatever retains the `CVPixelBuffer`. So the decoder parks a clone of the frame with `PoolFrameCopier.hold(_:for:)`, the stage takes it in `submit` and lets it go in `hand`, after the pass-through copy, and the pool allocates a new buffer for the next field meanwhile. A hold no stage took is dropped when delivery returns. Without the reference the upscaler would read the next field's pixels (AE#1266 review). The decoder's own output wraps a buffer that is reused only once nothing holds it, so it needs no hold.
 - An interlaced frame is read back to memory (`av_hwframe_transfer_data`) and goes through the deinterlacer like a CPU-decoded one.
@@ -518,7 +537,7 @@ See [dolby-vision-fel.md, 5.2 Routing](dolby-vision-fel.md#52-routing) and [5.2.
 
 ### Two frames in flight on the GPU
 
-`PipelinedFrameStage` (AE#957) runs the per-frame GPU stages: the upscaler and the picture processing. It keeps up to two frames on the GPU at once, so the GPU does not sit idle between one frame and the next.
+`PipelinedFrameStage` (AE#957) runs the per-frame GPU stages: the upscaler and the picture processing. Without either it runs the pool copy ([above](#the-pool-copy-without-the-upscaler)). It keeps up to two frames on the GPU at once, so the GPU does not sit idle between one frame and the next.
 
 - The decoder's frame handler encodes the frame's GPU work, commits it and returns. The frame goes to the renderer when its work has completed.
 - Frames leave in the order they were decoded. A frame that needs no GPU waits for the frames ahead of it. With nothing ahead, it goes out on the decoder's thread, as before.

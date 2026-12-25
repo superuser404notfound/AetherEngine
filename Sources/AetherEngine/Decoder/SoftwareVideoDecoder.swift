@@ -196,10 +196,14 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// applied to the filter there (mutating it mid-stream would need a graph rebuild).
     var deinterlaceConfig = DeinterlaceConfig()
 
-    /// True when a GPU stage takes every frame this decoder emits (the upscaler's pipeline). A VideoToolbox
-    /// frame whose format already matches the decoder's own pool then goes out uncopied, marked for
-    /// `PoolFrameCopier`, which copies only the frames the stage passes through. Set before `open`.
+    /// True when a pipeline takes every frame this decoder emits: the upscaler's, or the asynchronous copy's
+    /// (`AsyncPoolCopy`). A VideoToolbox frame whose format already matches the decoder's own pool then goes
+    /// out uncopied, marked for `PoolFrameCopier`: under the upscaler only the frames the stage passes
+    /// through are copied, without one every frame is. Set before `open`, later only from the frame handler.
     var handsPoolFramesToStage = false
+    /// Logged at the first frame handed over uncopied, so a log says which pipeline took it.
+    var poolHandOverLog = SoftwareVideoDecoder.stageHandOverLog
+    static let stageHandOverLog = "[SWDecoder] VideoToolbox frames go to the stage without the pool copy"
     private var loggedPoolHandOver = false
 
     /// #544: decode on the calling thread with no frame-level threading. Set before `open`; the
@@ -948,7 +952,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 PoolFrameCopier.mark(src)
                 if !loggedPoolHandOver {
                     loggedPoolHandOver = true
-                    EngineLog.emit("[SWDecoder] VideoToolbox frames go to the stage without the pool copy", category: .swPlayback)
+                    EngineLog.emit(poolHandOverLog, category: .swPlayback)
                 }
             }
             let transferred = handsOver ? src : transferToOwnPool(src)

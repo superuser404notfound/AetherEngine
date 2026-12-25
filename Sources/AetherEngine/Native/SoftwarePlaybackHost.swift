@@ -257,9 +257,13 @@ final class SoftwarePlaybackHost {
     /// loosely for the same reason as `frameUpscaler`.
     private(set) var frameToneMapper: AnyObject?
 
-    /// AE#957: the queue the upscaler or the tone map runs in, two frames on the GPU at once. Nil when no
-    /// GPU stage wraps the frame handler. Settled after every decoder flush or drain (`settleFramePipeline`).
+    /// AE#957: the queue the upscaler or the tone map runs in, two frames on the GPU at once, or the
+    /// decoder's pool copy when neither does (`asyncPoolCopy`). Nil when nothing wraps the frame handler.
+    /// Settled after every decoder flush or drain (`settleFramePipeline`).
     private(set) var framePipeline: PipelinedFrameStage?
+
+    /// The copy out of FFmpeg's pool, off the decoder's thread. Nil under a GPU stage.
+    private(set) var asyncPoolCopy: AsyncPoolCopy?
 
     /// Delivers the frames the GPU stage still holds, so they reach the renderer before it is flushed or
     /// drained, as when the stage waited for each frame. Call it right after `videoDecoder.flush()`.
@@ -1677,8 +1681,10 @@ final class SoftwarePlaybackHost {
         frameUpscaler = nil
         frameToneMapper = nil
         (decoder as? SoftwareVideoDecoder)?.handsPoolFramesToStage = false
+        (decoder as? SoftwareVideoDecoder)?.poolHandOverLog = SoftwareVideoDecoder.stageHandOverLog
         framePipeline?.settle()
         framePipeline = nil
+        asyncPoolCopy = nil
         if let plan = videoProcessingPlan, upscalePlan == nil, !Self.isDualLayer(decoder) {
             #if !targetEnvironment(simulator)
             if #available(tvOS 26, iOS 26, macOS 26, visionOS 26, *) {
@@ -1699,13 +1705,15 @@ final class SoftwarePlaybackHost {
             let probe = HDR10ProbeStage(settings: settings)
             return UpscalingFrameHandler.wrap(handler) { probe.process($0, pts: $1) }
         }
-        guard let plan = upscalePlan, !Self.isDualLayer(decoder) else { return handler }
+        guard let plan = upscalePlan, !Self.isDualLayer(decoder) else {
+            return asyncCopiedFrameHandler(handler, decoder: decoder)
+        }
         #if !targetEnvironment(simulator)
         if #available(tvOS 26, iOS 26, macOS 26, visionOS 26, *) {
             let interval = frameRate.flatMap { $0.isFinite && $0 > 0 ? 1 / $0 : nil } ?? 1.0 / 25
             guard let stage = FrameUpscaler(plan: plan, frameInterval: interval, buildQueue: FrameUpscaler.stageBuildQueue,
                                             sizePolicy: upscaleSizePolicy)
-            else { return handler }
+            else { return asyncCopiedFrameHandler(handler, decoder: decoder) }
             frameUpscaler = stage
             // The upscaler reads each frame and writes its own pool, so the decoder skips its pool copy;
             // only the frames the stage passes through are copied, on their way to the renderer.
@@ -1719,7 +1727,26 @@ final class SoftwarePlaybackHost {
             return pipeline.frameHandler
         }
         #endif
-        return handler
+        return asyncCopiedFrameHandler(handler, decoder: decoder)
+    }
+
+    /// `handler` behind the asynchronous pool copy, for a session no GPU stage follows. Only
+    /// `SoftwareVideoDecoder` hands out FFmpeg's buffers; the other decoders need no copy.
+    private func asyncCopiedFrameHandler(
+        _ handler: @escaping DecodedFrameHandler, decoder: any VideoDecodingPipeline
+    ) -> DecodedFrameHandler {
+        guard AsyncPoolCopy.isEnabled, let decoder = decoder as? SoftwareVideoDecoder else { return handler }
+        let copier = PoolFrameCopier()
+        let stage = AsyncPoolCopy(copy: { copier.copyIfMarked($0) },
+                                  giveUp: { [weak decoder] in decoder?.handsPoolFramesToStage = false })
+        decoder.handsPoolFramesToStage = true
+        decoder.poolHandOverLog = AsyncPoolCopy.handOverLog
+        let pipeline = makeFramePipeline(handler, takeHold: { PoolFrameCopier.takeHold(for: $0) }) { buffer, _, _ in
+            stage.begin(buffer)
+        }
+        asyncPoolCopy = stage
+        framePipeline = pipeline
+        return stage.frameHandler(for: pipeline)
     }
 
     /// AE#957: a GPU stage's pipeline. Each frame carries the generation its packet was read under, and is

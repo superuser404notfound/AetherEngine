@@ -335,6 +335,11 @@ the public-API contract.
   wrong, plays a moment of silent Atmos, which brings the clock back. That start takes about two seconds longer.
   If the clock stays wrong, the track decodes instead of going out as noise.
 
+- **Hardware-deinterlaced and hardware-decoded frames no longer wait for their copy on the decoder's thread.** With
+  the upscaler off, each frame is copied out of FFmpeg's pool before display (#107), and the decoder waited for it:
+  7.2 to 7.4 ms per 1080i input frame on an Apple TV 4K (A15). The same copy now runs on its own queue. The picture is
+  unchanged, and a new `[PoolCopy] timing` log line shows what the copy costs.
+
 - **TrueHD bitstream output needs the new `BitstreamMediaClock` package trait and
   `LoadOptions.audioBitstreamMediaClock` (tvOS, experimental, AE#1302).** Eight channels only work with a Remote IO
   property Apple does not document, and App Store Review Guideline 2.5.1 allows public APIs only. The trait is off
