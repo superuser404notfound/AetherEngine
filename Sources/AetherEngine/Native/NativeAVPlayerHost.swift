@@ -3954,8 +3954,8 @@ final class NativeAVPlayerHost {
         guard routeChannels > 0, routeChannels < trackChannels else { return }
         EngineLog.emit(
             "[NativeAVPlayerHost] #\(sid) WARNING: FLAC bridge produced \(trackChannels)-channel "
-            + "LPCM but active audio route carries only \(routeChannels) LPCM channels, tvOS "
-            + "will downmix. A 6-channel route is a 5.1 sink (an eARC soundbar such as a Sonos "
+            + "LPCM but the audio session reports \(routeChannels) channels, so tvOS may "
+            + "downmix (the session can say 2 while the receiver still gets 5.1, Sodalite#291). A 6-channel route is a 5.1 sink (an eARC soundbar such as a Sonos "
             + "Arc takes 6-channel LPCM), which still gets lossless 5.1; a 2-channel route is a "
             + "sink behind legacy ARC or one that renegotiated to stereo after idling, where "
             + "audioBridgeMode .surroundCompat (EAC3 5.1) keeps the surround. An AVR with 7.1 "
