@@ -122,6 +122,12 @@ the public-API contract.
   would have pushed the sound 32 ms further from the picture every time. Apple's `img_bipbop_adv_example_ts` plays live
   with its 5.1 track. AC-3 at 44.1 kHz keeps in step too.
 
+- **Bitmap subtitles without an outline keep their first and last letters when read as text.** A cue is cropped to its
+  visible pixels, and Vision's accurate reader misreads letters that touch the edge of the picture: "HELLO 123" came
+  back as "TELLO 123". It now reads a copy with a 4 pixel black border, as the fast reader already got a border of its
+  own, and the boxes still refer to the cue's own picture. See
+  [Formats › Bitmap cues as text](docs/formats.md#bitmap-cues-as-text-ae1114).
+
 - **A section at another frame rate keeps its even steps (AE#1376, reported with measurements by @Brady3035).** In a file
   that switches from 23.976 to 29.97 for a while, or from 60 to 50, every fifth frame of many segments was moved by up
   to three eighths of a frame, since 7.77.0. The frame grid now lets go once the frames stop fitting and comes back one
