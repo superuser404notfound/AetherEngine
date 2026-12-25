@@ -165,6 +165,7 @@ AetherEngine follows [Semantic Versioning](https://semver.org). Every `public` d
 - [vioKoni](https://viokoni.com): player for your own Xtream Codes and M3U subscriptions on Apple TV, iPhone and iPad.
 - [Emby Companion](https://github.com/ffinly/emby-companion): A free, multilingual native Mac app to search TMDB, browse curated lists, check your Emby library, play what you have, and request what’s missing.
 - [Canopy+](https://github.com/narenh/CanopyPlus-Setup): Native SwiftUI Plex client for tvOS designed for use with CoreELEC/Nvidia Shield.
+- [VibeyFin](https://github.com/VibeyFin/VibeyFin): VibeyFin is a next-generation Jellyfin client with a Netflix-like feel, built for speed on every platform: native SwiftUI on iOS and iPadOS, Jetpack Compose with Material 3 on Android, over a Kotlin Multiplatform core.
 <!-- used-by:end -->
 
 Shipping something on AetherEngine? [Submit it](https://github.com/superuser404notfound/AetherEngine/issues/new?template=used-by-submission.yml) to get listed here and on [aetherengine.superuser404.de](https://aetherengine.superuser404.de).
