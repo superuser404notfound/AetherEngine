@@ -282,22 +282,6 @@ struct EmbeddedClosedCaptionPreferenceTests {
         #expect(!tap.mainTrackIsFedBy708)
     }
 
-    @Test("Parked 608 captions fill the stretches where CEA-708 was silent")
-    func parked608FillsSilentStretches() throws {
-        let (_, parked) = try makeTap(.both)
-        let feed = Feeder(parked)
-        feed.caption608("COPY A", at: 0.9)
-        feed.caption708("A", at: 1.0)
-        feed.send708(Bytes.deleteWindows(0xFF), at: 4.0)
-        feed.caption608("ADVERT", at: 20.0)
-        feed.caption608("ADVERT TWO", at: 24.0)
-        feed.caption608("COPY B", at: 40.0)
-        feed.caption708("B", at: 40.1)
-        let (_, tap) = try makeTap(.prefer708)
-        tap.adopt(parked.harvestForParking())
-        #expect(texts(tap, Self.mainID) == ["A", "ADVERT", "ADVERT TWO", "B"])
-    }
-
     @Test("Painted CEA-708 text shows after its quiet period when the pictures after it carry no caption data")
     func quietPeriodRunsWithoutCaptionData() throws {
         let (_, tap) = try makeTap(.prefer708)
@@ -343,18 +327,6 @@ struct EmbeddedClosedCaptionPreferenceTests {
         #expect(texts(tap, Self.mainID) == ["SEVEN"])
     }
 
-    @Test("Parked captions of a mixed main track are split by the format each came from")
-    func mixedMainTrackIsSplitPerCue() throws {
-        let (_, parked) = try makeTap(.prefer708)
-        let feed = Feeder(parked)
-        feed.caption708("SEVEN", at: 1.0)
-        feed.caption608("ADVERT", at: 20.0)
-        let (_, tap) = try makeTap(.both)
-        tap.adopt(parked.harvestForParking())
-        #expect(texts(tap, Self.serviceID(1)) == ["SEVEN"])
-        #expect(texts(tap, Self.mainID) == ["ADVERT"])
-    }
-
     @Test("A second reload before any caption still knows that CEA-708 fed the main track")
     func sourceSurvivesASecondReload() throws {
         let (engine, tap) = try makeTap(.prefer708)
@@ -363,6 +335,11 @@ struct EmbeddedClosedCaptionPreferenceTests {
             index: Int(Self.mainID), startAt: 0, mainTrackWasFedBy708: true, preference: .prefer708)
         #expect(tap.mainTrackIsFedBy708)
         #expect(engine.captureSubtitleSessionCarryover().mainCaptionTrackFedBy708)
+
+        // Under `.both` the main track is 608, so a viewer who picks it there keeps it.
+        let (_, both) = try makeTap(.both)
+        both.noteMainTrackSourceBeforeReload(is708: true)
+        #expect(!both.mainTrackIsFedBy708)
     }
 
     @Test("Timestamps that restart on their own drop every track's cues")
@@ -376,40 +353,20 @@ struct EmbeddedClosedCaptionPreferenceTests {
         #expect(texts(tap, Self.serviceID(1)).isEmpty)
     }
 
-    @Test("Parked captions come back on the track the next session's preference shows them on")
-    func parkedCaptionsFollowThePreference() async throws {
-        func resumed(from old: EmbeddedClosedCaptionPreference, to new: EmbeddedClosedCaptionPreference)
-            throws -> (AetherEngine, ClosedCaptionTap) {
-            let (_, parked) = try makeTap(old)
-            let feed = Feeder(parked)
-            feed.caption708("SEVEN", at: 1.0)
-            feed.caption608("SIX", at: 1.3)
-            feed.caption708("SECOND", service: 2, at: 2.0)
-            let (engine, tap) = try makeTap(new)
-            tap.adopt(parked.harvestForParking())
-            return (engine, tap)
-        }
-        let (engine, same) = try resumed(from: .both, to: .both)
-        #expect(texts(same, Self.mainID) == ["SIX"])
-        #expect(texts(same, Self.serviceID(1)) == ["SEVEN"])
+    @Test("Parked captions come back on every track, and list their tracks at once")
+    func parkedCaptionsKeepTheirTracks() async throws {
+        let (_, parked) = try makeTap(.both)
+        let feed = Feeder(parked)
+        feed.caption708("SEVEN", at: 1.0)
+        feed.caption608("SIX", at: 1.3)
+        feed.caption708("SECOND", service: 2, at: 2.0)
+        let (engine, tap) = try makeTap(.both)
+        tap.adopt(parked.harvestForParking())
+        #expect(texts(tap, Self.mainID) == ["SIX"])
+        #expect(texts(tap, Self.serviceID(1)) == ["SEVEN"])
         try await waitFor { engine.subtitleTracks.count == 3 }
         try await waitFor { engine.ccCueSnapshots[Self.serviceID(2)]?.compactMap(\.text) == ["SECOND"] }
-
-        let (_, merged) = try resumed(from: .both, to: .prefer708)
-        #expect(texts(merged, Self.mainID) == ["SEVEN"])
-        #expect(merged.mainTrackIsFedBy708)
-        #expect(merged.surfacedTrackIDs == [Self.mainID, Self.serviceID(2)])
-
-        let (_, split) = try resumed(from: .prefer708, to: .both)
-        #expect(texts(split, Self.serviceID(1)) == ["SEVEN"])
-        #expect(split.surfacedTrackIDs == [Self.serviceID(1), Self.serviceID(2)])
-
-        let (_, only608) = try resumed(from: .both, to: .prefer608)
-        #expect(texts(only608, Self.mainID) == ["SIX"])
-        #expect(only608.surfacedTrackIDs == [Self.mainID])
     }
-
-    // MARK: Engine side
 
     @Test("Snapshots are ordered per track: one track's newer sequence does not block another's")
     func snapshotOrderIsPerTrack() throws {

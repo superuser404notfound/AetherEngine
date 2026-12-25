@@ -112,6 +112,7 @@ final class ClosedCaptionTap: @unchecked Sendable {
     }
 
     func noteMainTrackSourceBeforeReload(is708: Bool) {
+        guard preference == .prefer708 else { return }   // elsewhere the main track is 608 only
         lock.withLock { mainTrackWasFedBy708BeforeReload = is708 }
     }
 
@@ -196,14 +197,12 @@ final class ClosedCaptionTap: @unchecked Sendable {
     /// The captions of the segments a stopped session parked, for the session that adopts them.
     func harvestForParking() -> ClosedCaptionHarvest {
         lock.lock(); defer { lock.unlock() }
-        var parked = harvest
-        parked.preference = preference
-        return parked
+        return harvest
     }
 
     func adopt(_ parked: ClosedCaptionHarvest) {
         lock.lock(); defer { lock.unlock() }
-        harvest = parked.moved(to: preference)
+        harvest = parked
         harvest.beginRun()
         nativeStore?.replaceCues(harvest.timeline.cues, coverage: harvest.coverage)
         publishLocked(harvest.tracks(main: ccStreamIndex))

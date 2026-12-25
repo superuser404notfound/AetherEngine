@@ -1612,13 +1612,12 @@ public struct LoadOptions: Sendable, Equatable {
         copy.progressiveSegmentDelivery = true
         copy.autoplay = true
         // None of these changes a byte of a segment. `vodSegmentDuration` does, and stays in the key.
+        // So does `embeddedClosedCaptionPreference`: the parked captions hold only the formats it read.
         copy.vodStartsPromptly = false
         copy.sourceTailPrefetchBytes = nil
         copy.boundsResumedHeadFetch = false
         copy.sharesSourceBytes = false
         copy.sourceByteStoreMemoryBytes = nil
-        // Captions never enter a segment; `ClosedCaptionHarvest.moved(to:)` puts the parked ones on their new tracks.
-        copy.embeddedClosedCaptionPreference = .engineDefault
         return copy
     }
 

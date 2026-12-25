@@ -2027,7 +2027,7 @@ In-band CEA-608 (`eia_608` / QuickTime `c608`, a demuxable caption track) produc
 
 - A producer restart resets only the decoder, before its first packet. A caption whose text was sent before the restart point and shown after it can be missing.
 - When the source's own timestamps restart (a live reopen, a chunk seam), the cues go, because their times no longer say when they belong.
-- A session kept with `retainsSessionCacheAfterStop` hands its captions on with its segments. If the next session runs under another `embeddedClosedCaptionPreference`, they move to the track that shows them there. From `.both` to `.prefer708`, the 608 captions fill the stretches where 708 was silent.
+- A session kept with `retainsSessionCacheAfterStop` hands its captions on with its segments. A session under another `embeddedClosedCaptionPreference` starts over, segments included, because the captions it needs may never have been read.
 
 **PiP and AirPlay.** A demuxable caption track is also served as a native WebVTT rendition when the host sets `LoadOptions.prepareNativeSubtitles` (#98). Captions inside the video bitstream are host overlay only.
 
