@@ -180,6 +180,14 @@ The producer follows the plan with `VODSegmentCutter`, a cut in decode order tha
 - Its open-GOP leading pictures (pictures after the keyframe in decode order that display before it) stay with it.
 - This matches the live path and the `hls` muxer.
 
+**Audio that is ahead in the file waits for the picture (AE#1319).** Audio goes to a segment by its own time. Some MKVs store it a few hundred milliseconds before the picture it belongs to. It used to open the next segment, and the last pictures of the previous GOP then landed in it, before the keyframe. The producer now holds such audio (`heldAudio`) until one of these happens:
+
+- the keyframe opens the segment,
+- the video passes the boundary without a keyframe,
+- the audio is more than 4 s ahead (`heldAudioMaxLeadSeconds`), as in a file that ends in sound without picture.
+
+In the last two cases a segment can still open on another picture. The placement reading allows for that, because it goes by the segment's first video sample, whatever kind it is. Live and sequential sources do not need the wait: their audio follows the video cut. The numbers are in [measurements.md](measurements.md#picture-probe-and-segment-placement-ae418-ae481).
+
 Background: [measurements.md, Segment cutting by decode time](measurements.md#segment-cutting-by-decode-time).
 
 **Both playlists say so.** A VOD media playlist on a keyframe-aligned plan carries `EXT-X-INDEPENDENT-SEGMENTS`, as the master always did. The engine hands AVPlayer the media playlist directly whenever it needs no master (most SDR H.264 films: no HDR, no subtitle or audio rendition). Without the tag there, AVPlayer assumed a segment could depend on the one before it and began every exact seek 1 to 3 segments early, more for a longer GOP. A seek to 60 s on 4 s segments asked seg13 instead of seg15 at a 2 s GOP, and on a 6 Mbit/s link a 4 s GOP file landed in 17 s instead of 7.7 s (AE#1128). A plan without a usable keyframe index (MPEG-TS, a remote MKV whose Cues could not be read, a sequential archive) does not carry it either. Its uniform grid opens a segment at the first keyframe past the boundary, up to a GOP late, so the frames before that keyframe sit in the segment before. Live playlists do not carry it, because a live cut can be forced (an ad seam) and a join starts mid-GOP.
@@ -335,9 +343,9 @@ A restart is the expensive path: it re-seeks the demuxer, which is slow on remot
 
 **A cache that outlives its session (opt-in, AE#1095).** With `retainsSessionCacheAfterStop`, the host's `stop()` moves the sealed segments into a parked directory (`ParkedSegmentSession`, one per process in `ParkedSegmentSessionStore`) instead of deleting them. The next session for the same source adopts the ones below the first gap at its start position and starts its producer at that gap. That is the state a session is in after a restart ahead of a playhead that still plays from the cache, so the provider needs no new rule. Five things travel with the files, because the bytes alone do not describe the segments:
 
-- the `EpochAxisTable` below the gap, plus an opening at the start segment, so the fresh item's first placement publishes the axis the bytes carry (without it a source with a 600 s origin reopened at -557 s). On a plan cut on decode times, the item's first placement also adds the distance from the advertised start to the segment's keyframe (`adoptedStartLead`, AE#1319). That stays out of the table, because the same segment adds nothing when it is played into;
+- the `EpochAxisTable` below the gap, plus an opening at the start segment, so the fresh item's first placement publishes the axis the bytes carry (without it a source with a 600 s origin reopened at -557 s). On a plan cut on decode times, the item's first placement also adds the distance from the advertised start to the segment's first video sample, normally its keyframe (`adoptedStartLead`, AE#1319). That stays out of the table, because the same segment adds nothing when it is played into;
 - each segment's `VideoReach` and the fold counts;
-- each segment's `SegmentLineage`, with its held-start offset, its opening keyframe's time and its frame times (`SegmentFrameTimes`, AE#1319). Only a producer reports `NativeVideoFrameTime`, and none of this session muxes the adopted span, so each one reports the kept times before its first read, under its own epoch;
+- each segment's `SegmentLineage`, with its held-start offset, the time of its first video sample and its frame times (`SegmentFrameTimes`, AE#1319). Only a producer reports `NativeVideoFrameTime`, and none of this session muxes the adopted span, so each one reports the kept times before its first read, under its own epoch;
 - the `SubtitlePacketStore` with its coverage, because the new pump never reads the adopted span;
 - the closed captions decoded so far (`ClosedCaptionHarvest`, AE#1380), for the same reason. No packet store holds them.
 

@@ -36,6 +36,12 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("The rebuild that decodes the title waits for that, up to 10 s", docs)
     }
 
+    /// docs/architecture-native.md › how long audio ahead of the picture waits for its keyframe (AE#1319).
+    func testHeldAudioLimitMatchesDocumentation() throws {
+        XCTAssertEqual(HLSSegmentProducer.heldAudioMaxLeadSeconds, 4)
+        assertDocumented("the audio is more than 4 s ahead (`heldAudioMaxLeadSeconds`)", try documentation())
+    }
+
     /// docs/architecture-native.md › Segment plan: the limits of a seek without Cues (AE#1320).
     func testMatroskaClusterSeekLimitsMatchDocumentation() throws {
         let docs = try documentation()
