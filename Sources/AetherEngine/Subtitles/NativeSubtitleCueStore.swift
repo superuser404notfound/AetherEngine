@@ -138,12 +138,45 @@ final class NativeSubtitleCueStore: @unchecked Sendable {
         }
     }
 
-    func replaceCues(_ newCues: [SubtitleCue]) {
+    /// The closed caption tap's fill: its whole buffer, which is sorted and holds nothing twice, so
+    /// it is taken over as it is. `newCues` nil keeps the cues and moves `coverage` only.
+    func replaceCues(_ newCues: [SubtitleCue]?, coverage newCoverage: SubtitleHarvestCoverage? = nil) {
         lock.lock(); defer { lock.unlock() }
-        cues.removeAll(keepingCapacity: true)
+        coverage = newCoverage
+        guard let newCues else { return }
+        cues = newCues
         seenKeys.removeAll(keepingCapacity: true)
-        maxCueEndSeconds = 0
-        appendLocked(newCues)
+        maxCueEndSeconds = newCues.reduce(0) { max($0, $1.endTime) }
+    }
+
+    /// AE#1380: the stretches its feeder read (source axis). A tap keeps cues from everywhere it has
+    /// been, so its last cue says nothing about the playhead. nil for the stores fed forwards by a
+    /// reader of their own, where the highest cue end is the read head.
+    private var coverage: SubtitleHarvestCoverage?
+
+    /// How far the track is read without a gap from `sourceSeconds` on (AVPlayer seconds), 0 when
+    /// that position was not read or no cue is in yet.
+    func readHead(fromSource sourceSeconds: Double) -> Double {
+        lock.lock(); defer { lock.unlock() }
+        guard !cues.isEmpty else { return 0 }
+        guard let coverage else { return maxCueEndSeconds - shiftSeconds }
+        guard let span = coverage.span(containing: sourceSeconds) else { return 0 }
+        return span.through - shiftSeconds
+    }
+
+    /// Whether the feeder is about to reach this window (AVPlayer seconds), so that holding its
+    /// request for a moment gets it cues.
+    func isAboutToCover(start: Double, end: Double, horizon: Double) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let coverage else {
+            let head = cues.isEmpty ? 0 : maxCueEndSeconds - shiftSeconds
+            return head < end && (end <= head + horizon || head <= 0)
+        }
+        let from = start + shiftSeconds, through = end + shiftSeconds
+        guard !coverage.covers(from: from, through: through), let run = coverage.openSpan(of: .pump) else {
+            return false
+        }
+        return through > run.through && through <= run.through + horizon
     }
 
     func appendCues(_ extra: [SubtitleCue]) {

@@ -95,7 +95,7 @@ The audio columns describe the native path. The software host decodes every trac
 | PGS (embedded or `.sup`), DVB, DVD | Yes | Host overlay, as images | OCR-fed renditions for PiP / AirPlay ([Bitmap subtitles through OCR](#bitmap-subtitles-through-ocr)) |
 | VobSub sidecar (`.idx` + `.sub`) | Local files only | Host overlay | [External subtitle files](#external-subtitle-files-as-first-class-tracks) |
 | DVB teletext | Yes | Host overlay | [DVB teletext](#dvb-teletext) |
-| CEA-608 (caption track, or A/53 in the video) | Yes, CC1 | Host overlay only | CEA-708 and field 2 are not decoded ([CEA-608](#in-band-cea-608-closed-captions)) |
+| CEA-608 (caption track, or A/53 in the video) | Yes, CC1 | Host overlay (`subtitleCues`) | A caption track also gets a native WebVTT rendition for PiP / AirPlay, opt-in. CEA-708 and field 2 are not decoded ([CEA-608](#in-band-cea-608-closed-captions)) |
 | Live HLS WebVTT renditions | Yes | Host overlay | [Live HLS subtitle renditions](#live-hls-subtitle-renditions-host-overlay) |
 
 Native renditions need a master playlist, so they are not served for HDR on an SDR panel, on the software path or for live sources ([Routing scope](#routing-scope)).
@@ -2020,7 +2020,13 @@ In-band CEA-608 (`eia_608` / QuickTime `c608`, a demuxable caption track) produc
 - On the software-decode path (MPEG-2 and friends), the triplets come from `AV_FRAME_DATA_A53_CC` decoded-frame side data.
 - No caption AVStream exists, so a synthetic `eia_608` track (id 99608) appears lazily on the first real (non-padding) caption pair. Uncaptioned channels never show a dead menu entry.
 
-CEA-608 is host-overlay only (no PiP / AirPlay), like the bitmap codecs.
+**How long captions are kept (AE#1380).** The tap keeps every cue it decoded until the session ends, up to 10,000 of them. No other reader could bring one back: a segment served from the cache is not read again. So a seek, or a picture that moves to an AirPlay receiver and back, finds its captions still there. Reading a stretch a second time does not double them.
+
+- A producer restart resets only the decoder, before its first packet.
+- When the source's own timestamps restart (a live reopen, a chunk seam), the cues go, because their times no longer say when they belong.
+- A session kept with `retainsSessionCacheAfterStop` hands its captions on with its segments.
+
+**PiP and AirPlay.** A demuxable caption track is also served as a native WebVTT rendition when the host sets `LoadOptions.prepareNativeSubtitles` (#98). Captions inside the video bitstream are host overlay only.
 
 ### External subtitle files as first-class tracks
 

@@ -405,6 +405,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var closedCaptionStreamIndexForSession: Int32 = -1
     var closedCaptionObserverForSession: (@Sendable (UnsafePointer<AVPacket>, AVRational) -> Void)?
 
+    /// AE#1380: called for every producer with the source position it reads from. The check it returns
+    /// turns false once a later producer took over, so an abandoned pump stops feeding the tap.
+    var closedCaptionRunStartForSession: (@Sendable (Double?) -> (@Sendable () -> Bool))?
+    /// AE#1095: the captions decoded for the segments this session parks, and where a session that
+    /// adopts parked segments hands theirs over.
+    var closedCaptionHarvestForParking: (@Sendable () -> ClosedCaptionHarvest?)?
+    var onParkedClosedCaptions: (@Sendable (ClosedCaptionHarvest) -> Void)?
+
     /// #131: A53/SEI caption observer, re-threaded onto every producer like the #77 CC observer.
     /// Set before start() when the source has no demuxable CC stream.
     var a53CaptionObserverForSession: (@Sendable ([CCDataParser.CCTriplet], Int64, Int64, AVRational) -> Void)?
@@ -4874,6 +4882,19 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
         prod.closedCaptionObserver = closedCaptionObserverForSession   // #77
         prod.a53CaptionObserver = a53CaptionObserverForSession   // #131
+        if let startRun = closedCaptionRunStartForSession {
+            let reopensLive = liveReopenOutputEndSeconds != nil
+            let feedsTap = startRun(reopensLive || !segmentPlan.indices.contains(baseIndex) ? nil
+                : Double(segmentPlan[baseIndex].startPts) * Double(cfg.timeBase.num) / Double(cfg.timeBase.den))
+            if let observe = closedCaptionObserverForSession {
+                prod.closedCaptionObserver = { packet, tb in if feedsTap() { observe(packet, tb) } }
+            }
+            if let observe = a53CaptionObserverForSession {
+                prod.a53CaptionObserver = { triplets, pts, dts, tb in
+                    if feedsTap() { observe(triplets, pts, dts, tb) }
+                }
+            }
+        }
         // #260: resolved per frame, so installing an observer mid-session reaches this producer too.
         prod.nativeVideoFrameTimeObserverProvider = { [weak self] in
             self?.nativeVideoFrameTimeObserverSnapshot()
@@ -6678,6 +6699,7 @@ extension HLSVideoEngine {
         let epochAxis: EpochAxisTable
         let playlistShiftSeconds: Double
         let subtitles: SubtitlePacketStore
+        let closedCaptions: ClosedCaptionHarvest?
         let unindexedSource: ParkedSegmentSession.UnindexedSource?
         let store: ParkedSegmentSessionStore
         let storeLook: UInt64
@@ -6694,7 +6716,9 @@ extension HLSVideoEngine {
         anchorShiftLock.unlock()
         return ParkingSnapshot(key: key, plan: plan, epochAxis: axis,
                                playlistShiftSeconds: playlistShiftSeconds,
-                               subtitles: subtitlePacketStore, unindexedSource: unindexedSource,
+                               subtitles: subtitlePacketStore,
+                               closedCaptions: closedCaptionHarvestForParking?(),
+                               unindexedSource: unindexedSource,
                                store: parkingStore,
                                storeLook: parkingStore.lookCount)
     }
@@ -6713,7 +6737,8 @@ extension HLSVideoEngine {
         snapshot.store.park(ParkedSegmentSession(
             key: snapshot.key, plan: snapshot.plan, segments: segments,
             epochAxis: snapshot.epochAxis, playlistShiftSeconds: snapshot.playlistShiftSeconds,
-            subtitles: snapshot.subtitles, unindexedSource: snapshot.unindexedSource,
+            subtitles: snapshot.subtitles, closedCaptions: snapshot.closedCaptions,
+            unindexedSource: snapshot.unindexedSource,
             markerFD: directory.markerFD),
             ifNoLookSince: snapshot.storeLook)
     }
@@ -6760,6 +6785,7 @@ extension HLSVideoEngine {
         anchorShiftLock.unlock()
         setPlaylistShiftSeconds(parked.playlistShiftSeconds)
         subtitlePacketStore.adoptContents(of: parked.subtitles)
+        if let captions = parked.closedCaptions { onParkedClosedCaptions?(captions) }
         initialProducerBaseIndex = frontier
         adoptedParkedSegments = true
         parked.finishAdoption(segments: adopted.segments, bytes: adopted.bytes, frontier: frontier)

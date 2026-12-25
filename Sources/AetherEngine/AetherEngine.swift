@@ -3667,12 +3667,6 @@ public final class AetherEngine: ObservableObject {
         func markPending() { targets.forEach { $0.store.markExternalFillPending() } }
     }
 
-    /// Native WebVTT rendition store for the in-band CEA-608 track (#98). The CC tap feeds it (via
-    /// `updateClosedCaptionCues`) so 608 captions ride a native AVKit-selectable rendition and
-    /// survive PiP / AirPlay, not just the overlay. Nil when there is no 608 track or native
-    /// subtitles are off. Set in the load path, cleared with the tap.
-    var ccNativeStore: NativeSubtitleCueStore?
-
     /// Last ordinal the host requested via setNativeSubtitleSelected (nil after a deselect).
     /// The #93 stage-2 recovery reload swaps AVPlayerItems and legible selection is per-item,
     /// so the reload re-applies this to keep an active rendition (PiP) rendering. Cleared with
@@ -8599,6 +8593,7 @@ public final class AetherEngine: ObservableObject {
                 // playhead are both source-axis, so the anchor is stated there too.
                 let targetSource = host.sourceSeconds(forSession: target)
                 softwareSubtitlePacketStore?.noteHarvestAnchor(.pump, at: targetSource)
+                closedCaptionTap?.announceSeek()
                 await host.seek(to: target)
                 guard loadGeneration == loadGen, seekGeneration == seekGen else { return }
                 clock.currentTime = target
@@ -8741,6 +8736,7 @@ public final class AetherEngine: ObservableObject {
             // `SubtitleHarvestCoverage` exists to refuse.
             let landingSource = host.sourceSeconds(forSession: clockTarget)
             softwareSubtitlePacketStore?.noteHarvestAnchor(.pump, at: landingSource)
+            closedCaptionTap?.announceSeek()
             // AE#1022: the landing read goes out with the seek, not with the first drain tick after
             // it, which comes only once the landed frame has prerolled (measured 0.67 s). The ground
             // behind the landing is then read by the time that tick asks about it.
@@ -9130,19 +9126,14 @@ public final class AetherEngine: ObservableObject {
     }
 
     /// #112 rework: the playhead jumped (seek landing or wedge reconcile). Reset the PGS
-    /// stale-arrival gates (#100: a held stale arrival belongs to the old position) and reset the
-    /// CC tap at the discontinuity. Drained overlay channels keep their retained cues: a backward
+    /// stale-arrival gates (#100: a held stale arrival belongs to the old position). Closed captions
+    /// keep every cue (AE#1380): nothing reads a cached segment's captions again, and the tap resets
+    /// its decoder itself when a producer starts. Drained overlay channels keep their retained cues: a backward
     /// in-window seek re-displays instantly (the old retained-coverage semantics), and the drainer's
     /// jump detection rebuilds its decoder and re-decodes the window around the new position on the
     /// next tick.
     func reanchorSubtitleOverlays() {
         pgsStaleArrivalGates = [:]
-        if activeEmbeddedSubtitleStreamIndex >= 0,
-           activeSubtitleStreamIsClosedCaption(activeEmbeddedSubtitleStreamIndex) {
-            subtitleCues = []
-            ccCueSnapshot = []
-            closedCaptionTap?.requestReset()
-        }
     }
 
     /// Re-base the loopback producer onto the recovery position after a seek deadline, so the

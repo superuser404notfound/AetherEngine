@@ -31,6 +31,12 @@ the public-API contract.
 
 ### Fixed
 
+- **Closed captions stay after a seek and on an AirPlay receiver (AE#1380, reported by @RootBloader).** The caption
+  tap kept 180 s behind the newest cue and was emptied at every seek, while cached segments are never read again. So
+  captions were missing after a jump back, for the first seconds after a jump ahead, and for good on a receiver that
+  fetched the whole file at once. The cues now stay for the session, and a producer restart resets only the decoder.
+  Resuming a session kept with `retainsSessionCacheAfterStop` brings its captions back too.
+
 - **iOS: closing the PiP window in the background no longer leaves a paused session to be suspended whole (AE#1372,
   reported by @RootBloader).** AVKit pauses while `pictureInPictureActive` is still true, so the pause asked for
   nothing, and only tvOS asked again when the flag cleared. iOS now does too: the grace window is armed and the

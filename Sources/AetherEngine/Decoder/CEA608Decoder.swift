@@ -48,8 +48,10 @@ final class CEA608Decoder {
     /// transmitted twice is processed once, and even a 3× burst stays suppressed until a different pair
     /// arrives (NOT re-applied as the old self-clearing logic did).
     private var lastControlPair: (UInt8, UInt8)?
-    /// Last emitted rendering of the displayed screen, to suppress duplicate `.display` actions.
-    private var lastRendered = ""
+    /// Last emitted rendering of the displayed screen, to suppress duplicate `.display` actions. nil
+    /// until the first one: a decoder that starts mid-stream does not know what is on screen, so an
+    /// erase counts even though its own screen is blank (AE#1380).
+    private var lastRendered: String?
 
     private static func blankScreen() -> [[Character]] {
         Array(repeating: [Character](repeating: " ", count: colCount), count: rowCount)
@@ -65,7 +67,7 @@ final class CEA608Decoder {
         cursorCol = 0
         rollBaseRow = CEA608Decoder.rowCount - 1
         lastControlPair = nil
-        lastRendered = ""
+        lastRendered = nil
         dataChannelIsCC1 = true
         inTextService = false
     }
