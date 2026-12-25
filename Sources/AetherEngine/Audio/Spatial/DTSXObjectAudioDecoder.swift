@@ -105,6 +105,9 @@ final class DTSXObjectAudioDecoder: ObjectAudioDecoding {
     private var bedPlanes: [UnsafePointer<Float>] = []
     /// Frames of input taken since the last reset, decoded or not.
     private var inputFrames: Int64 = 0
+    /// The parser keeps the newest frame until the next one's syncword arrives.
+    private var parserHoldsFrame = false
+    var nextInputFrameOffset: Int64? { inputFrames + (parserHoldsFrame ? Int64(nominalFrames) : 0) }
     private var priming = primingFrames
     private var discontinuity = true
     /// Samples in the last frame that decoded, for one that did not.
@@ -184,6 +187,7 @@ final class DTSXObjectAudioDecoder: ObjectAudioDecoding {
 
     func push(_ bytes: UnsafeRawBufferPointer) throws {
         releaseLent()
+        if bytes.count > 0 { parserHoldsFrame = true }
         try parse(bytes) { [self] in try takeFrame() }
     }
 
@@ -225,6 +229,7 @@ final class DTSXObjectAudioDecoder: ObjectAudioDecoding {
         av_parser_close(parser)
         parser = parserInit(AV_CODEC_ID_DTS)!
         inputFrames = 0
+        parserHoldsFrame = false
         priming = Self.primingFrames
         discontinuity = true
         framesWithoutHeights = 0
@@ -235,6 +240,7 @@ final class DTSXObjectAudioDecoder: ObjectAudioDecoding {
     func releaseHeldBlocks() {
         releaseLent()
         try? parse(nil) { [self] in try takeFrame() }
+        parserHoldsFrame = false
         av_parser_close(parser)
         parser = parserInit(AV_CODEC_ID_DTS)!
     }

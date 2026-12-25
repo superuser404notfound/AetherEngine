@@ -134,6 +134,15 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     private var encoderFramesIn: Int64 = 0
     private var nextExpectedInputOffset: Int64?
     private var drainedAtEOF = false
+    /// AE#1414: packets that never arrived. The decoder's offsets count what it was fed, so they run on over
+    /// such a stretch, and everything after it played early by its length until the next restart. A gap is a
+    /// jump of `HLSSegmentProducer.audioHoleThresholdSeconds` or more between two packets the source timed,
+    /// beyond the frames fed in between, the rule the channel bridge goes by.
+    private var fillsSourceGaps = false
+    private var lastTimedPacket: (frame: Int64, offset: Int64)?
+    /// Gaps whose first block after them has not come out of the decoder yet, oldest first.
+    private var pendingSourceGaps: [(offset: Int64, frames: Int64)] = []
+    private var filledGaps: [AudioBridge.FilledGap] = []
     /// The decoder reset itself after an internal failure: its offsets count from zero again, so the
     /// next block re-anchors on the next packet's timestamp instead of being appended to the encoder.
     private var decoderSelfResetsSeen = 0
@@ -307,6 +316,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         defer { noteDecodedNothingIfNeeded() }
 
         guard let data = packet.pointee.data, packet.pointee.size > 0 else { return [] }
+        noteSourceGap(before: packet)
         do {
             try decoder.push(UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)))
         } catch {
@@ -343,6 +353,49 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         return results
     }
 
+    /// Caller holds `opLock`. Queues the gap in front of `packet`, if there is one, for the block that starts
+    /// there. The decoder may still hold blocks from before it.
+    private func noteSourceGap(before packet: UnsafePointer<AVPacket>) {
+        guard fillsSourceGaps, packet.pointee.pts != Self.avNoPTS, !SynthesizedAudioTime.isMarked(packet),
+              let offset = decoder.nextInputFrameOffset else { return }
+        let frame = av_rescale_q(packet.pointee.pts, srcTimeBase, encoderTimeBase)
+        defer { lastTimedPacket = (frame, offset) }
+        guard let last = lastTimedPacket else { return }
+        let gap = (frame &- last.frame) &- (offset - last.offset)
+        guard Double(gap) >= HLSSegmentProducer.audioHoleThresholdSeconds * Double(Self.sampleRate) else { return }
+        pendingSourceGaps.append((offset, gap))
+        let from = Double(frame - gap) / Double(Self.sampleRate), to = Double(frame) / Double(Self.sampleRate)
+        // A longer gap restarts the encoder instead, with nothing filled to report.
+        if gap <= Int64(Self.maxSilenceFillFrames) { filledGaps.append(.init(from: from, to: to)) }
+        EngineLog.emit(
+            "[SpatialAudioBridge] AE#1414 source gap \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s, "
+            + "the audio after it keeps its place", category: .session)
+    }
+
+    /// Caller holds `opLock`. The gaps in front of a block at `offset`, taken off the queue.
+    private func takeSourceGaps(upTo offset: Int64) -> Int64 {
+        var frames: Int64 = 0
+        while let gap = pendingSourceGaps.first, gap.offset <= offset {
+            frames += gap.frames
+            pendingSourceGaps.removeFirst()
+        }
+        return frames
+    }
+
+    func setFillsSourceGaps(_ on: Bool) {
+        opLock.lock()
+        defer { opLock.unlock() }
+        fillsSourceGaps = on
+    }
+
+    func takeFilledGaps() -> [AudioBridge.FilledGap] {
+        opLock.lock()
+        defer { opLock.unlock() }
+        let gaps = filledGaps
+        filledGaps.removeAll()
+        return gaps
+    }
+
     /// Caller holds `opLock`. After the decoder reset itself, the bytes of the failing packet are gone
     /// and its offsets restart at zero: anchor again on the next packet it takes.
     private func noteDecoderSelfReset() {
@@ -350,6 +403,8 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         decoderSelfResetsSeen = decoder.selfResetCount
         originFrame = nil
         nextExpectedInputOffset = nil
+        lastTimedPacket = nil
+        pendingSourceGaps.removeAll()
         reanchorPending = encoderStartFrame != nil
     }
 
@@ -432,6 +487,9 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         encoderStartFrame = nil
         encoderFramesIn = 0
         nextExpectedInputOffset = nil
+        lastTimedPacket = nil
+        pendingSourceGaps.removeAll()
+        filledGaps.removeAll()
         drainedAtEOF = false
         decoderSelfResetsSeen = decoder.selfResetCount
         reanchorPending = false
@@ -498,18 +556,19 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         // Anchor the encoder on the first block after a reset, and keep the encoder's input
         // contiguous with the source afterwards: a gap the decoder skipped (corrupt access units) is
         // filled with silence so everything after it stays on its timestamp.
+        let sourceGap = takeSourceGaps(upTo: block.inputFrameOffset)
         if encoderStartFrame == nil {
-            encoderStartFrame = (originFrame ?? 0) + block.inputFrameOffset
+            encoderStartFrame = (originFrame ?? 0) + block.inputFrameOffset + sourceGap
         } else if reanchorPending, let start = encoderStartFrame {
             // After the decoder's own reset: put this block where the source says it plays.
             reanchorPending = false
             let target = (originFrame ?? start + encoderFramesIn + Int64(pendingFrames + heldBack))
-                + block.inputFrameOffset
+                + block.inputFrameOffset + sourceGap
             place(at: target)
-        } else if let expected = nextExpectedInputOffset, block.inputFrameOffset > expected,
+        } else if let expected = nextExpectedInputOffset, block.inputFrameOffset > expected || sourceGap > 0,
                   let start = encoderStartFrame {
             let end = start + encoderFramesIn + Int64(pendingFrames + heldBack)
-            place(at: end + (block.inputFrameOffset - expected))
+            place(at: end + max(block.inputFrameOffset - expected, 0) + sourceGap)
         }
         nextExpectedInputOffset = block.inputFrameOffset + Int64(block.frameCount)
 

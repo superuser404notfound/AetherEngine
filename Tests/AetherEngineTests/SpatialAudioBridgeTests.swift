@@ -27,6 +27,7 @@ struct SpatialAudioBridgeTests {
         /// Carry the left bed channel and the LFE as the stream's channel presentation too, as the
         /// TrueHD decoder does for the bed regression.
         var withBed = true
+        var nextInputFrameOffset: Int64? { inputFrames }
         private var pushes = 0
         private var skipped = 0
         private var inputFrames: Int64 = 0
@@ -128,7 +129,7 @@ struct SpatialAudioBridgeTests {
 
     /// Feed `count` 20 ms packets (24 access units) starting at `startMs` on a 1/1000 time base.
     private func feed(
-        _ bridge: some AudioTranscodingBridge, startMs: Int64, count: Int
+        _ bridge: some AudioTranscodingBridge, startMs: Int64, count: Int, madeUpTimes: Bool = false
     ) throws -> [(pts: Int64, key: Bool, size: Int32)] {
         var out: [(Int64, Bool, Int32)] = []
         var payload = [UInt8](repeating: 0, count: 24)
@@ -141,6 +142,7 @@ struct SpatialAudioBridgeTests {
             }
             pkt.pointee.pts = startMs + Int64(i) * 20
             pkt.pointee.dts = pkt.pointee.pts
+            if madeUpTimes { SynthesizedAudioTime.mark(pkt) }
             for fp in try bridge.feed(packet: pkt) {
                 out.append((fp.pointee.pts, fp.pointee.flags & AV_PKT_FLAG_KEY != 0, fp.pointee.size))
                 var p: UnsafeMutablePointer<AVPacket>? = fp
@@ -492,6 +494,41 @@ struct SpatialAudioBridgeTests {
         // 2048 frames before its timestamp, reaches the end.
         let end = packets.last!.pts + 1024 - 2048
         #expect(end >= 96_000 && end < 96_000 + 1024)
+    }
+
+    /// AE#1414: the decoder never sees missing packets, so its offsets run on over them.
+    @Test("packets missing from the source are filled, so everything after them keeps its timestamp",
+          arguments: [0, 60])
+    func missingPacketsKeepTimeline(skipAfterReset: Int) throws {
+        guard #available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *) else { return }
+        let bridge = try SpatialAudioBridge(
+            srcTimeBase: AVRational(num: 1, den: 1000), layout: .l714,
+            decoder: SyntheticDecoder(skipAfterReset: skipAfterReset))
+        defer { bridge.close() }
+        bridge.setFillsSourceGaps(true)
+        // 1.5 s of packets are gone after the first second.
+        var packets = try feed(bridge, startMs: 0, count: 50) + feed(bridge, startMs: 2500, count: 50)
+        packets += bridge.flush().map { fp in
+            defer { var p: UnsafeMutablePointer<AVPacket>? = fp; trackedPacketFree(&p) }
+            return (fp.pointee.pts, true, fp.pointee.size)
+        }
+        #expect(bridge.takeFilledGaps() == [AudioBridge.FilledGap(from: 1, to: 2.5)])
+        #expect(zip(packets, packets.dropFirst()).allSatisfy { $1.pts - $0.pts == 1024 })
+        let end = packets.last!.pts + 1024 - 2048
+        #expect(end >= 168_000 && end < 168_000 + 1024)
+    }
+
+    @Test("times the producer made up open no gap (AE#1366), nor does jitter below the threshold")
+    func madeUpTimesOpenNoGap() throws {
+        guard #available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *) else { return }
+        let bridge = try SpatialAudioBridge(
+            srcTimeBase: AVRational(num: 1, den: 1000), layout: .l714, decoder: SyntheticDecoder(skipAfterReset: 0))
+        defer { bridge.close() }
+        bridge.setFillsSourceGaps(true)
+        _ = try feed(bridge, startMs: 0, count: 50)
+        _ = try feed(bridge, startMs: 1500, count: 10, madeUpTimes: true)
+        _ = try feed(bridge, startMs: 1300, count: 40)
+        #expect(bridge.takeFilledGaps().isEmpty)
     }
 
     /// Mux `count` 20 ms source packets from `startMs` through the bridge, next to the probe video

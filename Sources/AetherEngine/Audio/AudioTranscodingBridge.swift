@@ -55,6 +55,22 @@ protocol AudioTranscodingBridge: AnyObject, Sendable {
     var objectAudioActivity: ObjectAudioActivity? { get }
 }
 
+/// AE#1366: marks an audio packet whose time the producer made up because the source carried none. The mark
+/// sits on the packet, so it survives the pre-gate buffer and the held-audio queue between the two. A bridge
+/// may place such a packet by its time but never measure a gap with it: a made-up time is a guess of whole
+/// ticks, and TrueHD's 0.833 ms units stepped by 1 ms ran 20 % ahead of their own samples.
+enum SynthesizedAudioTime {
+    nonisolated(unsafe) private static let tag = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
+
+    static func mark(_ packet: UnsafeMutablePointer<AVPacket>) {
+        packet.pointee.opaque = tag
+    }
+
+    static func isMarked(_ packet: UnsafePointer<AVPacket>) -> Bool {
+        packet.pointee.opaque == tag
+    }
+}
+
 extension AudioBridge: AudioTranscodingBridge {
     var soundSampleEntryOverride: Data? { nil }
     var servedChannelCount: Int? { nil }
@@ -78,7 +94,6 @@ extension AudioBridge: AudioTranscodingBridge {
 
 extension AudioTranscodingBridge {
     var objectAudioActivity: ObjectAudioActivity? { nil }
-    // SpatialAudioBridge keeps its encoder on the source itself (`place(at:)`).
     func setFillsSourceGaps(_ on: Bool) {}
     func takeFilledGaps() -> [AudioBridge.FilledGap] { [] }
 }

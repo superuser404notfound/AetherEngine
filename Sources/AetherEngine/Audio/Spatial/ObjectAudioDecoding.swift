@@ -64,10 +64,14 @@ protocol ObjectAudioDecoding: AnyObject {
     /// How often the decoder has reset ITSELF after an internal failure. Its input offsets count from
     /// zero again afterwards, so the caller has to re-anchor its timeline.
     var selfResetCount: Int { get }
+    /// The `inputFrameOffset` the next pushed packet's first frame will have, or nil when the decoder
+    /// cannot tell. The bridge compares it with the packets' times to find packets that never arrived.
+    var nextInputFrameOffset: Int64? { get }
 }
 
 extension ObjectAudioDecoding {
     var selfResetCount: Int { 0 }
+    var nextInputFrameOffset: Int64? { nil }
     func releaseHeldBlocks() {}
 }
 #endif
