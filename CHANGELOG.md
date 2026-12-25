@@ -10,13 +10,14 @@ the public-API contract.
 
 ## [Unreleased]
 
-### Changed
-
-- **Hosts can read a packed 3D layout even when the container says nothing.** For on-demand H.264
-  and HEVC video, `$sourceVideoStereoLayout` can now report side-by-side or over-under packing once
-  the first picture is ready. This does not change how the engine plays the video.
-
 ### Added
+
+- **`FragmentedSegmentBoundarySource` is public.** A host that feeds an endless fragmented-MP4 live
+  stream (a go2rtc `/live/mse` WebSocket, say) through `MediaSource.custom(reader, formatHint: "mp4")`
+  can conform its reader to declare it forward-only and delivered one segment at a time. That clears
+  `AVIOContext.seekable` for the source and enables the live index trim at the reported segment ends.
+  `HLSLiveIngestReader` is the engine's own conformer. See
+  [api.md › Endless fragmented MP4](docs/api.md#endless-fragmented-mp4-fragmentedsegmentboundarysource).
 
 - **Host apps can supply custom subtitle overlays for software-route Picture in Picture.**
   `AetherEngine.subtitleFrameOverlayProvider` lets a host provide its own premultiplied-RGBA `CGImage` (for example from
@@ -63,6 +64,10 @@ the public-API contract.
 
 ### Changed
 
+- **Hosts can read a packed 3D layout even when the container says nothing.** For on-demand H.264
+  and HEVC video, `$sourceVideoStereoLayout` can now report side-by-side or over-under packing once
+  the first picture is ready. This does not change how the engine plays the video.
+
 - **Line art takes 17 to 27% less GPU time for 1080p to 2160p on an M1, with the same picture bit for bit (AE#1363, by
   @classicjazz).** The default (restore, small) goes from 10.2 to 8.0 ms, and mode A large from 36.7 to 30.4 ms, which
   leaves 7 ms of the 24 fps budget there instead of 1. Most passes of the small and medium networks write two or four samples per thread
@@ -76,6 +81,28 @@ the public-API contract.
   `embeddedClosedCaptionPreference = .prefer608` for the old behaviour.
 
 ### Fixed
+
+- **A backward seek before a late-starting audio track lands where the track begins.** AVPlayer does not land a seek
+  where only the picture has media, so a seek to 0 on an AC-3 dub whose first packet is at 16.91 s completed at 16.91 s.
+  The recovery read that as a seek that never arrived, held the clock at 0 and reported a stall after 16 s while the
+  item played on. Measured on 2026-12-13 on a MacBook Pro (M5 Pro). The session now keeps the late audio starts its
+  producers measured, across producer restarts, and such a seek finalizes there. With `retainsSessionCacheAfterStop`
+  they travel with the parked segments. Covered by `SeekLateAudioStartTests`.
+
+- **A ringless software live session no longer reports a rebuffer while it plays.** AE#1121 pauses the clock when
+  the lead runs out and ends the hold at 2 s of lead. A host `setRate` or `play()` during the hold starts the clock
+  again, and a source that delivers exactly in real time then never builds those 2 s, so `isBuffering` stayed true
+  for the whole session while picture and sound ran on. A running clock at or over the underrun point now ends the
+  hold. Covered by `AudioLookaheadTests`.
+
+- **A `.fastZap` live join no longer gives up on a connect backlog that is still speeding up.** 7.85.0 waits up to
+  1.5 s for the backlog of a raw stream, unless the backlog lands too slowly for the wait to help. It judged that from
+  the first half second of reads, while the connection was still speeding up, and counted every segment to come at the
+  length of the shortest one so far. A channel that opened with a short segment could be served at once and play 10 to
+  14 s behind the live point. The engine now judges only after a full second of reads, and also counts the media that
+  will be finalized by the end of the wait. A link that really is too slow can start a little later than on 7.85.0,
+  usually by less than half a second and never past the 1.5 s. See
+  [Architecture › Joining after a connect backlog](docs/architecture-native.md#joining-after-a-connect-backlog).
 
 - **iOS: software-route Picture in Picture no longer submits Metal GPU work from `SubtitleFrameCompositor` while backgrounded.**
   Previously, CoreImage composited subtitle overlays with its default Metal `CIContext` even after the app entered the
@@ -265,13 +292,6 @@ the public-API contract.
   native route. That includes televisions without Dolby Vision, where the base layer alone came out brighter.
   Profile 5 needs HEVC hardware decode and a stream that declares full range. A television with Dolby Vision has not been tested yet.
 
-- **`FragmentedSegmentBoundarySource` is public.** A host that feeds an endless fragmented-MP4 live
-  stream (a go2rtc `/live/mse` WebSocket, say) through `MediaSource.custom(reader, formatHint: "mp4")`
-  can conform its reader to declare it forward-only and delivered one segment at a time. That clears
-  `AVIOContext.seekable` for the source and enables the live index trim at the reported segment ends.
-  `HLSLiveIngestReader` is the engine's own conformer. See
-  [api.md › Endless fragmented MP4](docs/api.md#endless-fragmented-mp4-fragmentedsegmentboundarysource).
-
 ### Changed
 
 - **The picture area survey covers more of the film and ends sooner without bars (AE#1260, found by hp561).** With
@@ -308,15 +328,6 @@ the public-API contract.
   The flag now stays with such a host until the final `stop()`. Upscaled titles were hit because they play there.
   A host with its own controller that closes its window on a load now has to clear the flag itself.
 
-- **A `.fastZap` live join no longer gives up on a connect backlog that is still speeding up.** 7.85.0 waits up to
-  1.5 s for the backlog of a raw stream, unless the backlog lands too slowly for the wait to help. It judged that from
-  the first half second of reads, while the connection was still speeding up, and counted every segment to come at the
-  length of the shortest one so far. A channel that opened with a short segment could be served at once and play 10 to
-  14 s behind the live point. The engine now judges only after a full second of reads, and also counts the media that
-  will be finalized by the end of the wait. A link that really is too slow can start a little later than on 7.85.0,
-  usually by less than half a second and never past the 1.5 s. See
-  [Architecture › Joining after a connect backlog](docs/architecture-native.md#joining-after-a-connect-backlog).
-
 - **An upscaled title follows an AirPlay video receiver (iOS, Sodalite#286).** The upscaler was only refused when the
   receiver already held the route at load. Picking a TV later moved the sound and left the picture on the device. The
   session now reloads at its position without the upscaler, as an interlaced title already did. AV1 moves
@@ -336,19 +347,6 @@ the public-API contract.
   channels at 192 kHz, tvOS 27.3.1 lost its audio server on an Apple TV with a Denon AVR-X1800H. The engine went on
   to decode the TrueHD track, but a second before the server was back, so the title ended with an error. The rebuild
   now waits for the server. Reported by Tchet with a log that showed the order.
-
-- **A ringless software live session no longer reports a rebuffer while it plays.** AE#1121 pauses the clock when
-  the lead runs out and ends the hold at 2 s of lead. A host `setRate` or `play()` during the hold starts the clock
-  again, and a source that delivers exactly in real time then never builds those 2 s, so `isBuffering` stayed true
-  for the whole session while picture and sound ran on. A running clock at or over the underrun point now ends the
-  hold. Covered by `AudioLookaheadTests`.
-
-- **A backward seek before a late-starting audio track lands where the track begins.** AVPlayer does not land a seek
-  where only the picture has media, so a seek to 0 on an AC-3 dub whose first packet is at 16.91 s completed at 16.91 s.
-  The recovery read that as a seek that never arrived, held the clock at 0 and reported a stall after 16 s while the
-  item played on. Measured on 2026-12-13 on a MacBook Pro (M5 Pro). The session now keeps the late audio starts its
-  producers measured, across producer restarts, and such a seek finalizes there. With `retainsSessionCacheAfterStop`
-  they travel with the parked segments. Covered by `SeekLateAudioStartTests`.
 
 - **A decoded title loaded right over a bitstream title gets the old sample rate back (tvOS, experimental).** Without
   a `stop()` in between, the output stayed at the bitstream's rate, up to 192 kHz, and tvOS resampled the sound.

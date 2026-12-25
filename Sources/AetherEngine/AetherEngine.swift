@@ -920,7 +920,10 @@ public final class AetherEngine: ObservableObject {
     /// That one-shot update waits for the first picture and never reconfigures playback.
     /// nil before load, without a declaration or on the probe-free remote-HLS bypass.
     @Published public internal(set) var sourceVideoStereoLayout: VideoStereoLayout? = nil
-    private var pendingFramePacking: VideoStereoLayout?
+    var pendingFramePacking: VideoStereoLayout?
+    /// The title a frame packing sample belongs to. Not `loadGeneration`: an audio switch rebuilds the session
+    /// under a new generation, and a sample taken before it still describes the same video.
+    var framePackingTitle = UUID()
 
     /// The packet and the first picture can arrive in either order. A stream declaration always wins.
     func acceptFramePacking(_ layout: VideoStereoLayout) {
@@ -6544,7 +6547,7 @@ public final class AetherEngine: ObservableObject {
                 probedGeometry = (width, height, sar.map { Double($0.num) / Double($0.den) })
                 detectedVideoBitrate = probe.declaredBitrate(stream: stream)
                 detectedVideoStreamFormat = VideoStreamFormat(codecpar: stream.pointee.codecpar)
-                detectedVideoStereoLayout = stereoLayout(for: stream, in: probe, options: options, generation: gen)
+                detectedVideoStereoLayout = stereoLayout(for: stream, in: probe, options: options)
                 detectedVideoProjection = VideoProjection.container(stream.pointee.codecpar)
             }
             probedAudioTracks = probe.audioTrackInfos()
@@ -11338,6 +11341,7 @@ public final class AetherEngine: ObservableObject {
         // Bump generation to invalidate in-flight load() checkpoints.
         loadGeneration &+= 1
         pendingFramePacking = nil
+        framePackingTitle = UUID()
         clearDisplaySwitchGate()
         scrubPreviewSourceGeneration = UUID()
         resumeAfterInterruption = false

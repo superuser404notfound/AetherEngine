@@ -220,7 +220,7 @@ extension AetherEngine {
     /// A stream declaration decides at load. With none, sample the first key packet on demand only:
     /// a live channel can change its layout at the next programme or ad break.
     func stereoLayout(for stream: UnsafeMutablePointer<AVStream>, in probe: Demuxer,
-                      options: LoadOptions, generation: UInt64) -> VideoStereoLayout? {
+                      options: LoadOptions) -> VideoStereoLayout? {
         guard let parameters = stream.pointee.codecpar else { return nil }
         let declared = VideoStereoLayout.resolve(
             multilayer: (stream.pointee.disposition & AV_DISPOSITION_MULTILAYER) != 0,
@@ -231,10 +231,14 @@ extension AetherEngine {
         }
         let framing = A53SEIParser.nalFraming(codec: codec, extradata: parameters.pointee.extradata,
                                               size: Int(parameters.pointee.extradata_size))
+        let title = framePackingTitle
         probe.sampleFramePacking(at: stream.pointee.index) { [weak self] bytes in
             BlockingWork.detached(priority: .utility) { [weak self] in
                 guard let layout = FramePackingSEI.layout(in: bytes, codec: codec, framing: framing) else { return }
-                self?.hop(for: generation) { [weak self] in self?.acceptFramePacking(layout) }
+                Task { @MainActor [weak self] in
+                    guard let self, self.framePackingTitle == title else { return }
+                    self.acceptFramePacking(layout)
+                }
             }
         }
         return nil
@@ -3574,10 +3578,12 @@ extension AetherEngine {
             nativeHost = nil
             currentAVPlayer = nil
         }
+        let carriedPacking = (pending: pendingFramePacking, title: framePackingTitle)
         stopInternal(resetDisplayCriteria: false,
                      keepNativeHost: !targetSoftwarePath && !mediaServicesWereReset,
                      keepCustomReader: true, keepCurrentItem: keepItem,
                      keepsStashedSeek: keepsStashedSeek)
+        if !titleChanges { (pendingFramePacking, framePackingTitle) = carriedPacking }
         sessionCacheStatusToken &+= 1
         diagnostics.sessionCacheStatus = .inactive
         pendingInPlaceItemHandover = keepItem
@@ -3731,7 +3737,7 @@ extension AetherEngine {
                let stream = pre.stream(at: pre.videoStreamIndex),
                let codecpar = stream.pointee.codecpar {
                 // The new title can carry its own packing even when both folder playlists have id 0.
-                sourceVideoStereoLayout = stereoLayout(for: stream, in: pre, options: loadedOptions, generation: gen)
+                sourceVideoStereoLayout = stereoLayout(for: stream, in: pre, options: loadedOptions)
                 sourceVideoScan = VideoScan.resolve(
                     codecID: codecpar.pointee.codec_id,
                     fieldOrder: codecpar.pointee.field_order,
@@ -3744,6 +3750,10 @@ extension AetherEngine {
                 sourceVideoScan = .unknown
                 sourceSoftwareOnlyForUpscale = false
             }
+        } else if !titleChanges, sourceVideoStereoLayout == nil, pendingFramePacking == nil,
+                  let pre = customPreopened, let stream = pre.stream(at: pre.videoStreamIndex) {
+            // The outgoing session may have ended before it read a picture.
+            _ = stereoLayout(for: stream, in: pre, options: loadedOptions)
         }
 
         // Audit LOAD-202: loadNative builds the subtitle renditions and the AVKit audio menu from these

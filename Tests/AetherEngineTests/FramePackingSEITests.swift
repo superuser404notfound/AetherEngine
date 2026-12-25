@@ -160,6 +160,17 @@ struct FramePackingSEITests {
         try await waitFor { engine.sourceVideoStereoLayout == layout }
         try await engine.reloadAtCurrentPosition()
         #expect(engine.sourceVideoStereoLayout == layout)
+        // A rebuild before the first picture: nothing published yet, only the parsed layout waits.
+        engine.sourceVideoStereoLayout = nil
+        engine.hasFirstFrameReadyForDisplay = false
+        engine.acceptFramePacking(layout)
+        try await engine.reloadAtCurrentPosition()
+        try await waitFor { engine.sourceVideoStereoLayout == layout }
+        // And one before the outgoing session read any picture packet: the rebuild samples again.
+        engine.sourceVideoStereoLayout = nil
+        engine.pendingFramePacking = nil
+        try await engine.reloadAtCurrentPosition()
+        try await waitFor { engine.sourceVideoStereoLayout == layout }
         engine.selectTitle(playlist: "00801")
         try await waitFor { engine.selectedDiscTitle?.playlist == "00801.mpls" }
         #expect(engine.sourceVideoStereoLayout == nil)

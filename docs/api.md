@@ -1671,7 +1671,7 @@ It is per engine instance, so several engines at once can be told apart without 
 - It is the declaration, not the presentation. It reads the same under every `stereoPresentation` and on every system, those that play 3D in 2D included.
 - nil before load, without video, when the source declares nothing, and on the probe-free remote-HLS bypass.
 - A Matroska anaglyph `StereoMode` (FFmpeg reports no layout for it) and a 3D Blu-ray played from its BDMV folder or ISO do not by themselves publish a layout.
-- Rebuilding the same title on a retained reader keeps its published layout. A fresh `load` (including a URL reload) or a disc title switch checks the source again. Stop clears the layout.
+- Rebuilding the same title keeps its layout, also when an audio switch comes before the first picture. The one exception is a URL source switched before the engine has read any picture data. It reports nil until the next `load`. A fresh `load` (including a URL reload) or a disc title switch checks the source again. Stop clears the layout.
 
 #### Projection
 
