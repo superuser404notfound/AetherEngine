@@ -44,6 +44,13 @@ struct HLSLocalServerReclaimedListenerTests {
         try await waitFor { await Self.answer(port: port, path: path) == 200 }
     }
 
+    @Test("AE#1373: a stalled item gets a rebuild only when the server is gone and the session can be rebuilt")
+    func stalledItemRebuildDecision() {
+        #expect(AetherEngine.lostServerNeedsRebuild(serverListening: false, refusal: nil))
+        #expect(!AetherEngine.lostServerNeedsRebuild(serverListening: true, refusal: nil))
+        #expect(!AetherEngine.lostServerNeedsRebuild(serverListening: false, refusal: .customSourceNotSeekable))
+    }
+
     @Test("AE#1217: a live listener is left alone")
     func liveListenerIsLeftAlone() async throws {
         let server = HLSLocalServer(provider: StubProvider())

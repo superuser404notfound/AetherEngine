@@ -306,7 +306,13 @@ extension AetherEngine {
     /// Audit LIF-105: the PiP window closed while backgrounded, so nothing keeps the app running and
     /// the wedge-safe teardown is due. Through the owed funnel, so a load or seek in flight in the
     /// window is torn down once it settles instead of never.
+    ///
+    /// Not on the way back in: `isBackgrounded` falls only at didBecomeActive, and a window expanding into
+    /// the app can report did-stop before that. A software session would drop its video for the return.
     func settleBackgroundDecisionAfterPictureInPictureClosed() {
+        #if os(iOS)
+        guard UIApplication.shared.applicationState == .background else { return }
+        #endif
         requestBackgroundDecision(.pictureInPictureClosed)
     }
 
@@ -676,11 +682,19 @@ extension AetherEngine {
         reloadAfterLostServer()
     }
 
-    /// In a task of its own: the rebuild cancels the recovery task that may be asking.
+    /// AE#1373: whether a stalled or dead item needs the session rebuilt instead of reloaded. With the
+    /// listener gone the same URL refuses the fresh item too. A session that cannot be rebuilt keeps the
+    /// item reload, whose failure then reaches the host.
+    nonisolated static func lostServerNeedsRebuild(serverListening: Bool, refusal: SessionReloadRefusal?) -> Bool {
+        !serverListening && refusal == nil
+    }
+
+    /// In a task of its own: the rebuild cancels the recovery task that may be asking. A load that gets in
+    /// before it has a server of its own.
     @MainActor
     func reloadAfterLostServer() {
         EngineLog.emit("[AetherEngine] the session's server lost its port; reloading at the position",
                        category: .engine)
-        Task { try? await reloadAtCurrentPosition() }
+        hop(for: loadGeneration) { [weak self] in try? await self?.reloadAtCurrentPosition() }
     }
 }

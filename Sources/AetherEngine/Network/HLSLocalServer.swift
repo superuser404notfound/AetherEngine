@@ -917,9 +917,9 @@ final class HLSLocalServer: @unchecked Sendable {
         }
         let oldPort = port
         if lost {
-            // The dead socket lets go of the port here. The number stays the accept loop's to close,
-            // which it still owns as long as it has not noted a loss.
-            if !listenerLost, listenFd >= 0 { Self.detachSocket(listenFd) }
+            // The dead socket lets go of the port here, the number stays the accept loop's to close. Only
+            // while it still names our port: a reclaimed number may already be someone else's file.
+            if !listenerLost, Self.stillBound(listenFd, port: port) { Self.detachSocket(listenFd) }
             listenerLost = true
             // The old loop leaves at its next generation check and closes its own fd.
             listenGeneration &+= 1
