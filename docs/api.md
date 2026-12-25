@@ -2441,6 +2441,8 @@ On tvOS only a PiP window (and the retention opt-in) keeps a video session; ever
 
 **Mac Catalyst releases nothing.** A Mac does not suspend a hidden app, so the engine keeps the session there, as it does on macOS. A playing title also keeps playing while the app is hidden (Cmd-H), with `backgroundPlaybackEnabled` on or off, so the option has no effect there. To stop playback then, call `stop()` or `pause()` yourself. Closing the only window ended our test app altogether, and playback with it. An app with several windows keeps running, so call `stop()` when the player's window closes.
 
+**Closing the PiP window in the background counts as well (AE#1372).** AVKit pauses the player just before the window goes, while `pictureInPictureActive` is still true. The engine decides again when the host clears the flag, on iOS and tvOS. A paused video then gets its grace window (iOS) or is released (tvOS). On iOS, one that is still playing follows the rules above: it keeps playing for its audio while `backgroundPlaybackEnabled` is on.
+
 **A pause is a pause, whoever made it.** A paused video in the background is released after the grace window (`backgroundTeardownGraceSeconds`, 15 s by default). That holds for `pause()`, and also for a pause the system makes without the engine: AVPlayer pausing when AirPods are taken out, AVKit pausing from its own controls.
 
 **Loads and seeks wait.** A decision that falls into a `load()` or seek is made when it returns, never under it. That includes a pause pressed during a load, and a load the host starts in the background (next-episode autoplay, a playlist advance).
@@ -2448,6 +2450,8 @@ On tvOS only a PiP window (and the retention opt-in) keeps a video session; ever
 **A load while a video plays in the background keeps it playing (AE#1217).** A host that loads the next title in the background (an episode autoplay, a playlist advance, a new cast) gets the item handover a PiP window gets: the playing item stays attached until the new one replaces it. Before, the load paused and emptied the player, the app was no longer playing, and iOS refused every start of the new item (`SetRateFailed`), on AirPlay and off it.
 
 **The loopback server after a suspension (AE#1217, iOS).** iOS reclaims the sockets of an app it suspends, the native session's loopback listener included. On `willEnterForeground`, and before an AirPlay item swap, the engine binds the same port again, so the URLs AVPlayer and a receiver hold stay valid. When the port is taken, the session reloads at its position on a new server. A dead listener used to show up as `-1004` on return.
+
+The engine finds a dead listener by connecting to its own port (AE#1373). It asks the same before it reloads a stalled or dead item, so a listener lost at any other time is replaced too. How that works is in [architecture-native.md](architecture-native.md#the-loopback-listener-after-a-suspension-ios).
 
 **Phone calls and Siri.** A pause from an interruption is a pause like any other, so a paused video in the background is released after the grace window.
 

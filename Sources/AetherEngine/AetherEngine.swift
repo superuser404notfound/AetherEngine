@@ -1325,13 +1325,12 @@ public final class AetherEngine: ObservableObject {
             // window and never double-draw under the fullscreen host overlay.
             softwareHost?.updateSubtitleCompositor(cues: subtitleCues + secondarySubtitleCues, enabled: pictureInPictureActive, delaySeconds: softwareSubtitleDelaySeconds)
             noteVideoPresentationToHost()
-            #if os(tvOS)
             // PiP window closed while backgrounded: nothing keeps the app running anymore, so the
-            // wedge-safe teardown is due before idle suspension (mirrors the iOS pause-while-backgrounded path).
+            // wedge-safe teardown is due before idle suspension. The pause does not cover it on iOS
+            // (AE#1372): AVKit pauses at will-stop, with this flag still up until did-stop.
             if closingPictureInPictureOwesBackgroundDecision(wasActive: oldValue) {
                 settleBackgroundDecisionAfterPictureInPictureClosed()
             }
-            #endif
         }
     }
     /// A load left the flag up for a window the host built itself. The source it belonged to is gone
@@ -4764,6 +4763,11 @@ public final class AetherEngine: ObservableObject {
         guard Self.stalledConsumerRecoveryAllowed(
             consumerIsPaused: player.timeControlStatus == .paused,
             allowPausedConsumer: allowPausedConsumer) else { return }
+        if let session = nativeVideoSession, Self.lostServerNeedsRebuild(
+            serverListening: session.ensureServerListening(), refusal: sessionReloadRefusal) {
+            reloadAfterLostServer()
+            return
+        }
         // AE#422: mirror, not `currentTime()`. See `reengageStalledConsumer`; this path runs one
         // grace window deeper into the same stall.
         let anchor = Self.recoveryAnchorPosition(
