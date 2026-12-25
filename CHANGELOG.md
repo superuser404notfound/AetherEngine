@@ -55,6 +55,12 @@ the public-API contract.
 
 ### Fixed
 
+- **iOS: software-route Picture in Picture no longer submits Metal GPU work from `SubtitleFrameCompositor` while backgrounded.**
+  Previously, CoreImage composited subtitle overlays with its default Metal `CIContext` even after the app entered the
+  background, risking background GPU command-buffer rejections (`0xdead10cc` /
+  `kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted`). `SubtitleFrameCompositor` now switches to a CPU
+  `CIContext` while the app is backgrounded on iOS (excluding Mac Catalyst).
+
 - **A Resume or a seek no longer runs beside the clock in files whose audio is ahead of the picture (AE#1319, reported
   by @samimt55).** In such an MKV the audio opened a segment before its keyframe was read, so the last pictures of the
   previous one came first. AVPlayer puts the first picture on the segment's start, and picture and sound then ran up to

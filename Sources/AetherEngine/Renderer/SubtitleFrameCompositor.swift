@@ -75,6 +75,19 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
 
     // MARK: - State
 
+    /// iOS refuses Metal GPU command buffers while the app is backgrounded
+    /// (`kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted`), including during software
+    /// PiP. Process-wide, written from `AetherEngine+Background.swift` lifecycle observers (excluding
+    /// Mac Catalyst), read on the render thread to switch compositing to a CPU `CIContext`.
+    static var appInBackground: Bool {
+        get { backgroundLock.lock(); defer { backgroundLock.unlock() }; return _appInBackground }
+        set { backgroundLock.lock(); _appInBackground = newValue; backgroundLock.unlock() }
+    }
+    private static let backgroundLock = NSLock()
+    nonisolated(unsafe) private static var _appInBackground = false
+    /// Reads `appInBackground`; a test swaps it so it never flips the process-wide flag under others.
+    var isAppInBackground: @Sendable () -> Bool = { SubtitleFrameCompositor.appInBackground }
+
     private let lock = NSLock()
     private var cues: [SubtitleCue] = []
     private var enabled = false
@@ -92,9 +105,26 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
     private var styleLoaded = false
     private var styleObservation: SubtitleCaptionStyle.Observation?
 
-    private lazy var ciContext = CIContext(options: [.cacheIntermediates: false])
+    private var _gpuCIContext: CIContext?
+    private var _cpuCIContext: CIContext?
     private var pool: CVPixelBufferPool?
     private var poolFormat: (width: Int, height: Int, pixelFormat: OSType)?
+
+    private func renderContext(useCPU: Bool) -> CIContext {
+        lock.lock()
+        defer { lock.unlock() }
+        if useCPU {
+            if let existing = _cpuCIContext { return existing }
+            let ctx = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+            _cpuCIContext = ctx
+            return ctx
+        } else {
+            if let existing = _gpuCIContext { return existing }
+            let ctx = CIContext(options: [.cacheIntermediates: false])
+            _gpuCIContext = ctx
+            return ctx
+        }
+    }
 
     /// Any thread; called by the engine when its published cues or the PiP flag change.
     func update(cues: [SubtitleCue], enabled: Bool, delaySeconds: Double) {
@@ -238,8 +268,9 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         Self.carryAttachments(from: buffer, to: output)
         let base = CIImage(cvPixelBuffer: buffer)
         let composited = overlay.composited(over: base)
-        ciContext.render(composited, to: output, bounds: CGRect(x: 0, y: 0, width: width, height: height),
-                         colorSpace: Self.renderColorSpace(for: buffer))
+        let context = renderContext(useCPU: isAppInBackground())
+        context.render(composited, to: output, bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                       colorSpace: Self.renderColorSpace(for: buffer))
         Self.carryAttachments(from: buffer, to: output)
         return output
     }

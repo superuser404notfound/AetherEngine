@@ -1,9 +1,10 @@
+import Foundation
 import Testing
 import CoreGraphics
 import CoreVideo
 @testable import AetherEngine
 
-@Suite("Subtitle frame compositor logic")
+@Suite("Subtitle frame compositor logic", .timeLimit(.minutes(3)))
 struct SubtitleFrameCompositorTests {
     private func cue(_ id: Int, _ start: Double, _ end: Double) -> SubtitleCue {
         SubtitleCue(id: id, startTime: start, endTime: end, body: .text("line \(id)"))
@@ -280,5 +281,73 @@ struct SubtitleFrameCompositorTests {
     func untaggedSourceFallsBackTo709() throws {
         let space = SubtitleFrameCompositor.renderColorSpace(for: try blackFrame(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange))
         #expect(space.name == CGColorSpace.itur_709)
+    }
+
+    // MARK: - CPU background context
+
+    private func filledBlackFrame(width: Int, height: Int, format: OSType) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
+        CVPixelBufferCreate(kCFAllocatorDefault, width, height, format, attrs as CFDictionary, &pb)
+        let buffer = try #require(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        if let luma = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) {
+            memset(luma, 0, CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) * CVPixelBufferGetHeightOfPlane(buffer, 0))
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        return buffer
+    }
+
+    private func maxLuma8(_ buffer: CVPixelBuffer) -> UInt8 {
+        CVPixelBufferLockBaseAddress(buffer, [.readOnly])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, [.readOnly]) }
+        guard let luma = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return 0 }
+        let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
+        let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
+        let bpr = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        var peak: UInt8 = 0
+        for row in 0..<height {
+            let p = luma.advanced(by: row * bpr).assumingMemoryBound(to: UInt8.self)
+            for col in 0..<width { peak = max(peak, p[col]) }
+        }
+        return peak
+    }
+
+    @Test("background CPU context composites NV12 and 10-bit P010 PQ frames while preserving attachments")
+    func cpuContextCompositesNV12AndP010PQ() throws {
+        let compositor = SubtitleFrameCompositor(styleProvider: { .standard }, observesSystemStyle: false)
+        compositor.isAppInBackground = { true }
+
+        // 8-bit NV12 with built-in renderer.
+        let nv12 = try filledBlackFrame(width: 640, height: 360, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        compositor.update(cues: [SubtitleCue(id: 1, startTime: 0, endTime: 10, body: .text("SDR"))],
+                          enabled: true, delaySeconds: 0)
+        let nv12Out = compositor.composite(nv12, ptsSeconds: 1.0)
+        #expect(nv12Out !== nv12)
+        #expect(maxLuma8(nv12Out) > 100)
+
+        // 10-bit P010 PQ with built-in renderer and HDR/PAR attachments.
+        compositor.update(cues: [SubtitleCue(id: 2, startTime: 0, endTime: 10, body: .text("HDR"))],
+                          enabled: true, delaySeconds: 0)
+        let p010 = try filledBlackFrame(width: 640, height: 360, format: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        let aspect: NSDictionary = [
+            kCVImageBufferPixelAspectRatioHorizontalSpacingKey: 32,
+            kCVImageBufferPixelAspectRatioVerticalSpacingKey: 27,
+        ]
+        CVBufferSetAttachment(p010, kCVImageBufferPixelAspectRatioKey, aspect, .shouldPropagate)
+        CVBufferSetAttachment(p010, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+        CVBufferSetAttachment(p010, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+        CVBufferSetAttachment(p010, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+
+        let p010Out = compositor.composite(p010, ptsSeconds: 5.0)
+        #expect(p010Out !== p010)
+        #expect(attachment(p010Out, kCVImageBufferTransferFunctionKey) as? String
+                == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
+        #expect(attachment(p010Out, kCVImageBufferColorPrimariesKey) as? String
+                == kCVImageBufferColorPrimaries_ITU_R_2020 as String)
+        #expect(attachment(p010Out, kCVImageBufferYCbCrMatrixKey) as? String
+                == kCVImageBufferYCbCrMatrix_ITU_R_2020 as String)
+        let par = attachment(p010Out, kCVImageBufferPixelAspectRatioKey) as? NSDictionary
+        #expect(par?[kCVImageBufferPixelAspectRatioHorizontalSpacingKey] as? Int == 32)
     }
 }

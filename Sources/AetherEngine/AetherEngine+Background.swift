@@ -28,11 +28,17 @@ extension AetherEngine {
         // does not suspend the process, so a paused title would lose its pipeline for
         // nothing. Catalyst behaves like the native macOS build, which has no background handling.
         #if !targetEnvironment(macCatalyst)
+        #if os(iOS)
+        SubtitleFrameCompositor.appInBackground = UIApplication.shared.applicationState == .background
+        #endif
         let bgObserver = nc.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
             DeinterlaceFilter.appInBackground = true
+            #if os(iOS)
+            SubtitleFrameCompositor.appInBackground = true
+            #endif
             Task { @MainActor in
                 guard let self = self else { return }
                 self.noteDidEnterBackground()
@@ -61,6 +67,7 @@ extension AetherEngine {
                 self.noteVideoPresentationToHost()
                 // tvOS has no willEnterForeground observer here; this clears it there (AE#1217).
                 DeinterlaceFilter.appInBackground = false
+                SubtitleFrameCompositor.appInBackground = false
             }
         }
         retainLifecycleObserver(fgObserver)
@@ -74,6 +81,7 @@ extension AetherEngine {
             object: nil, queue: .main
         ) { [weak self] _ in
             DeinterlaceFilter.appInBackground = false
+            SubtitleFrameCompositor.appInBackground = false
             Task { @MainActor in self?.restoreServerAfterSuspension() }
         }
         retainLifecycleObserver(resumeObserver)
