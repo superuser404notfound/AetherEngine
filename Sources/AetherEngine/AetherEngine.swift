@@ -4385,7 +4385,7 @@ public final class AetherEngine: ObservableObject {
                       skipInitialSeek: LiveReloadPolicy.skipInitialSeek(isLive: isLive, isRejoin: true))
         // Resume only a viewer who was playing; the host's intent (#122) survives the in-place swap.
         // A paused title refused behind the tvOS screensaver used to start itself and wake it.
-        if host.transportIntentIsPlaying { host.play() }
+        if host.playsAfterSwap { host.play() }
         escalateH264HDRMediaPlaylistIfDue(code: rejection.code, expectedGeneration: expectedGeneration)
     }
 
@@ -4944,7 +4944,7 @@ public final class AetherEngine: ObservableObject {
         // run for a paused consumer at all; resuming is still the viewer's call, read from the host's
         // intent (#122), which the in-place swap keeps. Playing a paused title here woke the tvOS
         // screensaver its item had died behind.
-        if host.transportIntentIsPlaying { host.play() }
+        if host.playsAfterSwap { host.play() }
         if let rejoinPosition {
             // Stashed rather than seeked: the pre-readiness seek IS the wedge LiveReloadPolicy exists
             // to avoid, and a live seek does not defer itself (`shouldDeferHostSeek` excludes live), so
@@ -8236,6 +8236,7 @@ public final class AetherEngine: ObservableObject {
             }
             return
         }
+        nativeHost?.endSystemStop()
         activeTransportHost?.play()
         if let nativeHost { resumeFailureHold(host: nativeHost) }
         if state == .paused || state == .loading {
@@ -10073,7 +10074,7 @@ public final class AetherEngine: ObservableObject {
                       startPosition: loadedOptions.isLive ? nil : position,
                       skipInitialSeek: LiveReloadPolicy.skipInitialSeek(isLive: loadedOptions.isLive, isRejoin: true))
         // A receiver can refuse a session the viewer has paused (AE#1356); it stays paused.
-        if host.transportIntentIsPlaying { host.play() }
+        if host.playsAfterSwap { host.play() }
         armAirPlayProgressWatchdog(gen: loadGeneration, position: position)
     }
 

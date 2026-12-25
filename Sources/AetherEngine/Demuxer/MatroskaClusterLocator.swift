@@ -22,6 +22,9 @@ enum MatroskaClusterLocator {
 
     static let chunkBytes = 256 << 10
     static let maxProbes = 16
+    /// AE#1441: probes of one whole seek where the host asked for few requests (a held connection, one request
+    /// at a time). Each probe is a request there, and so is the read from the landing.
+    static let maxProbesOnSparingOrigin = 3
     /// A Cluster header (ID, 8-byte size, CRC-32, Timestamp, next element ID) fits in this.
     static let headerBytes = 48
 
@@ -30,7 +33,7 @@ enum MatroskaClusterLocator {
     /// interpolation closes in from one side only on a file with an uneven bit rate. `read` answers the bytes
     /// at an offset, fewer at the end of the file, or nil to stop.
     static func locate(
-        target: Int64, window: Int64, start: Cluster, size: Int64, endTicks: Int64,
+        target: Int64, window: Int64, start: Cluster, size: Int64, endTicks: Int64, maxProbes: Int = maxProbes,
         read: (_ offset: Int64, _ count: Int) -> [UInt8]?
     ) -> Result {
         var low = start

@@ -41,6 +41,8 @@ struct NetworkPhaseGate {
 final class AVIOReader: AVIOProvider, @unchecked Sendable {
 
     let url: URL
+    /// The host declared that this origin takes one request at a time.
+    var originAllowsOneRequest: Bool { OriginRequestBudget.shared.hostAllowsOneRequest(for: url) }
     private let openedHeaders: [String: String]
     /// AE#792: the session's live header set, when the reader was opened for one. Read per request,
     /// so a host that rotates a credential mid-session reaches the next request (a reconnect already

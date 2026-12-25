@@ -223,6 +223,44 @@ struct MatroskaSeekWithoutCuesTests {
         #expect(try Self.nextVideo(demuxer)?.seconds == 420)
     }
 
+    @Test("AE#1441: three probes still land close, on the best cluster they found")
+    func fewProbesKeepTheBestCluster() {
+        let (bytes, positions) = Self.clusters((0..<200).map { $0 < 150 ? 2_000 : 60_000 }, step: 5_000)
+        let start = MatroskaClusterLocator.Cluster(position: positions[0], ticks: 0)
+        let result = MatroskaClusterLocator.locate(
+            target: 900_000, window: 8_000, start: start, size: Int64(bytes.count), endTicks: 1_000_000,
+            maxProbes: MatroskaClusterLocator.maxProbesOnSparingOrigin, read: Self.reader(bytes))
+        #expect(result.probes <= 3)
+        #expect(result.cluster.ticks <= 900_000 && result.cluster.ticks > 0)
+        #expect(positions.contains(result.cluster.position))
+    }
+
+    enum Sparing: CaseIterable { case heldConnection, oneRequest }
+
+    @Test("AE#1441: a seek on an origin that wants few requests sends a handful of them", arguments: Sparing.allCases)
+    func fewRequestsOnSparingOrigin(_ kind: Sparing) throws {
+        let origin = try #require(KeepAliveRangeOrigin(data: UncuedMatroska.file(), contentType: "video/x-matroska"))
+        defer { origin.stop() }
+        let url = try #require(URL(string: "http://127.0.0.1:\(origin.port)/film.mkv"))
+        if kind == .oneRequest { OriginRequestBudget.shared.setHostLimit(1, for: url) }
+        defer { OriginRequestBudget.shared.setHostLimit(nil, for: url) }
+        let demuxer = Demuxer()
+        demuxer.matroskaKeyframeReadSeconds = 120
+        try demuxer.open(url: url, profile: .playback.withHeldSourceConnection(kind == .heldConnection))
+        defer { demuxer.close() }
+        for target in [420.0, 200, 560] {
+            let before = origin.servedRanges.count
+            #expect(demuxer.seek(to: Int64(target * 1000), streamIndex: 0))
+            let first = try #require(try Self.nextVideo(demuxer))
+            #expect(first.seconds <= target && first.seconds > 0, "\(target): \(first)")
+            // Three probes and the read from the landing.
+            #expect(origin.servedRanges.count - before <= 4, "\(target): \(origin.servedRanges.count - before) requests")
+        }
+        #expect(demuxer.seekBounded(to: 427, timeout: 60))
+        let first = try #require(try Self.nextVideo(demuxer))
+        #expect(first.key && first.seconds == 420, "\(first)")
+    }
+
     @Test("a file with Cues keeps libavformat's own seek")
     func cuesStayInCharge() throws {
         let (demuxer, _) = try Self.open(UncuedMatroska.file(cues: true))

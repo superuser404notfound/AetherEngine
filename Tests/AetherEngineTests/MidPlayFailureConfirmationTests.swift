@@ -198,6 +198,27 @@ struct MidPlayFailureConfirmationTests {
         #expect(!session.engine.failureHoldsPlay)
     }
 
+    @Test("AE#1427: a revive after a call or an unplugged output comes up paused, and a play press starts it",
+          arguments: [Stop.interruption, .routeRemoved])
+    func loopbackReviveAfterASystemStopStaysPaused(_ stop: Stop) async throws {
+        let session = try await DyingSession.loopback()
+        defer { session.close() }
+        try await session.waitUntilItemDied()
+        let host = try #require(session.engine.nativeHost)
+        let dead = host.avPlayer.currentItem
+        session.perform(stop)
+        session.serveEverySegment()
+        try await waitFor { host.avPlayer.currentItem !== dead && host.isReady }
+        try await Task.sleep(for: .seconds(1))
+        #expect(host.avPlayer.timeControlStatus == .paused)
+        #expect(session.engine.playbackPhase == .paused)
+
+        if stop == .interruption { _ = session.engine.noteAudioInterruptionEnded() }
+        session.engine.play()
+        try await waitFor { host.avPlayer.timeControlStatus == .playing }
+        #expect(session.engine.playbackPhase == .playing)
+    }
+
     @Test("handing the session to the software path does not read as a pause on the way")
     func loopbackToSoftwarePath() async throws {
         let session = try await DyingSession.loopback()

@@ -61,9 +61,13 @@ extension Demuxer {
         let endTicks = Int64(min(endSeconds / scale, Self.maxPlausibleIndexTicks))
         var probes = 0
         var bytesRead: Int64 = 0
+        let sparing = openProfile.avioHeldConnection
+            || (avioProvider as? AVIOReader)?.originAllowsOneRequest == true
         func locate(_ ticks: Int64) -> MatroskaClusterLocator.Cluster {
             let result = MatroskaClusterLocator.locate(
-                target: ticks, window: window, start: start, size: size, endTicks: endTicks) { offset, count in
+                target: ticks, window: window, start: start, size: size, endTicks: endTicks,
+                maxProbes: sparing ? max(0, MatroskaClusterLocator.maxProbesOnSparingOrigin - probes)
+                    : MatroskaClusterLocator.maxProbes) { offset, count in
                     readForClusterSearchLocked(ctx, pb: pb, offset: offset, count: count)
             }
             probes += result.probes
@@ -87,7 +91,10 @@ extension Demuxer {
             let readUntil = began + matroskaKeyframeReadSeconds
             var through = target
             var previous: MatroskaClusterLocator.Cluster?
-            for (attempt, lead) in Self.matroskaKeyframeLeadSeconds.enumerated() {
+            // With three probes for the whole seek there is one attempt, with the lead that nearly always holds a
+            // keyframe. Its landing may lie further back, and the read from there finds the last one.
+            let leads = sparing ? [Self.matroskaKeyframeLeadSeconds[1]] : Self.matroskaKeyframeLeadSeconds
+            for (attempt, lead) in leads.enumerated() {
                 var cluster = locate(max(start.ticks, target - Int64(lead / scale)))
                 // Out of time, a search answers whatever it had, down to the head of the file.
                 if let previous, avioProvider?.readDeadlineFired == true { cluster = previous }
@@ -102,11 +109,11 @@ extension Demuxer {
                 let outOfTime = DispatchTime.now() >= readUntil || avioProvider?.readDeadlineFired == true
                 var landing = keyframe ?? cluster
                 var verified = keyframe != nil
-                if keyframe == nil, !outOfTime, isVideo, attempt == Self.matroskaKeyframeLeadSeconds.count - 1 {
+                if keyframe == nil, !outOfTime, isVideo, !sparing, attempt == leads.count - 1 {
                     // A GOP longer than the last lead: the nearest keyframe known to be one, at worst the first.
                     landing = Self.indexedKeyframe(stream, atOrBefore: target) ?? start
                     verified = true
-                } else if keyframe == nil, outOfTime, isVideo, attempt == 0 {
+                } else if keyframe == nil, outOfTime, isVideo, attempt == 0, !sparing {
                     let further = locate(max(start.ticks, target - Int64(Self.matroskaKeyframeLeadSeconds[1] / scale)))
                     if avioProvider?.readDeadlineFired != true { landing = further }
                     clearLatchedReadStateLocked(ctx)

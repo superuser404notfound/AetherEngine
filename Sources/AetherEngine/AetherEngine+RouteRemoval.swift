@@ -46,6 +46,7 @@ extension AetherEngine {
     func noteOutputRouteRemoved() {
         resumeAfterInterruption = false
         playDeferredByInterruption = false
+        nativeHost?.noteSystemStop()
         nativeHost?.turnTransportRestartIntoPause()
         endFailureHold()
         guard softwareHost != nil || audioHost != nil else { return }

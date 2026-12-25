@@ -2615,6 +2615,7 @@ The engine finds a dead listener by connecting to its own port (AE#1373). It ask
 
 **Phone calls and Siri.** A pause from an interruption is a pause like any other, so a paused video in the background is released after the grace window.
 
+- A native item that dies around the stop is replaced as usual, but the fresh one stays paused until the resume or a play press. The same goes for unplugged headphones (AE#1427).
 - When the interruption ends inside that window and the system grants `.shouldResume`, the session resumes, native video in the background included.
 - A longer call finds the session released. It stays paused, and `needsForegroundVideoRestore` is true as after any background teardown.
 - With `backgroundPlaybackEnabled` off, the end of an interruption never restarts a video in the background.

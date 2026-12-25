@@ -65,6 +65,7 @@ extension AetherEngine {
 
     func noteAudioInterruptionBegan() {
         audioInterruptionActive = true
+        nativeHost?.noteSystemStop()
         endFailureHold()
     }
 

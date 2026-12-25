@@ -334,6 +334,14 @@ final class OriginRequestBudget: @unchecked Sendable {
         return current
     }
 
+    /// Whether the host declared a ceiling of one request for this origin.
+    func hostAllowsOneRequest(for url: URL) -> Bool {
+        guard let key = Self.originKey(for: url) else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        return origins[headLocked(key)]?.hostLimit == 1
+    }
+
     // MARK: - Redirect chains
 
     /// A request against `source` is being answered by `target`, i.e. the reader has just been

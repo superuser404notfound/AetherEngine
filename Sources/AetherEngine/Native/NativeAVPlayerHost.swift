@@ -520,6 +520,24 @@ final class NativeAVPlayerHost {
     private var didSampleSettledRoute = false
     /// Latched transport intent; the readyToPlay observer re-asserts it if play() was swallowed during a replaceCurrentItem swap (keepNativeHost reload: AVPlayer drops rate to 0 and parks at readyToPlay+paused forever).
     @Published private(set) var playIntent = false
+    /// AE#1427: when a call or an unplugged output stopped a playing session, nil otherwise. `playIntent` stays
+    /// true through such a stop (#122), because the resume after the call reads it. AVPlayer does the stopping,
+    /// so an item mounted in the meantime would start again without this.
+    private var systemStopAt: DispatchTime?
+
+    func noteSystemStop() { systemStopAt = playIntent ? .now() : nil }
+    /// Somebody pressed play since, the resume after a call included.
+    func endSystemStop() { systemStopAt = nil }
+
+    /// Whether an item swapped in under the running session may start.
+    var playsAfterSwap: Bool { playIntent && systemStopAt == nil }
+
+    /// A player that runs a second later was not stopped, or somebody started it on AVPlayer itself.
+    private func forgetSystemStopIfPlaying() {
+        guard let stopped = systemStopAt, avPlayer.timeControlStatus == .playing,
+              DispatchTime.now() > stopped + 1 else { return }
+        systemStopAt = nil
+    }
     private var rateObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
     /// AE#440: the waiting REASON changes without `timeControlStatus` changing. A live join goes
@@ -1022,7 +1040,7 @@ final class NativeAVPlayerHost {
                     self.duration = item.duration.seconds.isFinite ? item.duration.seconds : 0
                     self.isReady = true
                     // Re-assert play() if the replaceCurrentItem swap swallowed it (playIntent latch).
-                    if self.playIntent, self.avPlayer.timeControlStatus == .paused {
+                    if self.playsAfterSwap, self.avPlayer.timeControlStatus == .paused {
                         EngineLog.emit(
                             "[NativeAVPlayerHost] #\(self.sessionID) readyToPlay with play intent "
                             + "but player parked (swallowed play() during item swap); re-issuing play()",
@@ -1285,6 +1303,7 @@ final class NativeAVPlayerHost {
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 if self.mountSeekPending { return }
+                self.forgetSystemStopIfPlaying()
                 // renderedTime tracks the parked on-screen frame mid-seek (issue #49).
                 self.renderedTime = value
                 // seekInFlight suppresses currentTime: AVPlayer still reports pre-seek clock until physical landing (issue #37).
@@ -3089,6 +3108,7 @@ final class NativeAVPlayerHost {
         if isRestartingTransport { endTransportRestart(); if value == 0 { publishPauseAfterHold() } }
         // Non-zero rate counts as play intent (must survive replaceCurrentItem swap like play() does).
         playIntent = (value != 0)
+        endSystemStop()
         // #436: `play()` is rate 1.0 by definition, and it is re-issued from paths no client can see:
         // the readyToPlay re-assert after an item swap, interruption and background resume, the #287
         // premature-end recovery, plus AVKit's own transport and the remote command centre calling
@@ -3438,6 +3458,7 @@ final class NativeAVPlayerHost {
         // Pause before item swap: keepNativeHost reload carries rate=1.0 across replaceCurrentItem; without this the new item auto-resumes and beats the waitForSwitch gate (audio leads video on episode autoplay, issue #15).
         // Clear playIntent so the previous session can't restart the next item at ITS readyToPlay.
         playIntent = false
+        endSystemStop()
         avPlayer.pause()
         avPlayer.replaceCurrentItem(with: nil)
         playerItem = nil
