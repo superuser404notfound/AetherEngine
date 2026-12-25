@@ -1675,6 +1675,9 @@ public final class AetherEngine: ObservableObject {
     var resumeAfterInterruption = false
     /// True between an audio-session interruption's BEGAN and ENDED. See `AetherEngine+InterruptionGuard.swift`.
     var audioInterruptionActive = false
+    /// The player stands still because its item failed, and the engine is still deciding whether that
+    /// failure is real. See `AetherEngine+FailureHold.swift`.
+    var failureHoldsPlay = false
     /// A `play()` pressed while an interruption was active on a renderer path, held until it ends.
     var playDeferredByInterruption = false
     /// Bumped by every `pause()`: lets an await in the interruption-end path see that the user paused meanwhile.
@@ -4968,6 +4971,8 @@ public final class AetherEngine: ObservableObject {
         host: NativeAVPlayerHost,
         isStarved: Bool
     ) {
+        // A failure surfaced while the seek was in flight is the end of it.
+        if case .error = state { return }
         let now = Date()
         if isStarved, now >= stallRecoveryWindowUntil {
             stallRecoveryWindowUntil = now.addingTimeInterval(Self.stallRecoveryWindowSeconds)
@@ -4983,14 +4988,15 @@ public final class AetherEngine: ObservableObject {
             windowUntil: stallRecoveryWindowUntil,
             reasserts: stallRecoveryReasserts
         )
-        let recoveredState = Self.seekRecoveredState(
+        // AE#1426: a player that stands because its item failed was not paused.
+        let recoveredState: PlaybackState = failureHoldsPlay ? .playing : Self.seekRecoveredState(
             transportIntentIsPlaying: transportIntentIsPlaying,
             statusIsPaused: statusIsPaused,
             shouldReassertPausedStatus: shouldReassertPausedStatus
         )
         state = recoveredState
         isBuffering = recoveredState == .playing
-            && liveStatus == .waitingToPlayAtSpecifiedRate
+            && (liveStatus == .waitingToPlayAtSpecifiedRate || (failureHoldsPlay && statusIsPaused))
         if shouldReassertPausedStatus {
             stallRecoveryReasserts += 1
             playIntentMirror.set(true)
@@ -6165,6 +6171,7 @@ public final class AetherEngine: ObservableObject {
         // Round 3: and the transport it is rebuilding toward, for the same window and the same
         // reason. The host this load replaces is the one a stacked rebuild would ask.
         transportIntentUnderReconstruction = options.autoplay
+        failureHoldsPlay = false
         isBuffering = false
         residentPlaylistRanges = []
         residentRanges = []
@@ -8183,6 +8190,7 @@ public final class AetherEngine: ObservableObject {
             return
         }
         activeTransportHost?.play()
+        if let nativeHost { resumeFailureHold(host: nativeHost) }
         if state == .paused || state == .loading {
             state = .playing
         }
@@ -8230,7 +8238,7 @@ public final class AetherEngine: ObservableObject {
         // value would no-op. SW/audio hosts have no competing transport owner so `state` is authoritative there.
         let isPlaying: Bool
         if let nativeHost, !audioAVPlayerActive && audioHost == nil && softwareHost == nil {
-            isPlaying = nativeHost.isEffectivelyPlaying
+            isPlaying = nativeHost.isEffectivelyPlaying || failureHoldsPlay
         } else {
             isPlaying = (state == .playing)
         }
@@ -11271,6 +11279,7 @@ public final class AetherEngine: ObservableObject {
         resumeAfterInterruption = false
         playDeferredByInterruption = false
         audioInterruptionActive = false
+        failureHoldsPlay = false
         #if os(iOS) || os(tvOS)
         // A deactivation still queued from a previous teardown must not land on this session (#215).
         audioSessionDeactivationTask?.cancel()

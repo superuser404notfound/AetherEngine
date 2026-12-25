@@ -179,6 +179,8 @@ A seek stays visible through `isSeeking` and `seekEvents`. The reader axis is vi
 - When the software on-demand loop pauses, and how it resumes: [architecture-software.md, Rebuffering on the on-demand loop](architecture-software.md#rebuffering-on-the-on-demand-loop).
 - `rebufferProgress` reports how far a rebuffer is from resuming (AE#1168). The software pumps publish their own resume condition (`AudioLookaheadPolicy.rebufferProgress`). On the AVPlayer paths the engine reads AVPlayer's loaded ranges ahead of the on-screen frame, and has a target only when `liveRebufferResumeSeconds` lets `NativeAVPlayerHost` end the hold itself with `playImmediately`. The value follows the phase, not `isBuffering`, because the raw flag is also up during a live join's hold.
 
+- On the native paths an item failure that is still being confirmed reads `.rebuffering` too (AE#1426). AVPlayer drops to rate 0 when an item fails mid-play and reports it like a pause, but the engine first watches whether the item recovers: 5 s before a remote HLS failure is surfaced, 3 s before a loopback item is reloaded. `AetherEngine+FailureHold.swift` keeps `state` at `.playing` with `isBuffering` up for that time, and across the reload until the fresh item plays. A pause, an interruption or a removed output ends it early, and the stop is then published as a pause.
+
 **`.stalled(reconnecting:)`** is a problem with the source connection (a drop, or a 429 / 503 backoff) while the `AVIOReader` retries.
 
 - It is a typed signal, not log text. The reader pushes a `flowing` / `reconnecting` phase through `Demuxer.onNetworkPhaseChanged`. The owning host forwards it (`HLSVideoEngine` on the native path, the software and audio hosts directly), and the engine hops it to the main actor.

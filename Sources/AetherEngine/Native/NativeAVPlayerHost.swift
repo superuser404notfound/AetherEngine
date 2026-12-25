@@ -62,6 +62,10 @@ final class NativeAVPlayerHost {
     @Published private(set) var failure: PlaybackErrorInfo?
     /// #50: monotonic token; bumped on each deferred .failed so a superseding failure or item swap cancels the in-flight confirmation.
     private var failureConfirmToken: Int = 0
+    /// Where the current item's mid-play failure stands. AVPlayer drops to rate 0 the moment the item
+    /// fails, seconds before anyone knows whether it recovers, so the engine reads this to tell that
+    /// stop from a pause (`AetherEngine+FailureHold.swift`).
+    @Published private(set) var failureConfirmation: FailureConfirmation = .none
     /// AE#1151: the verdict on the current item's failure, decided once by whoever asks first, the
     /// engine's own handler or a host through `AetherEngine.failureDisposition(of:event:)`. Both
     /// observe the same KVO change about a millisecond apart, and the verdict consumes one-shot
@@ -511,7 +515,7 @@ final class NativeAVPlayerHost {
     /// One-shot guard; route capability check runs after first .playing, not readyToPlay -- early sampling false-positived the downmix warning on stereo-idle sinks (issue #24).
     private var didSampleSettledRoute = false
     /// Latched transport intent; the readyToPlay observer re-asserts it if play() was swallowed during a replaceCurrentItem swap (keepNativeHost reload: AVPlayer drops rate to 0 and parks at readyToPlay+paused forever).
-    private var playIntent = false
+    @Published private(set) var playIntent = false
     private var rateObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
     /// AE#440: the waiting REASON changes without `timeControlStatus` changing. A live join goes
@@ -920,6 +924,7 @@ final class NativeAVPlayerHost {
             self.consumeDiagnostics(snapshot, request: request, reader: diagnostics, sid: sid)
         }
         failure = nil
+        failureConfirmation = .none
         routedFailures = [:]
         startupEndConfirmItem = nil
         pendingDisplayRejection = nil
@@ -1251,7 +1256,8 @@ final class NativeAVPlayerHost {
                 guard let self, self.sessionID == sid else { return }
                 // Live rate, not the notification's: a play() right after a pause() must not be undone by the older echo.
                 let rate = self.avPlayer.rate
-                let ready = self.playerItem?.status == .readyToPlay
+                // An item whose failure is being confirmed was mounted long ago, whatever its status says now.
+                let ready = self.playerItem?.status == .readyToPlay || self.failureConfirmation == .running
                 let old = self.playIntent
                 let intent = (self.prematureEndRecoveryInFlight || self.isRestartingTransport || !ready)
                     ? old
@@ -1588,6 +1594,7 @@ final class NativeAVPlayerHost {
         if route == .reviveEndFailure {
             // #93 round 3: loopback path. Count the death for the engine's revive escalation. It
             // leaves the deferred `.failed` confirmation alone, as it always did.
+            failureConfirmation = .running
             endFailureCount += 1
             return
         }
@@ -1603,6 +1610,7 @@ final class NativeAVPlayerHost {
 
         switch route {
         case .confirmAfterPlayback:
+            failureConfirmation = .running
             confirmFailureAfterPlayback(desc, item: item, token: token)
         case .confirmStartupEndFailure:
             confirmStartupEndFailure(desc, item: item, token: token, error: error)
@@ -1754,8 +1762,14 @@ final class NativeAVPlayerHost {
                     + "clock=\(String(format: "%.2f", self.renderedTime)) advanced=\(advanced))",
                     category: .engine
                 )
+                self.withdrawFailureConfirmation()
             }
         }
+    }
+
+    /// The failure did not stand. What the player does now speaks for itself again.
+    func withdrawFailureConfirmation() {
+        failureConfirmation = .withdrawn
     }
 
     /// How long a failure that may heal by itself is watched before anything acts on it.
@@ -3368,6 +3382,7 @@ final class NativeAVPlayerHost {
         notificationObservers.removeAll()
         // Clear terminal flags: keepNativeHost reload reuses the host and @Published replays on subscribe; stale failure/didReachEnd corrupt the new session (issue #15).
         failure = nil
+        failureConfirmation = .none
         routedFailures = [:]
         startupEndConfirmItem = nil
         // Audit Vcore-102: the same replay would hand the successor's sinks this item's refusal.
