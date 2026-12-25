@@ -334,7 +334,7 @@ extension AetherEngine {
         case owedDecisionSettled
         /// A pause while backgrounded, from `pause()` or from the player itself (LIF-201, LIF-202).
         case paused
-        /// tvOS: the PiP window closed while backgrounded (LIF-105).
+        /// The PiP window closed while backgrounded (LIF-105, AE#1372).
         case pictureInPictureClosed
         /// #127: the grace window ran out.
         case graceWindowExpired
