@@ -31,7 +31,7 @@ struct SnapKeyframesAfterResumeTests {
         let host = SoftwarePlaybackHost(reposition: { dem, target, budget, queue, superseded in
             let deadline = ContinuousClock.now.advanced(by: .seconds(1))
             while await box.listCount == 0, ContinuousClock.now < deadline {
-                try? await Task.sleep(nanoseconds: 5_000_000)
+                do { try await Task.sleep(nanoseconds: 5_000_000) } catch { break }
             }
             return await dem.seekBounded(to: target, timeout: budget, on: queue, isSuperseded: superseded)
         })
