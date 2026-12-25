@@ -84,6 +84,15 @@ the public-API contract.
   `CIContext` while the app is backgrounded on iOS (excluding Mac Catalyst), covering both built-in and host-provided
   overlays.
 
+- **TrueHD no longer falls a quarter to half a second behind the picture (AE#1366, reported by @l984-451, reproduced by
+  @cmcpherson274).** In files that pack many TrueHD units into one Matroska block, only the first unit has a time. The
+  engine made up the others, slightly too fast, then took the difference for lost audio and filled it with silence.
+  MakeMKV writes such files. Only times that come from the file count now.
+
+- **Rendered Atmos and DTS:X stay with the picture after missing packets (AE#1414, reported with measurements by
+  @hp561).** With `objectAudioRendering` on, a gap in the source put everything after it early by the gap's length,
+  until the next seek. It is now filled with silence, as on the channel bridge since 7.79.0.
+
 - **A Resume or a seek no longer runs beside the clock in files whose audio is ahead of the picture (AE#1319, reported
   by @samimt55).** In such an MKV the audio opened a segment before its keyframe was read, so the last pictures of the
   previous one came first. AVPlayer puts the first picture on the segment's start, and picture and sound then ran up to

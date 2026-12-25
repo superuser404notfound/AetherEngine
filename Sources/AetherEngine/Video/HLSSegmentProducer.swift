@@ -4285,6 +4285,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         packet.pointee.dts = synthesized
                         packet.pointee.pts = packet.pointee.dts
                         timestampsSynthesized = true
+                        if isAudioPkt { SynthesizedAudioTime.mark(packet) }
                         noteSynthesizedTimestamp(strideTicks: stride, isVideo: isVideoPkt)
                     }
                 }

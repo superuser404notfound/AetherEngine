@@ -1305,6 +1305,9 @@ final class AudioBridge: @unchecked Sendable {
         // packet.pts is the source position of the encoded packet (preskip + content), so it keeps FLAC aligned
         // with source-PTS=packet.pts like the video segments regardless of auto-trim.
         let packetPts = packet.pointee.pts
+        // AE#1366: only a time the source gave can say that audio is missing. A made-up one still anchors a
+        // rebase, since the packets before the next real time need a place.
+        let sourcePts = SynthesizedAudioTime.isMarked(packet) ? Self.avNoPTS : packetPts
 
         guard let sf = borrowScratchSrcFrame() else { return results }
         defer { av_frame_unref(sf) }
@@ -1353,10 +1356,10 @@ final class AudioBridge: @unchecked Sendable {
                     consumedSource = SourcePosition(pts: packetPts, rate: sf.pointee.sample_rate)
                     lastPacketSource = nil
                 } else if firstFrameOfPacket {
-                    fillSourceGapIfNeeded(before: packetPts, enc: enc, fifo: fifoPtr, results: &results)
+                    fillSourceGapIfNeeded(before: sourcePts, enc: enc, fifo: fifoPtr, results: &results)
                 }
                 if firstFrameOfPacket { packetHadFrame = true }
-                if firstFrameOfPacket, packetPts != Self.avNoPTS {
+                if firstFrameOfPacket, sourcePts != Self.avNoPTS {
                     lastPacketSource = SourcePosition(pts: packetPts, rate: sf.pointee.sample_rate)
                 }
                 firstFrameOfPacket = false
@@ -1372,7 +1375,7 @@ final class AudioBridge: @unchecked Sendable {
                         packetDecoded = true
                         // A packet without a time cannot anchor the next comparison, so the silent
                         // packets before it are still waiting for one that can.
-                        if packetPts != Self.avNoPTS { silentPacketsSinceDecode = 0 }
+                        if sourcePts != Self.avNoPTS { silentPacketsSinceDecode = 0 }
                     }
                 }
             }

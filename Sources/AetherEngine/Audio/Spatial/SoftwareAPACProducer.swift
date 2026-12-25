@@ -46,6 +46,7 @@ final class SoftwareAPACProducer: SoftwareAudioProducing, @unchecked Sendable {
     init(bridge: SpatialAudioBridge, stream: UnsafeMutablePointer<AVStream>) {
         self.bridge = bridge
         self.tap = LazyTapDecoder(stream: stream)
+        bridge.setFillsSourceGaps(true)
     }
 
     var feedEpoch: UInt64 { feedLock.withLock { _feedEpoch } }

@@ -36,6 +36,10 @@ final class TrueHDObjectAudioDecoder: ObjectAudioDecoding {
     private var bedRolesSerial: UInt32?
     private var bedPlanes: [UnsafePointer<Float>] = []
     private(set) var selfResetCount = 0
+    /// A demuxed packet is one access unit, 40 frames at the 48 kHz the bridge renders.
+    private static let framesPerAccessUnit: Int64 = 40
+    private var pushedFrames: Int64 = 0
+    var nextInputFrameOffset: Int64? { pushedFrames }
     /// Blocks between a reset and the first metadata, so objects play from the first frame (see
     /// `ObjectMetadataHold`), and the released block last handed out, whose planes it owns.
     private let hold = ObjectMetadataHold()
@@ -65,6 +69,7 @@ final class TrueHDObjectAudioDecoder: ObjectAudioDecoding {
             throw failure
         }
         guard status == TRUEHD_ATMOS_OK else { throw error(status) }
+        pushedFrames += Self.framesPerAccessUnit
     }
 
     func nextBlock() throws -> ObjectAudioDecodedBlock? {
@@ -150,6 +155,7 @@ final class TrueHDObjectAudioDecoder: ObjectAudioDecoding {
 
     func reset() {
         _ = truehd_atmos_decoder_reset(handle)
+        pushedFrames = 0
         hold.arm()
         lent = nil
     }

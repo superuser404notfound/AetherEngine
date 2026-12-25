@@ -129,6 +129,22 @@ struct Issue1208BridgeSourceGapTests {
         #expect(result.filled.isEmpty)
     }
 
+    /// AE#1366: a laced Matroska block times only its first TrueHD unit. The producer made up the others a
+    /// tick apart, 20 % too fast, and one of those next to a real time looked like a quarter second hole.
+    @Test("A time the producer made up is never read as a gap, one the source gave still is", arguments: [true, false])
+    func madeUpTimesAreNoGap(marked: Bool) throws {
+        let fixture = try Fixture(seconds: 3, gapAfter: .infinity, gapSeconds: 0)
+        let half = Int64((0.5 / av_q2d(fixture.timeBase)).rounded())
+        for i in fixture.packets.count / 3..<fixture.packets.count / 3 + 5 {
+            fixture.packets[i].pointee.pts += half
+            fixture.packets[i].pointee.dts += half
+            if marked { SynthesizedAudioTime.mark(fixture.packets[i]) }
+        }
+        let result = try outputEnd(fixture, fillsGaps: true)
+        #expect(result.filled.isEmpty == marked)
+        if marked { #expect(abs(result.end - fixture.lastSourceEnd) < 0.05) }
+    }
+
     @Test("Timestamps that drift slowly against the samples are not a gap")
     func driftIsNoGap() throws {
         // 10 % slower timestamps: 0.3 s behind after 3 s, but no single step near a quarter second.
