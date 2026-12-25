@@ -396,6 +396,55 @@ struct LineArtUpscalerTests {
         #expect(!up.isDisabled && up.plan.scaler == .lanczos && up.runningLineArt == nil)
     }
 
+    /// AE#1317: a mode or size asked for while playing replaces the stage, and a rung that overran here before
+    /// starts one lower.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func lineArtChangesWhilePlaying() throws {
+        FrameUpscaler.resetLineArtCostMemoryForTesting()
+        defer { FrameUpscaler.resetLineArtCostMemoryForTesting() }
+        let p = try plan(640, 360)
+        let up = try #require(FrameUpscaler(plan: p, frameInterval: 1))
+        let published = LockedPlan()
+        up.onEvent = { if case let .firstFrame(plan, _) = $0 { published.set(plan) } }
+        let input = try ChainFrames.gradient(640, 360, tenBit: false)
+        #expect(up.upscale(input, pts: .invalid) != nil)
+
+        let medium = LineArtSettings(mode: .denoise, size: .medium)
+        #expect(up.requestLineArt(medium))
+        #expect(up.upscale(input, pts: .invalid) != nil)
+        #expect(up.runningLineArt == medium && published.value?.lineArt == medium && !up.isDegraded)
+
+        let large = LineArtSettings(mode: .restore, size: .large)
+        for _ in 0..<2 { LineArtCostMemory.record(plan: p, rung: large, frameInterval: 1, meanMs: 2000) }
+        #expect(up.requestLineArt(large))
+        #expect(up.upscale(input, pts: .invalid) != nil)
+        #expect(up.runningLineArt == LineArtSettings(mode: .restore, size: .medium) && up.isDegraded)
+
+        var lanczos = p
+        lanczos.scaler = .lanczos
+        let other = try #require(FrameUpscaler(plan: lanczos, frameInterval: 1))
+        #expect(!other.requestLineArt(medium), "another scaler is a reload")
+    }
+
+    /// The stage that runs keeps delivering while the next one is built.
+    @Test(.timeLimit(.minutes(3)))
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func lineArtChangeLeavesNoGap() async throws {
+        FrameUpscaler.resetLineArtCostMemoryForTesting()
+        let up = try #require(FrameUpscaler(plan: try plan(640, 360), frameInterval: 1,
+                                            buildQueue: DispatchQueue(label: "test.lineart.build")))
+        let input = try ChainFrames.gradient(640, 360, tenBit: false)
+        while up.upscale(input, pts: .invalid) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let wanted = LineArtSettings(mode: .restoreSoft, size: .medium)
+        #expect(up.requestLineArt(wanted))
+        while up.runningLineArt != wanted {
+            #expect(up.upscale(input, pts: .invalid) != nil)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(up.upscale(input, pts: .invalid) != nil)
+    }
+
     /// A restore overrun earlier in the process starts the next stage that it covers without the restore pass.
     @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)

@@ -12,6 +12,9 @@ the public-API contract.
 
 ### Added
 
+- **`setLineArt(_:)` changes the Anime4K mode and size while playing (AE#1317, asked for by @LinkPass888).** No reload and
+  no gap: the running stage delivers until the new one is built. It returns false when no line-art stage runs.
+
 - **A host can read and observe the session's options (AE#1398, requested by @jihongboo).** `$sessionOptions` holds what
   was requested and what last took effect, so a proposed change can be told from an applied one. Headers, keys and
   subtitle URLs are left out. See [api.md › Reading the session's options](docs/api.md#reading-the-sessions-options).

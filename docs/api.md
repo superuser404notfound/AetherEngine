@@ -4318,6 +4318,18 @@ options.upscaleScaler = .lineArt
 options.lineArt = LineArtSettings(mode: .restoreSoft, size: .medium)
 ```
 
+**Changing it while playing.** `setLineArt(_:)` switches the mode and size without a reload while a line-art stage runs:
+
+```swift
+if !player.setLineArt(LineArtSettings(mode: .denoise, size: .medium)) {
+    try await player.reloadAtCurrentPosition { $0.lineArt = LineArtSettings(mode: .denoise, size: .medium) }
+}
+```
+
+- It returns false and changes nothing when no line-art stage runs. Turning line art on or off, or another `upscaleScaler`, needs the reload.
+- The old stage keeps delivering while the new one is built, a few hundred ms for a size that was not compiled yet. `activeUpscale?.lineArt` changes with the first frame of the new one.
+- Later rebuilds of the session (an audio switch, a return from the background) keep the new setting.
+
 There is no way to load custom GLSL. The networks are generated from Anime4K's GLSL at build time (`Scripts/generate-line-art-shader.py`, weights unchanged) and compiled into the engine.
 
 **Modes.** Anime4K's own advice is that the correct mode is the one that looks best. What each one is made for, after its documentation:

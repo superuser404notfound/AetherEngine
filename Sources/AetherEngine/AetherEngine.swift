@@ -3501,6 +3501,9 @@ public final class AetherEngine: ObservableObject {
     /// AE#923: the narrow write for `setAudioShaping`, for the same reason as the delay above.
     func setLoadedAudioShaping(_ shaping: AudioShaping) { setLive(\.audioShaping, shaping) }
 
+    /// AE#1317: the narrow write for `setLineArt`, so a rebuild keeps the mode and size.
+    func setLoadedLineArt(_ settings: LineArtSettings) { setLive(\.lineArt, settings) }
+
     /// Sodalite#242: the narrow write for `setNormalizationGain`, same reason as the delay above.
     func setLoadedNormalizationGain(_ gainDB: Double?) { setLive(\.normalizationGainDB, gainDB) }
 

@@ -166,6 +166,12 @@ final class FrameUpscaler: @unchecked Sendable {
         processLock.lock(); defer { processLock.unlock() }
         return (stage?.plan ?? initialPlan).scaler == .lineArt ? lineArtRung : nil
     }
+    /// AE#1317: the rung the host asked for while the session plays, until a stage runs it.
+    private var lineArtRequest: LineArtSettings?
+    /// The `buildGeneration` a stage for `lineArtRequest` is being built under.
+    private var lineArtSwitchGeneration: Int?
+    /// What that stage was asked for; a newer request can replace `lineArtRequest` meanwhile.
+    private var lineArtSwitchAsked = LineArtSettings()
     /// nil while `buildQueue` builds it.
     private var stage: Stage?
     /// The zoom the view applies, while there is one; `begin` windows the stage to it
@@ -331,6 +337,11 @@ final class FrameUpscaler: @unchecked Sendable {
         switch built {
         case let .success(box):
             guard !isDisabled else { box.value.release(); return }
+            if lineArtSwitchGeneration == generation {
+                lineArtSwitchGeneration = nil
+                finishLineArtSwitch(to: box.value)
+                return
+            }
             stage = box.value
             EngineLog.emit(String(format: "[Upscale] stage built in %.0f ms", ms), category: .swPlayback)
             // An async switch published the plan it asked for. The stage can build another one (an ML output
@@ -345,6 +356,13 @@ final class FrameUpscaler: @unchecked Sendable {
             }
             pendingSwitch = nil
         case let .failure(error):
+            if lineArtSwitchGeneration == generation {
+                lineArtSwitchGeneration = nil
+                lineArtRequest = nil
+                EngineLog.emit("[Upscale] line art stays on \(lineArtRung.logName), the other stage was not built: \(error)",
+                               category: .swPlayback)
+                return
+            }
             disable(reason: "stage not built: \(error)")
         }
     }
@@ -443,6 +461,7 @@ final class FrameUpscaler: @unchecked Sendable {
             guard rebuild(for: input, width: picture.width, height: picture.height) else { return .passThrough }
         }
         applyRememberedOverrun()
+        applyLineArtRequest()
         applyWindow(input: input, picture: picture)
         guard !isDisabled, let stage else { return .passThrough }
         lastPassThroughNote = nil
@@ -964,6 +983,76 @@ final class FrameUpscaler: @unchecked Sendable {
         let handler = _onEvent
         stateLock.unlock()
         handler?(.degraded(published, reason: reason, stats: stats))
+    }
+
+    // MARK: - Line art, changed while playing
+
+    /// AE#1317: runs another mode or size from a later frame on. False when this stage runs no line art; then
+    /// nothing changes. The current stage keeps delivering while the new one is built.
+    func requestLineArt(_ settings: LineArtSettings) -> Bool {
+        processLock.lock()
+        defer { processLock.unlock() }
+        guard !isDisabled, !fellBack, (stage?.plan ?? pendingSwitch?.plan ?? initialPlan).scaler == .lineArt else { return false }
+        lineArtRequest = settings
+        return true
+    }
+
+    /// With `processLock` held, before a frame is encoded. A size change or an overrun can replace the stage
+    /// while the build runs; the request then stands and the next frame builds again.
+    private func applyLineArtRequest() {
+        guard !isDisabled, let requested = lineArtRequest, let current = stage else { return }
+        guard current.plan.scaler == .lineArt else { lineArtRequest = nil; return }
+        if lineArtSwitchGeneration == buildGeneration { return }
+        var plan = current.plan
+        plan.lineArt = requested
+        // A rung that overran here before is not tried again, as at a load.
+        plan.lineArt = LineArtCostMemory.startingRung(for: plan, frameInterval: frameInterval).rung
+            ?? requested.ladder.last ?? requested
+        guard plan.lineArt != lineArtRung else { settleLineArtRequest(requested, on: current); return }
+        buildGeneration += 1
+        lineArtSwitchAsked = requested
+        if let buildQueue {
+            lineArtSwitchGeneration = buildGeneration
+            buildAsync(plan, on: buildQueue, generation: buildGeneration)
+            return
+        }
+        do {
+            finishLineArtSwitch(to: try Stage(plan: plan, gpu: gpu))
+        } catch {
+            lineArtRequest = nil
+            EngineLog.emit("[Upscale] line art stays on \(lineArtRung.logName), the other stage was not built: \(error)",
+                           category: .swPlayback)
+        }
+    }
+
+    /// Puts a stage built for `lineArtRequest` in, unless the picture changed size or left line art meanwhile.
+    private func finishLineArtSwitch(to built: Stage) {
+        guard let current = stage, current.plan.scaler == .lineArt,
+              current.plan.sourceWidth == built.plan.sourceWidth,
+              current.plan.sourceHeight == built.plan.sourceHeight else {
+            built.release()
+            return
+        }
+        EngineLog.emit("[Upscale] line art \(lineArtRung.logName) -> \(built.plan.lineArt.logName), asked for by the host",
+                       category: .swPlayback)
+        current.release()
+        stage = built
+        lineArtRung = built.plan.lineArt
+        recentTimes.removeAll()
+        stageFrames = 0
+        timingLines = 0
+        settleLineArtRequest(lineArtSwitchAsked, on: built)
+    }
+
+    /// The next frame publishes the rung that runs, and whether it is the one asked for.
+    private func settleLineArtRequest(_ asked: LineArtSettings, on running: Stage) {
+        if lineArtRequest == asked { lineArtRequest = nil }
+        let below = lineArtRung != asked
+        sessionDegraded = below
+        degraded = below
+        firstFrameSent = false
+        stateLock.lock(); _isDegraded = below; stateLock.unlock()
+        Self.warmLineArtLadder(running.plan, gpu: gpu)
     }
 
     private func recordFailure(_ error: Error) {
