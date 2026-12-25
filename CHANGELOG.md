@@ -55,6 +55,10 @@ the public-API contract.
   the session ends with the new kind `.airPlayReceiverRefused` instead of hanging. This does not make the LG play: it
   refused both playlists, and the cause is still open. The log now shows which requests came from the receiver.
 
+- **Software live: an HLS join is placed as soon as its join batch has landed.** The live join (DVR ring) settles when
+  the ingest has handed over its whole join batch and the demuxer waits on an empty reader, instead of waiting out at
+  least 0.3 s and a quarter-second calm window. The start is the same one. Covered by `SoftwareLiveJoinPlacementTests`.
+
 - **`nativeVideoFrameRecovery` notices a picture that only shows its keyframes (AE#1346, reported by @chicring).** On an
   iPad Pro and an iPhone 17 Pro, a 720p H.264 file with a keyframe every 0.4 s fell to 2.5 pictures a second after a
   seek and stayed there. Each keyframe restarted the 3 s the repair waits for, so it never ran. Now it sees the pattern

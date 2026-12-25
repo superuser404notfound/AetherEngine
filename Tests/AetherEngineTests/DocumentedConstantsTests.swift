@@ -373,6 +373,8 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(SoftwareLiveJoinPolicy.maximumSettleSeconds, 1.5)
         XCTAssertEqual(SoftwareLiveJoinPolicy.calmWindowSeconds, 0.25)
         assertDocumented("`SoftwareLiveJoinPolicy.leadSeconds` (4 s) behind the newest media", try documentation())
+        assertDocumented("for at least 0.3 s, then until a quarter-second window grows no faster than playback, at most 1.5 s",
+                         try documentation())
     }
 
     /// docs/api.md and docs/architecture-native.md quote the connect-backlog hold of a `.fastZap` live join.

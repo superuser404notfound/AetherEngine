@@ -14,9 +14,9 @@ import Foundation
 /// So a live join on the software host waits for the burst to land, then starts `leadSeconds` behind
 /// the newest media, on the keyframe at or before that moment. The burst is landed when the ring has
 /// grown no faster than real time over `calmWindowSeconds` (a source that delivers in real time is
-/// calm from its first packets and starts after `minimumSettleSeconds`), or after
+/// calm from its first packets and starts after `minimumSettleSeconds`), after
 /// `maximumSettleSeconds` on a link that is still catching up, where the start takes what has
-/// arrived. A ring holding less than `leadSeconds + minimumSkipSeconds` is played from its start:
+/// arrived, or as soon as the source itself says its burst is in (`burstLanded`). A ring holding less than `leadSeconds + minimumSkipSeconds` is played from its start:
 /// there is nothing worth skipping. The media behind the start stays in the rewind ring.
 ///
 /// Pure, so the rule is testable without a session; `SoftwarePlaybackHost` feeds it the ring's
@@ -71,19 +71,28 @@ struct SoftwareLiveJoinPolicy: Equatable {
     /// bursts does not find the playhead dry at its first one. The decision costs no time: it is taken
     /// at the moment the join started anyway. A continuous source that happened to sit between two
     /// chunks only starts further back, and its origin is remembered as continuous for the next join.
+    ///
+    /// `burstLanded` is the source's own word that its connect burst is in: a live HLS ingest that
+    /// has handed over its whole join batch and whose demuxer waits on an empty reader
+    /// (`LiveIngestSourceInfo.joinIsSpent`). Nothing more arrives until the next segment, so the
+    /// ring already holds everything the calm windows would wait for, and the join is placed now.
+    /// Read it before `newestPts`. It stays true for the session, so it is for the join alone: the
+    /// policy that watches a resume after a pause has to wait for that backlog by its growth.
     mutating func observe(firstPts: Double, newestPts: Double, at now: TimeInterval,
                           leadSeconds: Double = Self.leadSeconds,
                           minimumSpanSeconds: Double? = nil,
-                          burstLeadSeconds: Double? = nil) -> Decision? {
-        guard let firstObservedAt, let windowStartPts, let windowStartAt else {
-            self.firstObservedAt = now
-            self.windowStartPts = newestPts
-            self.windowStartAt = now
-            return nil
+                          burstLeadSeconds: Double? = nil,
+                          burstLanded: Bool = false) -> Decision? {
+        if firstObservedAt == nil {
+            firstObservedAt = now
+            windowStartPts = newestPts
+            windowStartAt = now
+            if !burstLanded { return nil }
         }
+        guard let firstObservedAt, let windowStartPts, let windowStartAt else { return nil }
         let elapsed = now - firstObservedAt
         if !settled {
-            var calm = elapsed >= Self.maximumSettleSeconds
+            var calm = burstLanded || elapsed >= Self.maximumSettleSeconds
             if !calm, elapsed >= Self.minimumSettleSeconds, now - windowStartAt >= Self.calmWindowSeconds {
                 let grew = newestPts - windowStartPts
                 let wall = now - windowStartAt
