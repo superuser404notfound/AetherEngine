@@ -979,7 +979,7 @@ What changed: a thread of a 3x3 pass writes a block of neighbouring samples inst
 
 ### Line-art kernels on a base M1
 
-AE#1363. Measured on a MacBook Air (M1, 8-core GPU, 8 GB, macOS 27.2.1) on 2026-12-25: GPU time per frame, median of 30 frames, three runs of each build alternated, the median of the three quoted. Before is `main` at `76fd68e6d`, after is all three changes above together. **Every rung takes 17 to 27% less GPU time at 1080p and 13 to 42% less at 720p. Mode A large goes from 36.7 to 30.4 ms, so it now clears the 37.5 ms budget at 23.976.**
+AE#1363. Measured on a MacBook Air (M1, 8-core GPU, 8 GB, macOS 27.2.1) on 2026-12-25: GPU time per frame, median of 30 frames, three runs of each build alternated, the median of the three quoted. Before is `main` at `76fd68e6d`, after is all three changes above together. **Every rung takes 17 to 27% less GPU time at 1080p and 13 to 42% less at 720p. Mode A large goes from 36.7 to 30.4 ms, which leaves 7 ms of the 37.5 ms budget at 23.976 instead of 1.**
 
 | Rung | 1080p to 2160p, before | after | change | 720p to 2160p, before | after | change |
 |---|---|---|---|---|---|---|
