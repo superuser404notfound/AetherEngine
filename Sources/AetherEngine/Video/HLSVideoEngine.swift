@@ -818,7 +818,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// index (a segment served once, seeked back to, and requested again) from answering for a
     /// request still in flight.
     private var segmentDeliveryByIndex: [Int: (
-        serial: Int, delivered: Bool, heldStartOffset: Double?, openingSyncSeconds: Double?)] = [:]
+        serial: Int, delivered: Bool, heldStartOffset: Double?, openingVideoSeconds: Double?)] = [:]
     private var segmentDeliverySerial = 0
     /// AE#418 round 3: the placement this session last published an axis for, so the prediction can be
     /// checked against where AVPlayer actually put those bytes.
@@ -3157,9 +3157,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
             // AE#418 round 7: a placement is a request that was ANSWERED, and an empty buffer says
             // nothing while the answer is outstanding.
-            segmentServedHandler = { [weak self] idx, delivered, heldStartOffset, openingSyncSeconds in
+            segmentServedHandler = { [weak self] idx, delivered, heldStartOffset, openingVideoSeconds in
                 self?.recordSegmentDelivery(index: idx, delivered: delivered, heldStartOffset: heldStartOffset,
-                                            openingSyncSeconds: openingSyncSeconds)
+                                            openingVideoSeconds: openingVideoSeconds)
             }
         }
         let prov = VideoSegmentProvider(
@@ -5029,9 +5029,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// AE#1319: how far a segment's opening keyframe presents past its advertised start. A Matroska plan is
     /// cut on presentation times, so there it is only the frame grid's rounding, which counts as nothing.
-    static func keyframeLead(openingSyncSeconds: Double?, advertisedStart: Double) -> Double {
-        guard let openingSyncSeconds else { return 0 }
-        let lead = openingSyncSeconds - advertisedStart
+    static func keyframeLead(openingVideoSeconds: Double?, advertisedStart: Double) -> Double {
+        guard let openingVideoSeconds else { return 0 }
+        let lead = openingVideoSeconds - advertisedStart
         return lead.isFinite && abs(lead) > axisRepublishEpsilonSeconds ? lead : 0
     }
 
@@ -5393,7 +5393,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let standingOffset = placementOffsetSeconds
         let opening = firstDeliveredIndexSinceSeek
         let rebuiltLanding = rebuiltLandingSeconds
-        let openingSync = opening.flatMap { segmentDeliveryByIndex[$0]?.openingSyncSeconds }
+        let openingVideo = opening.flatMap { segmentDeliveryByIndex[$0]?.openingVideoSeconds }
         anchorShiftLock.unlock()
         // A placement awaiting measurement has the more specific reading (round 7) and measures the
         // same ranges; two writers on one axis would race, and the placement knows what it composed.
@@ -5412,7 +5412,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // AE#1319: an epoch's opening has its keyframe's lead in its worth. A segment cut inside one does not,
         // and neither does the adopted start, which the table holds with no backoff.
         let lead = epochs.opening(at: opening)?.gateBackoffSeconds ?? 0 == 0
-            ? Self.keyframeLead(openingSyncSeconds: openingSync, advertisedStart: advertisedStart) : 0
+            ? Self.keyframeLead(openingVideoSeconds: openingVideo, advertisedStart: advertisedStart) : 0
         let standing = playlistShiftSeconds
         let landing = rebuiltLanding ?? landingItemSeconds
         guard let reading = Self.landingAxisReading(
@@ -5836,7 +5836,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// placement is a request that was ANSWERED, and a buffer that holds nothing says nothing while
     /// the answer is still outstanding.
     func recordSegmentDelivery(index: Int, delivered: Bool, heldStartOffset: Double? = nil,
-                               openingSyncSeconds: Double? = nil) {
+                               openingVideoSeconds: Double? = nil) {
         guard !isLiveSession else { return }
         anchorShiftLock.lock()
         segmentDeliverySerial += 1
@@ -5845,7 +5845,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // checked within seconds of its own request.
             segmentDeliveryByIndex = segmentDeliveryByIndex.filter { abs($0.key - index) <= 64 }
         }
-        segmentDeliveryByIndex[index] = (segmentDeliverySerial, delivered, heldStartOffset, openingSyncSeconds)
+        segmentDeliveryByIndex[index] = (segmentDeliverySerial, delivered, heldStartOffset, openingVideoSeconds)
         if delivered, firstDeliveredIndexSinceSeek == nil { firstDeliveredIndexSinceSeek = index }
         anchorShiftLock.unlock()
     }
@@ -6760,7 +6760,7 @@ extension HLSVideoEngine {
             // An opening a producer recorded has the lead in its worth already. The mark an earlier
             // adoption left here has not, and shows as one with no backoff.
             if axis.opening(at: start)?.gateBackoffSeconds ?? 0 == 0 {
-                startLead = Self.keyframeLead(openingSyncSeconds: segmentCache.openingSyncSeconds(start),
+                startLead = Self.keyframeLead(openingVideoSeconds: segmentCache.openingVideoSeconds(start),
                                               advertisedStart: plan[start].startSeconds)
             }
             axis.markAdoptedStart(at: start)

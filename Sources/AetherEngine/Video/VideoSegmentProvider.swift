@@ -2022,7 +2022,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     func didServeMediaSegment(index: Int, delivered: Bool) {
         guard let segmentServedHandler else { return }
         segmentServedHandler(index, delivered, delivered ? cache.heldStartOffset(index) : nil,
-                             delivered ? cache.openingSyncSeconds(index) : nil)
+                             delivered ? cache.openingVideoSeconds(index) : nil)
     }
 
     /// AE#418 round 2: whether this request puts a segment into AVPlayer's timeline anew.

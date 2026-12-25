@@ -341,25 +341,25 @@ final class MP4SegmentMuxer {
     /// AE#464 offset in (that is where AVPlayer has the sound). Reset at every cut, unlike the live
     /// sound span, which only the live finalizer consumes.
     private var segmentAudioStartPts: Int64 = Int64.min
-    /// AE#1319: the pts of the keyframe that opened the segment being written, Int64.min when its first
-    /// video sample is not one. An open GOP's leading pictures present before it.
-    private var segmentOpeningSyncPts: Int64 = Int64.min
+    /// AE#1319: the pts of the first video sample written into the segment, normally its keyframe. An open
+    /// GOP's leading pictures present before it. AVPlayer goes by the first sample even when it is no keyframe.
+    private var segmentOpeningVideoPts: Int64 = Int64.min
     private var segmentHasVideoSample = false
     /// Where AVPlayer reports a run opening on the segment cut last as held from, in seconds against the
     /// keyframe that opened it, which AVPlayer puts at the advertised start. It reports a run from where both tracks have samples: later than the keyframe when the audio starts late (AE#1211),
     /// earlier when leading pictures and audio lie before it (AE#1319). 0 without video.
     private(set) var lastCutHeldStartOffsetSeconds: Double = 0
-    /// AE#1319: where the keyframe that opened the segment cut last presents, in item seconds. nil when
-    /// the segment did not open on one.
-    private(set) var lastCutOpeningSyncSeconds: Double?
+    /// AE#1319: where the first video sample of the segment cut last presents, in item seconds, nil
+    /// without video.
+    private(set) var lastCutOpeningVideoSeconds: Double?
 
     static func heldStartOffsetSeconds(
-        videoStartPts: Int64, openingSyncPts: Int64 = Int64.min, videoTimeBase: AVRational,
+        videoStartPts: Int64, openingVideoPts: Int64 = Int64.min, videoTimeBase: AVRational,
         audioStartPts: Int64, audioTimeBase: AVRational
     ) -> Double {
         guard videoStartPts != Int64.min, videoTimeBase.den > 0 else { return 0 }
         let videoStart = Double(videoStartPts) * av_q2d(videoTimeBase)
-        let opening = openingSyncPts == Int64.min ? videoStart : Double(openingSyncPts) * av_q2d(videoTimeBase)
+        let opening = openingVideoPts == Int64.min ? videoStart : Double(openingVideoPts) * av_q2d(videoTimeBase)
         var held = videoStart
         if audioStartPts != Int64.min, audioTimeBase.den > 0 {
             held = max(held, Double(audioStartPts) * av_q2d(audioTimeBase))
@@ -370,13 +370,13 @@ final class MP4SegmentMuxer {
 
     private func noteSegmentHeldStartAndReset() {
         lastCutHeldStartOffsetSeconds = Self.heldStartOffsetSeconds(
-            videoStartPts: segmentVideoStartPts, openingSyncPts: segmentOpeningSyncPts,
+            videoStartPts: segmentVideoStartPts, openingVideoPts: segmentOpeningVideoPts,
             videoTimeBase: muxerVideoTimeBase,
             audioStartPts: segmentAudioStartPts, audioTimeBase: muxerAudioTimeBase)
-        lastCutOpeningSyncSeconds = segmentOpeningSyncPts == Int64.min || muxerVideoTimeBase.den <= 0
-            ? nil : Double(segmentOpeningSyncPts) * av_q2d(muxerVideoTimeBase)
+        lastCutOpeningVideoSeconds = segmentOpeningVideoPts == Int64.min || muxerVideoTimeBase.den <= 0
+            ? nil : Double(segmentOpeningVideoPts) * av_q2d(muxerVideoTimeBase)
         segmentAudioStartPts = Int64.min
-        segmentOpeningSyncPts = Int64.min
+        segmentOpeningVideoPts = Int64.min
         segmentHasVideoSample = false
     }
 
@@ -1059,7 +1059,7 @@ final class MP4SegmentMuxer {
                     ? clean.pts : min(segmentVideoStartPts, clean.pts)
                 if !segmentHasVideoSample {
                     segmentHasVideoSample = true
-                    if isSyncSample { segmentOpeningSyncPts = clean.pts }
+                    segmentOpeningVideoPts = clean.pts
                 }
             } else if streamIndex == audioOutputStreamIndex {
                 writtenAudioEndPts = max(writtenAudioEndPts, clean.pts &- audioDelayTicks &+ writtenDuration)
