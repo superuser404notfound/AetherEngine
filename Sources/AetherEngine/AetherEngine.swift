@@ -1321,6 +1321,7 @@ public final class AetherEngine: ObservableObject {
             updatePictureFit()
             refreshUpscaleWindowRequest()
             nativeHost?.pictureInPictureActive = pictureInPictureActive
+            videoFrameTapController?.refresh()
             // SW-PiP Phase C: flip the frame compositor with the PiP state so subtitles appear in the
             // window and never double-draw under the fullscreen host overlay.
             softwareHost?.updateSubtitleCompositor(cues: subtitleCues + secondarySubtitleCues, enabled: pictureInPictureActive, delaySeconds: softwareSubtitleDelaySeconds)
@@ -3468,6 +3469,12 @@ public final class AetherEngine: ObservableObject {
 
     /// #95 audio tap lifecycle owner; nil when no tap installed. Torn down by stopInternal.
     var audioTapController: AudioTapController?
+
+    /// AE#1383 video frame tap; nil when none is installed. Torn down by stopInternal.
+    var videoFrameTapController: VideoFrameTapController?
+
+    /// Whether the video frame tap delivers, and if not, why. See `installVideoFrameTap(maxFPS:maxWidth:)`.
+    @Published public internal(set) var videoFrameTapState: VideoFrameTapState = .off
 
     /// #77: in-band CEA-608 tap state. The tap owns the cue buffer and publishes snapshots; `ccCueSnapshot`
     /// is the latest, mirrored into `subtitleCues` while the CC track is active.
@@ -11238,6 +11245,7 @@ public final class AetherEngine: ObservableObject {
         }
         audioTapController?.teardown()
         audioTapController = nil
+        removeVideoFrameTap()
         // #214 follow-up: the confirmation ledger is NOT cleared here. It is keyed to the source and a
         // session-preserving reload runs through stopInternal too; clearing would re-pay the pass on
         // every audio switch. A new item invalidates it in startAtmosConfirmation().

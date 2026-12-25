@@ -928,6 +928,12 @@ final class SoftwarePlaybackHost {
         renderer.setFrameEnqueuedObserver(observer)
     }
 
+    /// AE#1383: frames for the video tap, taken where they are handed to the display queue.
+    func setVideoFrameTap(_ tap: VideoFrameTapWorker?) {
+        renderer.setVideoFrameTap(tap)
+        tap?.setSoftwareClock { [weak renderer] in renderer?.runningClockSeconds }
+    }
+
     /// #303: the renderer's own view of what reached the display. Async because the AVFoundation
     /// accessor is; the memprobe already runs in an async context, so it is read there rather than
     /// cached, and the line never carries a stale snapshot.
