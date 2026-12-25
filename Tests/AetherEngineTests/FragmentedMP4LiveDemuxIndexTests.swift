@@ -125,4 +125,107 @@ struct FragmentedMP4LiveDemuxIndexTests {
         #expect(trimmed.trims >= 390)
         #expect(trimmed.maxIndex <= 4 * FragmentedMP4LiveFixture.videoSamplesPerFragment)
     }
+
+    /// A conforming reader that seeks: a DVR spool, or one class used for both VOD and live. Its byte
+    /// axis is real, so the live index trim must stay off for it even though it reports boundaries.
+    final class SeekableSegmentedReader: IOReader, FragmentedSegmentBoundarySource, @unchecked Sendable {
+        private let data: Data
+        private var segmentEnds: [Int]
+        private var position = 0
+        private var lastReadEndedOnSegmentBoundary = false
+        private var reportedBoundaries = 0
+        private let lock = NSLock()
+
+        init(initSection: Data, segments: [Data]) {
+            var bytes = initSection
+            var ends: [Int] = []
+            for segment in segments {
+                bytes.append(segment)
+                ends.append(bytes.count)
+            }
+            data = bytes
+            segmentEnds = ends
+        }
+
+        var deliveredUpToSegmentBoundary: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return lastReadEndedOnSegmentBoundary
+        }
+        /// Reads that ended exactly on a segment boundary; the test asserts this is not zero.
+        var boundaryReads: Int {
+            lock.lock(); defer { lock.unlock() }
+            return reportedBoundaries
+        }
+        var discImageProbeEnabled: Bool { false }
+
+        func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
+            lock.lock(); defer { lock.unlock() }
+            guard let buffer else { return -1 }
+            // Never return bytes of two segments: cap at the first segment end past the position.
+            // Looking the position up, instead of consuming the list, keeps this correct across seeks.
+            let nextEnd = segmentEnds.first { $0 > position } ?? data.count
+            let count = min(Int(size), nextEnd - position)
+            guard count > 0 else { return 0 }
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                buffer.update(from: base.assumingMemoryBound(to: UInt8.self).advanced(by: position),
+                              count: count)
+            }
+            position += count
+            lastReadEndedOnSegmentBoundary = segmentEnds.contains(position)
+            if lastReadEndedOnSegmentBoundary { reportedBoundaries += 1 }
+            return Int32(count)
+        }
+
+        func seek(offset: Int64, whence: Int32) -> Int64 {
+            lock.lock(); defer { lock.unlock() }
+            let base: Int64
+            switch whence {
+            case SEEK_SET: base = 0
+            case SEEK_CUR: base = Int64(position)
+            case SEEK_END: base = Int64(data.count)
+            default: return -1
+            }
+            let landed = base + offset
+            guard landed >= 0, landed <= Int64(data.count) else { return -1 }
+            position = Int(landed)
+            lastReadEndedOnSegmentBoundary = false
+            return landed
+        }
+
+        func close() {}
+    }
+
+    @Test("A conforming reader that seeks keeps the trim off: its byte axis is real, trims stay 0")
+    func seekableConformerIsNeverTrimmed() throws {
+        let segments = FragmentedMP4LiveFixture.continuousVideo(count: 40, startTicks: 1_765_000_000 * 16_384)
+        let initSection = FragmentedMP4LiveFixture.initSection(.video)
+        let reader = SeekableSegmentedReader(initSection: initSection, segments: segments)
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(reader: reader, formatHint: "mp4", isLive: true)
+        var packets = 0
+        while let packet = try demuxer.readPacket() {
+            var owned: UnsafeMutablePointer<AVPacket>? = packet
+            trackedPacketFree(&owned)
+            packets += 1
+        }
+        // The reader reports segment boundaries, but it seeks, so the live index trim must never arm.
+        #expect(packets > 0, "the stream was consumed")
+        #expect(reader.boundaryReads > 0, "the reader did report segment boundaries")
+        #expect(demuxer.isFragmentIndexTrimArmed == false, "a conforming reader that seeks never arms the trim")
+        #expect(demuxer.fragmentIndexTrimCount == 0, "a conforming reader that seeks is never trimmed")
+    }
+
+    @Test("A forward-only conforming reader arms the live index trim")
+    func forwardOnlyConformerArmsTheTrim() throws {
+        let segments = FragmentedMP4LiveFixture.continuousVideo(count: 1, startTicks: 1_765_000_000 * 16_384)
+        let initSection = FragmentedMP4LiveFixture.initSection(.video)
+        let reader = SegmentedReader(initSection: initSection, segments: segments, reportsBoundaries: true)
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(reader: reader, formatHint: "mp4", isLive: true)
+        // Hold `reader`: `fragmentedSegmentSource` is weak, so it must stay alive for the check.
+        #expect(demuxer.isFragmentIndexTrimArmed == true, "a forward-only conforming reader arms the trim")
+    }
 }

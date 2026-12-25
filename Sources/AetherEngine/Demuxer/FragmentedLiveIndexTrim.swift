@@ -3,8 +3,30 @@ import AetherLibavformat
 
 /// A forward-only source that delivers a fragmented MP4 stream one segment at a time: no read returns
 /// bytes of two segments, and the source says when the bytes delivered so far end on a segment.
-/// `HLSLiveIngestReader` is one for an `EXT-X-MAP` playlist.
-protocol FragmentedSegmentBoundarySource: AnyObject {
+/// `HLSLiveIngestReader` is one for an `EXT-X-MAP` playlist; a host's own reader, such as one for an
+/// endless fMP4 stream over a WebSocket, conforms the same way.
+///
+/// Conformance is the opt-in that tells FFmpeg the source cannot seek. The `mp4` demuxer treats a
+/// source it thinks is seekable as a file: it skips every `mdat` to read the next `moof` and so
+/// reads a live stream to its end before the first packet. `Demuxer.open(reader:)` honors it in two
+/// parts, each with its own condition. `AVIOContext.seekable` is cleared only when `formatHint` is
+/// exactly `"mp4"` and the reader has refused the open-time seekability probe; a `nil` or `"mov"`
+/// hint leaves the source seekable to FFmpeg and still hits that read-ahead. The live index trim is
+/// keyed to the detected container instead: a reader that refused the probe gets it over a fragmented
+/// MP4 container even under a `nil` or `"mov"` hint. A conforming reader that seeks, such as a DVR
+/// spool or one class used for both VOD and live, keeps its real byte axis and gets neither.
+///
+/// `deliveredUpToSegmentBoundary` reports that the bytes delivered so far end exactly where a segment
+/// ends: the next byte the reader returns must start a new segment, a `moof`, or an `styp`/`sidx`
+/// that precedes one. A boundary reported inside a `moof`+`mdat` pair resets the demuxer mid-fragment
+/// and corrupts the stream, so return false when you are not sure the read landed on a segment end.
+/// A false negative only defers the trim to a later boundary; it costs an index entry, never
+/// correctness.
+///
+/// The value describes the last completed `read` and stays the same until the next one, even if more
+/// data arrives in the meantime. It is read on the engine's demux thread during packet reads, so a
+/// reader that appends from another thread is responsible for making it safe to read there.
+public protocol FragmentedSegmentBoundarySource: AnyObject {
     /// True when the last read ended exactly at the end of a segment.
     var deliveredUpToSegmentBoundary: Bool { get }
 }

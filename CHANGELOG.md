@@ -191,6 +191,13 @@ the public-API contract.
   native route. That includes televisions without Dolby Vision, where the base layer alone came out brighter.
   Profile 5 needs HEVC hardware decode and a stream that declares full range. A television with Dolby Vision has not been tested yet.
 
+- **`FragmentedSegmentBoundarySource` is public.** A host that feeds an endless fragmented-MP4 live
+  stream (a go2rtc `/live/mse` WebSocket, say) through `MediaSource.custom(reader, formatHint: "mp4")`
+  can conform its reader to declare it forward-only and delivered one segment at a time. That clears
+  `AVIOContext.seekable` for the source and enables the live index trim at the reported segment ends.
+  `HLSLiveIngestReader` is the engine's own conformer. See
+  [api.md › Endless fragmented MP4](docs/api.md#endless-fragmented-mp4-fragmentedsegmentboundarysource).
+
 ### Changed
 
 - **The picture area survey covers more of the film and ends sooner without bars (AE#1260, found by hp561).** With

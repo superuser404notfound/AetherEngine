@@ -718,7 +718,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     var endedAtCarriageSeam: Bool { startLock.withLock { _carriageSeamSequence != nil } }
 
     /// fMP4: the bytes read so far end where a segment does (`FragmentedSegmentBoundarySource`).
-    var deliveredUpToSegmentBoundary: Bool { fifo.lastReadEndedOnSegmentBoundary }
+    public var deliveredUpToSegmentBoundary: Bool { fifo.lastReadEndedOnSegmentBoundary }
 
     public func close() {
         startLock.lock()
