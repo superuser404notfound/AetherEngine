@@ -182,7 +182,16 @@ struct AudioLookaheadStateTests {
         // A host play() or setRate during the hold starts the synchronizer while the flag is still set.
         #expect(directLive(rebuffering: true, running: true, fed: 16.0, dry: true) == .pauseForRebuffer)
         #expect(directLive(rebuffering: true, running: false, fed: 16.0, dry: true) == .none)
-        #expect(directLive(rebuffering: true, running: true, fed: 17.0, dry: true) == .none)
+        #expect(directLive(rebuffering: true, running: true, fed: 16.0, dry: false) == .none)
+    }
+
+    @Test("AE#1121: a clock restarted during the hold ends the hold once it is over the underrun point")
+    func directLiveRestartedClockOverTheUnderrunPointEndsTheHold() {
+        // A real-time source never reaches the 2 s a standing clock waits for, so the session would report
+        // a rebuffer for as long as it plays.
+        #expect(directLive(rebuffering: true, running: true, fed: 16.6, dry: true) == .resume)
+        #expect(directLive(rebuffering: true, running: false, fed: 16.6, dry: true) == .none)
+        #expect(directLive(rebuffering: true, running: true, fed: 15.9 + AudioLookaheadPolicy.underrunPauseLeadSeconds + 0.001, dry: true) == .resume)
     }
 
     @Test("AE#1121: a clock armed off video (no audio buffer yet) never pauses for audio")
@@ -232,5 +241,62 @@ struct AudioLookaheadStateTests {
         s.reset(to: 42)
         #expect(s.current == 42)
         #expect(s.lastFedAudioPTS.isNaN)
+    }
+}
+
+@Suite("A live hold is judged on the rate the engine last commanded (AE#1121)")
+struct DirectLiveHoldClockTests {
+
+    @MainActor
+    private func held() -> (host: SoftwarePlaybackHost, output: AudioOutput) {
+        let host = SoftwarePlaybackHost()
+        let output = AudioOutput()
+        host.installClockOutputForTesting(output, armed: true)
+        host.isPlaying = true
+        output.seekClock(to: .zero, rate: 1)
+        // The loop's own rebuffer pause: the host still reports playing.
+        output.pause()
+        return (host, output)
+    }
+
+    private func action(_ output: AudioOutput, lead: Double, dry: Bool = false) -> AudioLookaheadPolicy.ClockAction {
+        AudioLookaheadPolicy.directLiveClockAction(
+            rebuffering: true, clockRunning: output.isCommandedToRun, lastFedAudioPTS: 10 + lead,
+            clockSeconds: 10, sourceDry: { dry })
+    }
+
+    @MainActor
+    @Test("right after the engine's own pause the hold waits for the full rebuffer lead")
+    func ownPauseWaitsForTheRebufferLead() {
+        // The synchronizer can still read 1 here, which ended the hold at 0.15 s with no host call.
+        let (_, output) = held()
+        defer { output.stop() }
+        #expect(!output.isCommandedToRun)
+        #expect(action(output, lead: 0.2) == .none)
+        #expect(action(output, lead: 1.9) == .none)
+        #expect(action(output, lead: AudioLookaheadPolicy.rebufferResumeLeadSeconds) == .resume)
+    }
+
+    @MainActor
+    @Test("a host setRate during the hold starts the clock, and the hold ends over the underrun point")
+    func hostSetRateEndsTheHold() {
+        let (host, output) = held()
+        defer { output.stop() }
+        host.setRate(1.25)
+        #expect(output.isCommandedToRun)
+        #expect(action(output, lead: 0.2) == .resume)
+        #expect(action(output, lead: 0.1, dry: true) == .pauseForRebuffer)
+    }
+
+    @MainActor
+    @Test("a host pause keeps the hold, and the play after it ends the hold over the underrun point")
+    func hostPlayAfterPauseEndsTheHold() {
+        let (host, output) = held()
+        defer { host.stop() }
+        host.pause()
+        #expect(action(output, lead: 0.2) == .none)
+        host.play()
+        #expect(output.isCommandedToRun)
+        #expect(action(output, lead: 0.2) == .resume)
     }
 }

@@ -104,10 +104,14 @@ enum AudioLookaheadPolicy {
     /// underrun lead with nothing queued is about to chop either way. A session whose audio never
     /// produced a buffer (the clock armed off video, #337) has no lead to lose and never pauses.
     ///
-    /// `clockRunning` is whether the synchronizer actually advances. A host `play()` or `setRate` during
-    /// the hold restarts it while the hold is still on, and such a clock is judged by the underrun rule
-    /// again. `sourceDry` is read only when the lead is under the underrun point, since it takes the
-    /// read-ahead's lock.
+    /// `clockRunning` is whether the output last commanded a running clock (`AudioOutput.isCommandedToRun`),
+    /// not the synchronizer's own rate. That one can still read as running just after the pause that began
+    /// the hold, and the hold would then end at the underrun point with no host call. A host `play()` or
+    /// `setRate` during the hold restarts the clock while the hold is still on, and such a clock is judged by
+    /// the underrun rule again: still dry and under the point it pauses, at or over it the hold is over. A source
+    /// that delivers exactly in real time never builds `rebufferResumeLeadSeconds` under a running clock,
+    /// so waiting for that lead there would report a rebuffer for as long as it plays. `sourceDry` is read
+    /// only when the lead is under the underrun point, since it takes the read-ahead's lock.
     static func directLiveClockAction(
         rebuffering: Bool,
         clockRunning: Bool,
@@ -120,6 +124,7 @@ enum AudioLookaheadPolicy {
         if rebuffering {
             if lead >= rebufferResumeLeadSeconds { return .resume }
             guard clockRunning else { return .none }
+            if lead >= underrunPauseLeadSeconds { return .resume }
         }
         return lead < underrunPauseLeadSeconds && sourceDry() ? .pauseForRebuffer : .none
     }
