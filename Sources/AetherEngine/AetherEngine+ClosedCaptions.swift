@@ -25,6 +25,12 @@ import AetherLibavutil
 /// (the restart path can briefly overlap two pumps on one tap); `@unchecked Sendable` for the
 /// observer-closure boundary. Snapshot publication hops to the MainActor.
 final class ClosedCaptionTap: @unchecked Sendable {
+    /// What one producer feeds. The tap refuses it once a later producer started.
+    struct Feed: Sendable {
+        var packet: (@Sendable (UnsafePointer<AVPacket>, AVRational) -> Void)?
+        var a53: (@Sendable ([CCDataParser.CCTriplet], Int64, Int64, AVRational) -> Void)?
+    }
+
     private weak var engine: AetherEngine?
     let ccStreamIndex: Int32
 
@@ -58,8 +64,8 @@ final class ClosedCaptionTap: @unchecked Sendable {
     /// Which producer is feeding. A restart gives up on an old pump after a join timeout, so one can
     /// still deliver packets, and its cues would now stay for the session.
     private var run = 0
-    /// A software seek is on its way: the next jump in time is that seek.
-    private var seekAnnounced = false
+    /// Where a software seek is headed, until the jump there arrives.
+    private var announcedSeek: Double?
 
     /// #131 A53 mode (`ccStreamIndex == AetherEngine.a53ClosedCaptionTrackID`): triplets come from
     /// video-packet SEI (producer path, decode order) or decoded-frame side data (SW path,
@@ -75,33 +81,46 @@ final class ClosedCaptionTap: @unchecked Sendable {
     }
 
     /// A producer is about to feed this tap, reading from `anchorSeconds` (nil when the source has no
-    /// plan). Returns a check that stays true until the next producer takes over.
-    func beginRun(at anchorSeconds: Double?) -> @Sendable () -> Bool {
+    /// plan). The number goes with everything it delivers.
+    @discardableResult
+    func beginRun(at anchorSeconds: Double?) -> Int {
         lock.lock(); defer { lock.unlock() }
         run += 1
         beginRunLocked()
         if !isLive {
             lastPTS = -1
             if let anchorSeconds { harvest.coverage.noteAnchor(.pump, at: anchorSeconds) }
+            // Before the first packet: a `.vtt` asked for right after a seek has to wait for this run.
+            nativeStore?.replaceCues(nil, coverage: harvest.coverage)
         }
-        let current = run
-        return { [weak self] in self?.isCurrent(run: current) ?? false }
+        return run
     }
 
-    private func isCurrent(run candidate: Int) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return candidate == run
+    /// `beginRun`, as the observers a producer takes.
+    func beginFeed(at anchorSeconds: Double?) -> Feed {
+        let run = beginRun(at: anchorSeconds)
+        guard ccStreamIndex == Int32(AetherEngine.a53ClosedCaptionTrackID) else {
+            return Feed(packet: { [weak self] packet, tb in self?.ingest(packet, timeBase: tb, run: run) })
+        }
+        return Feed(a53: { [weak self] triplets, pts, dts, tb in
+            guard pts != Int64.min, tb.num > 0, tb.den > 0 else { return }
+            let scale = Double(tb.num) / Double(tb.den)
+            self?.ingestA53(triplets, ptsSeconds: Double(pts) * scale,
+                            dtsSeconds: dts != Int64.min ? Double(dts) * scale : nil, run: run)
+        })
     }
 
     /// The software host seeks inside one reader, so no producer announces the move. Frames from the
     /// old position can still arrive, which is why the run only starts at the jump itself.
-    func announceSeek() {
-        lock.lock(); seekAnnounced = true; lock.unlock()
+    func announceSeek(to seconds: Double) {
+        lock.lock(); defer { lock.unlock() }
+        announcedSeek = abs(seconds - lastPTS) > 1.0 ? seconds : nil
     }
 
     private func beginRunAtAnnouncedJumpLocked(to pts: Double) {
-        guard seekAnnounced, lastPTS >= 0, abs(pts - lastPTS) > 1.0 else { return }
-        seekAnnounced = false
+        guard let target = announcedSeek, lastPTS >= 0, abs(pts - lastPTS) > 1.0,
+              abs(pts - target) < abs(lastPTS - target) else { return }
+        announcedSeek = nil
         beginRunLocked()
         lastPTS = -1
     }
@@ -124,6 +143,10 @@ final class ClosedCaptionTap: @unchecked Sendable {
         harvest.timeline.beginRun()
         nativeStore?.replaceCues(harvest.timeline.cues, coverage: harvest.coverage)
         publishSnapshot()
+        // The new pump may never meet another caption, and an A53 track is only listed once one is seen.
+        if ccStreamIndex == Int32(AetherEngine.a53ClosedCaptionTrackID), !harvest.timeline.cues.isEmpty {
+            surfaceA53TrackLocked()
+        }
     }
 
     /// Shared decode feed at a known presentation PTS; returns true when the cue buffer changed.
@@ -131,13 +154,14 @@ final class ClosedCaptionTap: @unchecked Sendable {
     /// chunk seam): the buffered cues belong to another clock and go. A forward PTS gap is NOT treated
     /// as a seek; it's a normal silence/music gap in a sparse caption track. Caller holds `lock`.
     private func feedLocked(pairs: [A53ReorderBuffer.Pair], pts: Double) -> Bool {
+        var changed = false
         if lastPTS >= 0, pts < lastPTS - 1.0 {
+            changed = !harvest.timeline.cues.isEmpty
             decoder.reset()
             harvest.timeline.removeAll()
             harvest.coverage = SubtitleHarvestCoverage()
         }
         lastPTS = pts
-        var changed = false
         for p in pairs {
             for action in decoder.feed(p.d0, p.d1) {
                 harvest.timeline.apply(action, pts: pts)
@@ -155,7 +179,12 @@ final class ClosedCaptionTap: @unchecked Sendable {
 
     /// Caller holds `lock`. Fires the engine's synthetic-track surfacing exactly once.
     private func detectCaptionDataLocked(_ pairs: [A53ReorderBuffer.Pair]) {
-        guard !a53Detected, Self.containsRealCaptionData(pairs) else { return }
+        guard Self.containsRealCaptionData(pairs) else { return }
+        surfaceA53TrackLocked()
+    }
+
+    private func surfaceA53TrackLocked() {
+        guard !a53Detected else { return }
         a53Detected = true
         Task { @MainActor [weak engine, weak self] in
             guard let self else { return }
@@ -165,12 +194,13 @@ final class ClosedCaptionTap: @unchecked Sendable {
 
     /// #131 producer-path ingest: decode-order SEI triplet groups, reordered to presentation order
     /// before decode (see `A53ReorderBuffer`). Runs on the producer pump thread.
-    func ingestA53(_ triplets: [CCDataParser.CCTriplet], ptsSeconds: Double, dtsSeconds: Double?) {
+    func ingestA53(_ triplets: [CCDataParser.CCTriplet], ptsSeconds: Double, dtsSeconds: Double?, run: Int) {
         let pairs = triplets.filter { $0.type == 0 }
             .map { A53ReorderBuffer.Pair(d0: $0.data0, d1: $0.data1) }
         guard !pairs.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }
+        guard run == self.run else { return }
         detectCaptionDataLocked(pairs)
         let ready = reorder.insert(pts: ptsSeconds, pairs: pairs, dts: dtsSeconds)
         if reorder.overflowed, !reorderOverflowLogged {
@@ -201,12 +231,13 @@ final class ClosedCaptionTap: @unchecked Sendable {
     }
 
     /// Called on the producer pump thread for each CC-stream packet.
-    func ingest(_ packet: UnsafePointer<AVPacket>, timeBase tb: AVRational) {
+    func ingest(_ packet: UnsafePointer<AVPacket>, timeBase tb: AVRational, run: Int) {
         let triplets = CCDataParser.parseCCDataTriplets(packet: packet).filter { $0.type == 0 }
 
         // Parsing above touches only the packet; everything below mutates shared decode state.
         lock.lock()
         defer { lock.unlock() }
+        guard run == self.run else { return }
 
         let raw = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
         let pts: Double
@@ -257,7 +288,7 @@ extension AetherEngine {
 
     /// Synthetic `TrackInfo.id` for A53/SEI-embedded captions (#131): no AVStream exists for them.
     /// Far above any real stream index, below `externalSubtitleTrackIDBase`.
-    public static let a53ClosedCaptionTrackID = 99_608
+    nonisolated public static let a53ClosedCaptionTrackID = 99_608
 
     /// First subtitle track that is a REAL demuxable in-band CC stream. Excludes the synthetic A53
     /// entry (#131): reload paths that rebuild a session without re-probing still carry it in
@@ -303,9 +334,6 @@ extension AetherEngine {
             closedCaptionTap = tap
             wireRuns(of: tap, to: session)
             session.closedCaptionStreamIndexForSession = idx
-            session.closedCaptionObserverForSession = { [weak tap] packet, tb in
-                tap?.ingest(packet, timeBase: tb)
-            }
             EngineLog.emit("[AetherEngine] CC tap armed on source stream=\(idx)", category: .engine)
             return
         }
@@ -313,19 +341,14 @@ extension AetherEngine {
                                    isLive: loadedOptions.isLive)
         closedCaptionTap = tap
         wireRuns(of: tap, to: session)
-        session.a53CaptionObserverForSession = { [weak tap] triplets, pts, dts, tb in
-            guard pts != Int64.min, tb.num > 0, tb.den > 0 else { return }
-            let scale = Double(tb.num) / Double(tb.den)
-            tap?.ingestA53(triplets, ptsSeconds: Double(pts) * scale,
-                           dtsSeconds: dts != Int64.min ? Double(dts) * scale : nil)
-        }
         EngineLog.emit("[AetherEngine] A53 SEI caption tap armed (synthetic id \(Self.a53ClosedCaptionTrackID))",
                        category: .engine)
     }
 
     private func wireRuns(of tap: ClosedCaptionTap, to session: HLSVideoEngine) {
-        session.closedCaptionRunStartForSession = { [weak tap] anchor in tap?.beginRun(at: anchor) ?? { false } }
-        session.closedCaptionHarvestForParking = { [weak tap] in tap?.harvestForParking() }
+        session.closedCaptionFeedForSession = { [weak tap] anchor in tap?.beginFeed(at: anchor) ?? .init() }
+        // Held strongly: the parking asks once the pump is done, when the engine may be on its next tap.
+        session.closedCaptionHarvestForParking = { [tap] in tap.harvestForParking() }
         session.onParkedClosedCaptions = { [weak tap] in tap?.adopt($0) }
     }
 

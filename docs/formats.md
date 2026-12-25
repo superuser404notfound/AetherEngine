@@ -2022,7 +2022,7 @@ In-band CEA-608 (`eia_608` / QuickTime `c608`, a demuxable caption track) produc
 
 **How long captions are kept (AE#1380).** The tap keeps every cue it decoded until the session ends, up to 10,000 of them. No other reader could bring one back: a segment served from the cache is not read again. So a seek, or a picture that moves to an AirPlay receiver and back, finds its captions still there. Reading a stretch a second time does not double them.
 
-- A producer restart resets only the decoder, before its first packet.
+- A producer restart resets only the decoder, before its first packet. A caption whose text was sent before the restart point and shown after it can be missing.
 - When the source's own timestamps restart (a live reopen, a chunk seam), the cues go, because their times no longer say when they belong.
 - A session kept with `retainsSessionCacheAfterStop` hands its captions on with its segments.
 

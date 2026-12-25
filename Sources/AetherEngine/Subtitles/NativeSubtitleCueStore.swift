@@ -154,14 +154,17 @@ final class NativeSubtitleCueStore: @unchecked Sendable {
     /// reader of their own, where the highest cue end is the read head.
     private var coverage: SubtitleHarvestCoverage?
 
-    /// How far the track is read without a gap from `sourceSeconds` on (AVPlayer seconds), 0 when
-    /// that position was not read or no cue is in yet.
+    /// How far the track is read without a gap from `sourceSeconds` on (AVPlayer seconds). A run that
+    /// has not got there yet counts with where it is, so a caller sees it stall once the track has no
+    /// more packets. 0 when nothing leads there or no cue is in yet.
     func readHead(fromSource sourceSeconds: Double) -> Double {
         lock.lock(); defer { lock.unlock() }
         guard !cues.isEmpty else { return 0 }
         guard let coverage else { return maxCueEndSeconds - shiftSeconds }
-        guard let span = coverage.span(containing: sourceSeconds) else { return 0 }
-        return span.through - shiftSeconds
+        if let span = coverage.span(containing: sourceSeconds) { return span.through - shiftSeconds }
+        guard let run = coverage.openSpan(of: .pump), run.through > run.from,
+              run.from <= sourceSeconds else { return 0 }
+        return run.through - shiftSeconds
     }
 
     /// Whether the feeder is about to reach this window (AVPlayer seconds), so that holding its

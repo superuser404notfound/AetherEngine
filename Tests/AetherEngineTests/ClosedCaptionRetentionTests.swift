@@ -5,7 +5,7 @@ import Testing
 /// Captions have one reader, the producer, and it never reads a cached segment twice. So a cue the
 /// tap drops is gone for the session (AE#1380).
 @Suite("Closed captions survive seeks and long sessions (AE#1380)")
-struct Issue1380CaptionTimelineTests {
+struct ClosedCaptionTimelineTests {
 
     private func spans(_ timeline: ClosedCaptionTimeline) -> [String] {
         timeline.cues.map { "\($0.startTime)-\($0.endTime) \($0.text ?? "")" }
@@ -95,10 +95,18 @@ struct Issue1380CaptionTimelineTests {
         decoder.reset()
         #expect(decoder.feed(0x94, 0x2C) == [.clear])
     }
+
+    @Test("Editing codes for the next caption do not end the one on screen", arguments: [0xA1, 0xA4, 0xAD] as [UInt8])
+    func editingIsNoErase(code: UInt8) {
+        let decoder = CEA608Decoder()
+        _ = decoder.feed(0x94, 0x20)
+        #expect(decoder.feed(0x94, code) == [])
+        #expect(decoder.feed(0x94, 0x2C) == [.clear])
+    }
 }
 
 @Suite("Caption rendition reads its coverage, not its last cue (AE#1380)")
-struct Issue1380CaptionCoverageTests {
+struct ClosedCaptionCoverageTests {
 
     private func store(shift: Double = 10) -> NativeSubtitleCueStore {
         let store = NativeSubtitleCueStore()
@@ -119,7 +127,8 @@ struct Issue1380CaptionCoverageTests {
         let store = store()
         #expect(store.readMaxCueEnd() == 592)
         #expect(store.readHead(fromSource: 35) == 40)
-        #expect(store.readHead(fromSource: 200) == 0)
+        #expect(store.readHead(fromSource: 200) == 40)   // the run's own head, so a wait can see it stall
+        #expect(store.readHead(fromSource: 20) == 0)     // nothing leads there
         #expect(store.readHead(fromSource: 520) == 600)
     }
 
@@ -156,7 +165,7 @@ struct Issue1380CaptionCoverageTests {
 
 @Suite("Caption tap across producers and seeks (AE#1380)")
 @MainActor
-struct Issue1380CaptionTapTests {
+struct ClosedCaptionTapRunTests {
 
     private func parity(_ v: UInt8) -> UInt8 { v.nonzeroBitCount % 2 == 0 ? v | 0x80 : v }
 
@@ -179,14 +188,11 @@ struct Issue1380CaptionTapTests {
     @Test("A restarted producer keeps the earlier stretch, in both directions")
     func producerRestartKeepsCues() throws {
         let tap = ClosedCaptionTap(engine: try AetherEngine(), ccStreamIndex: 3)
-        let first = tap.beginRun(at: 0)
+        tap.beginRun(at: 0)
         feed(tap, "ONE", at: 20)
-        #expect(first())
-        let second = tap.beginRun(at: 250)
-        #expect(!first())
-        #expect(second())
+        tap.beginRun(at: 250)
         feed(tap, "TWO", at: 260)
-        _ = tap.beginRun(at: 70)
+        tap.beginRun(at: 70)
         feed(tap, "THREE", at: 75)
         #expect(starts(tap) == [20, 75, 260])
     }
@@ -195,10 +201,15 @@ struct Issue1380CaptionTapTests {
     func softwareSeekKeepsCues() throws {
         let tap = ClosedCaptionTap(engine: try AetherEngine(), ccStreamIndex: 3)
         feed(tap, "ONE", at: 100)
-        tap.announceSeek()
-        feed(tap, "TWO", at: 100.5)
+        tap.announceSeek(to: 21)
+        feed(tap, "TWO", at: 102)
         feed(tap, "THREE", at: 20)
-        #expect(starts(tap) == [20, 100, 100.5])
+        #expect(starts(tap) == [20, 100, 102])
+
+        tap.announceSeek(to: 20.5)
+        feed(tap, "FOUR", at: 22)
+        feed(tap, "FIVE", at: 5)
+        #expect(starts(tap) == [5])
     }
 
     @Test("Timestamps that restart on their own drop the cues, on live also across a reopen")
@@ -242,5 +253,41 @@ struct Issue1380CaptionTapTests {
         _ = tap.beginRun(at: 60)
         feed(tap, "TWO", at: 65)
         #expect(starts(tap) == [20, 65])
+    }
+
+    @Test("A window at a restarted producer's opening is held before its first packet")
+    func restartIsKnownToTheStore() throws {
+        let store = NativeSubtitleCueStore()
+        let tap = ClosedCaptionTap(engine: try AetherEngine(), ccStreamIndex: 3)
+        tap.nativeStore = store
+        tap.beginRun(at: 0)
+        #expect(!store.isAboutToCover(start: 250, end: 255, horizon: 30))
+        tap.beginRun(at: 250)
+        #expect(store.isAboutToCover(start: 250, end: 255, horizon: 30))
+    }
+
+    @Test("A producer that was replaced can no longer feed the tap")
+    func replacedProducerIsRefused() throws {
+        let tap = ClosedCaptionTap(engine: try AetherEngine(), ccStreamIndex: Int32(AetherEngine.a53ClosedCaptionTrackID))
+        let show: [CCDataParser.CCTriplet] = [(0x14, 0x26), (0x14, 0x40), (0x48, 0x49), (0x14, 0x2D)]
+            .map { .init(type: 0, data0: parity($0.0), data1: parity($0.1)) }
+        let old = tap.beginRun(at: 0)
+        let new = tap.beginRun(at: 10)
+        tap.ingestA53(show, ptsSeconds: 500, dtsSeconds: 500, run: old)
+        #expect(starts(tap).isEmpty)
+        tap.ingestA53(show, ptsSeconds: 12, dtsSeconds: 12, run: new)
+        #expect(starts(tap) == [12])
+    }
+
+    @Test("Adopted captions from the video bitstream list their track at once", .timeLimit(.minutes(3)))
+    func adoptedA53SurfacesTrack() async throws {
+        let id = AetherEngine.a53ClosedCaptionTrackID
+        let old = ClosedCaptionTap(engine: try AetherEngine(), ccStreamIndex: Int32(id))
+        feed(old, "ONE", at: 20)
+        let engine = try AetherEngine()
+        let tap = ClosedCaptionTap(engine: engine, ccStreamIndex: Int32(id))
+        engine.closedCaptionTap = tap
+        tap.adopt(old.harvestForParking())
+        try await waitFor { engine.subtitleTracks.contains { $0.id == id } }
     }
 }
