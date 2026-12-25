@@ -28,6 +28,8 @@ enum SpatialBedFormat: String, Sendable, Equatable {
     /// The form `ObjectAudioRendering.render` takes: PCM unless the current route plays over AirPlay
     /// (an AirPlay port in the session's route, or on macOS an AirPlay default output device).
     /// visionOS follows iOS without a measurement of its own: same session, same AirPods.
+    ///
+    /// A call to the audio server that can take seconds: off the main actor only. On it, use `resolve`.
     static func forCurrentRoute() -> SpatialBedFormat {
         #if os(iOS) || os(tvOS) || os(visionOS)
         let ports = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
@@ -37,6 +39,21 @@ enum SpatialBedFormat: String, Sendable, Equatable {
         #else
         return .apac
         #endif
+    }
+
+    /// What `decide` says for the route as it is now. The route is read on
+    /// `AudioRouteDescription.decisionQueue`, and only when the two formats lead to different answers
+    /// (AE#1287). `decide` runs before the suspension, so it may read a stream the caller has to check again
+    /// afterwards.
+    static func resolve<T: Equatable>(
+        isolation: isolated (any Actor)? = #isolation,
+        read: @escaping @Sendable () -> SpatialBedFormat = { forCurrentRoute() },
+        _ decide: (SpatialBedFormat) -> T
+    ) async -> T {
+        let pcm = decide(.lpcm)
+        let apac = decide(.apac)
+        guard pcm != apac else { return pcm }
+        return await AudioRouteDescription.readOffMain(read) == .lpcm ? pcm : apac
     }
 
     #if os(macOS)

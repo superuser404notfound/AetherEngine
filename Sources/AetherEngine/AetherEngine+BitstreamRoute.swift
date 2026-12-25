@@ -84,7 +84,10 @@ extension AetherEngine {
     /// asked, so the probe's session calls do not land under audio that is still playing.
     func audioSwitchTakesBitstream(to streamIndex: Int32?, onNativeVideoHost: Bool, transcodes: Bool) async -> Bool {
         guard onNativeVideoHost, !transcodes, loadedOptions.sendsAnyBitstream, !loadedOptions.isLive,
-              let streamIndex, let track = audioTracks.first(where: { $0.id == Int(streamIndex) }),
+              let streamIndex, let track = audioTracks.first(where: { $0.id == Int(streamIndex) }) else { return false }
+        let generation = loadGeneration
+        await BitstreamOutput.refreshRoute()
+        guard loadGeneration == generation,
               bitstreamPolicy.candidate(for: track) != nil else { return false }
         guard !VideoRoutingPolicy.softwarePathCannotRepresent(
             codecID: lastDetectedVideoCodec, dvProfile: routedDVProfile, dvBlCompatID: sourceDVBLCompatID,

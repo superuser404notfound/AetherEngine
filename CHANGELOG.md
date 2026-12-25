@@ -31,6 +31,14 @@ the public-API contract.
 
 ### Fixed
 
+- **Most route reads of a load are off the main actor (AE#1287, found by @secunit404).** With
+  `objectAudioRendering = .render`, a software or audio-only session asked for the route there to choose between PCM and
+  APAC. So did three other checks: the wireless AirPlay check of every iOS load, the E-AC-3 check under audio shaping
+  on iOS and macOS, and the HDMI check of bitstream passthrough on tvOS. While HDMI or AirPlay renegotiates, the audio
+  server can take seconds to answer. These reads now run on a background queue and the load waits for them without
+  blocking the app. An iOS load with AirPlay already active still makes two on the main actor. The `[Passthrough] output`
+  log line now names ports by type, not by the name the user gave the device. See [Architecture › Audio route lines](docs/architecture-native.md#audio-route-lines).
+
 - **An AirPlay receiver that refuses the stream gets the fallback, and the host an answer (AE#1356, reported by
   @promonteiro89).** An LG OLED failed the item with `-11870` as soon as it had read the master. The engine now tries the
   media playlist there, as it does for an Apple TV that refuses silently. If the receiver does not start on that either,
