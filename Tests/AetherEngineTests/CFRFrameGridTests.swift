@@ -498,4 +498,21 @@ struct CFRFrameGridTests {
         #expect(!contested.contains { $0 < from / 96 })
         #expect(((from / 96 + 1)...(to / 96)).allSatisfy { contested.contains($0) })
     }
+
+    @Test("Irregular keyframes do not keep the band off after an edit")
+    func irregularKeyframesDoNotKeepTheBandOff() throws {
+        let anchored = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: AVRational(num: 24000, den: 1001), startPts: 0))
+        // 5 ms off the anchored grid, 4 ms more from frame 500 on, and every keyframe 6 ms late.
+        func pts(_ n: Int64) -> Int64 {
+            matroskaPts(n, rate: 24000.0 / 1001.0) + 5 + (n >= 500 ? 4 : 0) + (n % 96 == 0 ? 6 : 0)
+        }
+        let grid = anchored.trackingCopy()
+        for n in Int64(0)..<3_000 {
+            grid.beginSegment(Int(n / 96))
+            let placed = grid.snap(pts(n))
+            // The edit falls into segment 5, segment 6 is only followed. The first two frames of a segment
+            // are the keyframe and the one that reopens the band.
+            if n >= 7 * 96, n % 96 > 1 { #expect(placed == n * 1001, "frame \(n)") }
+        }
+    }
 }

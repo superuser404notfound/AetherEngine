@@ -48,22 +48,23 @@ struct CFRFrameGrid {
     /// otherwise land it on or past its neighbour.
     ///
     /// The band starts empty at every segment (`beginSegment`), and the segment's first frame opens it
-    /// on that segment's own packets. The one thing a segment takes from the one before is which side of
+    /// on that segment's own packets. Apart from `offRate`, the one thing a segment takes from the one before is which side of
     /// a slot boundary the track sits on (`carried`, AE#1273): a track drifting through half a slot
     /// would otherwise flip between two slots from segment to segment, since the first frame's rounding
     /// alone decides, and each flip puts one fragment's first frame on top of its neighbour. So a band
     /// that follows on from the last one stays on its side up to five eighths of a slot
     /// (`carryLimit`), then moves on one slot, once. A producer restarted inside that stretch has no
     /// side to follow and takes the later slot, so the join to its predecessor is at worst one frame
-    /// long, never two frames on one time. Everywhere else a restarted segment is written exactly as
-    /// its continuous twin. Bounds are residuals in the units of `snap`'s exact fraction.
+    /// long, never two frames on one time. Behind an `offRate` segment a restarted
+    /// producer opens a band where the continuous one has none. Everywhere else a restarted segment is
+    /// written exactly as its continuous twin. Bounds are residuals in the units of `snap`'s exact fraction.
     ///
     /// A band only means something while the frames come at the grid's rate (AE#1376). In a 29.97 section
     /// of a 23.976 track every fifth frame has the same residual, so a band opened there fits those and
     /// moves them by up to 3/8 of a slot, away from the four in between. So once `missLimit` of the last
     /// eight frames fall outside the band, the segment is `offRate`: the rest of it, and the segment that
     /// follows on, get the anchored one-tick test. The band is still followed there without placing
-    /// anything, and a segment whose frames fit it throughout gives the next one its band back.
+    /// anything, and a segment that never misses that often gives the next one its band back.
     ///
     /// A reference type on purpose: every copy of one tracking grid shares it, the producer's and the
     /// pulldown retimer's. Pump thread only.
@@ -90,6 +91,8 @@ struct CFRFrameGrid {
         var usesBand = true
         /// This segment's frames missed the band too often to be running at the grid's rate.
         var offRate = false
+        /// A frame joined the band after its opener while the segment was only followed.
+        var followedFit = false
         /// The last eight frames against the band, newest in the lowest bit, set for a miss.
         private var misses: UInt8 = 0
 
@@ -109,6 +112,7 @@ struct CFRFrameGrid {
         func resetFits(usesBand: Bool) {
             misses = 0
             offRate = false
+            followedFit = false
             self.usesBand = usesBand
         }
 
@@ -357,7 +361,16 @@ struct CFRFrameGrid {
         let high = max(phase.high, fit.residual)
         let fits = high - low <= 2 * scale
         phase.noteFit(fits)
-        guard fits else { return }
+        guard fits else {
+            // As with a band that places frames: an irregular keyframe stood alone, so open once more. Without
+            // this a track whose keyframes are all irregular would never get its band back.
+            if !phase.followedFit, !phase.reopened, let opening = opening(phase: phase, nearest: nearest) {
+                phase.open(at: opening.residual)
+                phase.reopened = true
+            }
+            return
+        }
+        phase.followedFit = true
         phase.low = low
         phase.high = high
     }
