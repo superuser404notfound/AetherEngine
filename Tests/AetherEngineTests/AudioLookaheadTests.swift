@@ -221,6 +221,15 @@ struct AudioLookaheadStateTests {
         #expect(AudioLookaheadPolicy.pauseArmOpens(wasOpen: false, lead: 0.5 - wait))
     }
 
+    @Test("AE#1401: a loop in a rebuffer hold looks up often enough to stop a clock the host started")
+    func heldLoopWakes() {
+        let held = AudioLookaheadPolicy.heldSourceWaitSeconds
+        #expect(AudioLookaheadPolicy.onDemandWait(nil, inRebufferHold: true) == held)
+        #expect(AudioLookaheadPolicy.onDemandWait(5, inRebufferHold: true) == held)
+        #expect(AudioLookaheadPolicy.onDemandWait(0.05, inRebufferHold: true) == 0.05)
+        #expect(AudioLookaheadPolicy.onDemandWait(nil, inRebufferHold: false) == nil)
+    }
+
     @Test("AE#1121: nothing can underrun while the clock stands, so the source wait has no limit")
     func directLiveWaitUnboundedWhileClockStands() {
         func wait(armed: Bool = true, running: Bool = true, fed: Double = 12, rate: Float = 1) -> Double? {

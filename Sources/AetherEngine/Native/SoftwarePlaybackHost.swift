@@ -5508,7 +5508,8 @@ final class SoftwarePlaybackHost {
                     let audioPick = takenAudioPick
                     packet = try readAhead.read(
                         isCurrent: { admitsRead(genBeforeRead) },
-                        maximumWait: maximumWait,
+                        maximumWait: AudioLookaheadPolicy.onDemandWait(
+                            maximumWait, inRebufferHold: rebuffering && directLiveSource == nil),
                         // A pick ends a wait on an empty source too; the host wakes it.
                         keepsWaiting: { audioSelection.map { $0.snapshot.revision == audioPick } ?? true }
                     )?.makeAVPacket()

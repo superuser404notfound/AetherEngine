@@ -69,6 +69,9 @@ struct Issue1401SourceOutageTests {
         #expect(stopped > 1 && stopped < 5)
 
         engine.play()
+        try await Task.sleep(for: .seconds(1))
+        engine.pause()
+        engine.play()
         try await Task.sleep(for: .seconds(1.5))
         #expect(engine.isBuffering)
         #expect(abs(engine.currentTime - stopped) < 0.4)

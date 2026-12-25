@@ -276,7 +276,7 @@ A seek closes the arm again. Why both conditions:
 - The first keeps an origin that delivers at exactly real time from pausing at every start. Its lead sits at its start offset.
 - The second catches a source slower than real time from the first byte. Such a source never builds that lead. Without this rule the clock would run on over a starved read-ahead with the phase at `.playing`.
 
-**A source that stops.** When the read-ahead is empty, the loop waits for the source only until the clock would reach the pause point (AE#1401). Then it stops the clock, reports the hold, and waits on. Before, it slept in the read, the clock ran on without sound or picture, and the film had moved on by the length of the outage. A `play()` during the hold does not start the clock early.
+**A source that stops.** When the read-ahead is empty, the loop waits for the source only until the clock would reach the pause point (AE#1401). Then it stops the clock, reports the hold, and waits on. Before, it slept in the read, the clock ran on without sound or picture, and the film had moved on by the length of the outage. A `play()` during the hold does not start the clock early: the loop looks up every quarter of a second (`heldSourceWaitSeconds`) and stops it again.
 
 This needs the read-ahead, so it covers seekable network and custom sources. A local file, or a source that can only be read front to back, still reads in the loop itself.
 

@@ -156,6 +156,16 @@ enum AudioLookaheadPolicy {
         return max(untilUnderrun, minimumSourceWaitSeconds)
     }
 
+    /// How often an on-demand loop in a rebuffer hold looks up from an empty source.
+    static let heldSourceWaitSeconds = 0.25
+
+    /// A host `play()` or `setRate` in the hold starts the clock, and only the loop puts it back. Asleep
+    /// until data arrives, it let the film run on for the rest of the outage.
+    static func onDemandWait(_ wait: TimeInterval?, inRebufferHold: Bool) -> TimeInterval? {
+        guard inRebufferHold else { return wait }
+        return min(wait ?? heldSourceWaitSeconds, heldSourceWaitSeconds)
+    }
+
     /// Whether fed audio holds `targetLeadSeconds` over an armed clock: `decide`'s stop. No audio fed yet
     /// counts as lead 0, the most starved state there is.
     static func leadReached(lastFedAudioPTS: Double, clockSeconds: Double, targetLeadSeconds: Double) -> Bool {

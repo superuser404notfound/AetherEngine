@@ -80,9 +80,9 @@ struct LiveAudioSwitchWithoutRingTests {
         #expect(backlog.count <= Int(LiveSoundBacklog.windowSeconds / 0.1) + 1)
     }
 
-    @Test("a kept track that crosses a jump before the playing one stays continuous", arguments: [600.0, -600.0], [0.0, 0.5])
+    @Test("a kept track that crosses a jump before the playing one stays continuous", arguments: [600.0, -600.0, 7.0], [0.0, 0.5])
     func keptTrackCrossesASeamFirst(jump: Double, playingLag: Double) {
-        var playing = LiveTimelineFold(), kept = LiveAlternateFolds(streams: [2])
+        var playing = LiveTimelineFold(foldsShortForwardJumps: true), kept = LiveAlternateFolds(streams: [2])
         var last = 0.0, largestStep = 0.0
         for index in 0..<400 {
             let time = Double(index) * 0.032
