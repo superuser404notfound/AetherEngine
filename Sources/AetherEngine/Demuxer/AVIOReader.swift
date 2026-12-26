@@ -1812,7 +1812,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             throw AVIOReaderError.sideFetchForbidden
         }
 
-        if sequentialOnly {
+        // A live open reads through the persistent connection whatever the host declared (`read()` asks
+        // `usePersistentReader` first), so the streaming GET below would be a second connection that
+        // nothing ever consumes, opened ahead of the one that plays. Live takes the next branch.
+        if sequentialOnly, !usePersistentReader {
             // Sequential origin: the only trustworthy request shape is one unranged GET from
             // byte 0. Everything the branches below would issue on top - the suffix tail
             // prefetch, the optimistic `Range: bytes=0-` persistent open, the dedicated size
