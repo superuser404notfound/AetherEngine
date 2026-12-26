@@ -83,4 +83,21 @@ struct TimelineOriginOptionTests {
         #expect(AetherEngine.timelineSeekLanding(80, origin: 31.25, duration: 0, listedEnd: 60) == 60)
         #expect(AetherEngine.timelineSeekLanding(31.21, origin: 31.25, duration: 0, listedEnd: 60) == 31.25)
     }
+
+    @Test("seek(to:) on a growing remote playlist aims at the listed end, not past it and not at 0", .timeLimit(.minutes(3)))
+    @MainActor
+    func seekUsesTheListedEnd() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.videoRoute = .remoteBypass
+        engine.nativeSeekableEndReading = { 60 }
+        engine.duration = 0
+        engine.state = .playing
+        var began: [Double] = []
+        let sub = engine.seekEvents.sink { if $0.outcome == .began { began.append($0.target) } }
+        defer { sub.cancel() }
+        await engine.seek(to: 80)
+        await engine.seek(to: 9)
+        #expect(began == [60, 9])
+    }
 }
