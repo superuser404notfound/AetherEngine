@@ -91,7 +91,7 @@ extension Demuxer {
             let readUntil = began + matroskaKeyframeReadSeconds
             var through = target
             var previous: MatroskaClusterLocator.Cluster?
-            // With three probes for the whole seek there is one attempt, with the lead that nearly always holds a
+            // The few probes are for the whole seek, so there is one attempt, with the lead that nearly always holds a
             // keyframe. Its landing may lie further back, and the read from there finds the last one.
             let leads = sparing ? [Self.matroskaKeyframeLeadSeconds[1]] : Self.matroskaKeyframeLeadSeconds
             for (attempt, lead) in leads.enumerated() {

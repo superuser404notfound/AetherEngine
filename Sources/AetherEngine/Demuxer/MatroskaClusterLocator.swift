@@ -23,8 +23,9 @@ enum MatroskaClusterLocator {
     static let chunkBytes = 256 << 10
     static let maxProbes = 16
     /// AE#1441: probes of one whole seek where the host asked for few requests (a held connection, one request
-    /// at a time). Each probe is a request there, and so is the read from the landing.
-    static let maxProbesOnSparingOrigin = 3
+    /// at a time). Each probe is a request there, and so is the read from the landing. Most searches end after 4 or 5.
+    /// Cut off at 3, one lands up to 700 s early on an uneven bit rate, and reading on from there took over 30 s.
+    static let maxProbesOnSparingOrigin = 8
     /// A Cluster header (ID, 8-byte size, CRC-32, Timestamp, next element ID) fits in this.
     static let headerBytes = 48
 

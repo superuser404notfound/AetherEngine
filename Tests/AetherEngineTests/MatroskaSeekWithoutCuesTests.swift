@@ -223,16 +223,45 @@ struct MatroskaSeekWithoutCuesTests {
         #expect(try Self.nextVideo(demuxer)?.seconds == 420)
     }
 
-    @Test("AE#1441: three probes still land close, on the best cluster they found")
+    @Test("AE#1441: a search cut off early lands on the best cluster it found")
     func fewProbesKeepTheBestCluster() {
         let (bytes, positions) = Self.clusters((0..<200).map { $0 < 150 ? 2_000 : 60_000 }, step: 5_000)
         let start = MatroskaClusterLocator.Cluster(position: positions[0], ticks: 0)
         let result = MatroskaClusterLocator.locate(
             target: 900_000, window: 8_000, start: start, size: Int64(bytes.count), endTicks: 1_000_000,
-            maxProbes: MatroskaClusterLocator.maxProbesOnSparingOrigin, read: Self.reader(bytes))
+            maxProbes: 3, read: Self.reader(bytes))
         #expect(result.probes <= 3)
         #expect(result.cluster.ticks <= 900_000 && result.cluster.ticks > 0)
         #expect(positions.contains(result.cluster.position))
+    }
+
+    /// The reporter's two files: 40 min in 5 s clusters, at 2 then 8 Mbit/s and at 2, 5 and 10 Mbit/s in turn.
+    @Test("AE#1441: the few probes are enough where the bit rate changes", arguments: [
+        ([2, 8], 1200, 1900), ([2, 8], 1200, 2200), ([2, 5, 10], 120, 1500), ([2, 5, 10], 120, 2100),
+    ])
+    func fewProbesOnUnevenBitRate(_ rates: [Int], _ sectionSeconds: Int, _ target: Int) {
+        var clusters: [MatroskaClusterLocator.Cluster] = []
+        var size: Int64 = 4096
+        for second in stride(from: 0, to: 2400, by: 5) {
+            clusters.append(.init(position: size, ticks: Int64(second * 1000)))
+            size += Int64(rates[(second / sectionSeconds) % rates.count] * 1_000_000 / 8 * 5)
+        }
+        let result = MatroskaClusterLocator.locate(
+            target: Int64(target * 1000), window: 8_000, start: clusters[0], size: size, endTicks: 2_400_000,
+            maxProbes: MatroskaClusterLocator.maxProbesOnSparingOrigin
+        ) { offset, count in
+            var chunk = [UInt8](repeating: 0, count: Int(min(Int64(count), size - offset)))
+            for cluster in clusters {
+                let ticks = (0..<4).reversed().map { UInt8((cluster.ticks >> ($0 * 8)) & 0xFF) }
+                for (i, byte) in ([0x1F, 0x43, 0xB6, 0x75, 0xFF, 0xE7, 0x84] + ticks + [0xA3]).enumerated() {
+                    let at = cluster.position + Int64(i) - offset
+                    if at >= 0, at < Int64(chunk.count) { chunk[Int(at)] = byte }
+                }
+            }
+            return chunk
+        }
+        #expect(clusters.contains(result.cluster))
+        #expect((0...8_000).contains(Int64(target * 1000) - result.cluster.ticks), "\(result)")
     }
 
     enum Sparing: CaseIterable { case heldConnection, oneRequest }
@@ -253,8 +282,8 @@ struct MatroskaSeekWithoutCuesTests {
             #expect(demuxer.seek(to: Int64(target * 1000), streamIndex: 0))
             let first = try #require(try Self.nextVideo(demuxer))
             #expect(first.seconds <= target && first.seconds > 0, "\(target): \(first)")
-            // Three probes and the read from the landing.
-            #expect(origin.servedRanges.count - before <= 4, "\(target): \(origin.servedRanges.count - before) requests")
+            // The probes and the read from the landing.
+            #expect(origin.servedRanges.count - before <= MatroskaClusterLocator.maxProbesOnSparingOrigin + 1, "\(target): \(origin.servedRanges.count - before) requests")
         }
         #expect(demuxer.seekBounded(to: 427, timeout: 60))
         let first = try #require(try Self.nextVideo(demuxer))

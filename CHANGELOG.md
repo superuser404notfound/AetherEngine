@@ -146,7 +146,7 @@ _Nothing yet._
   item died and the system stopped playback while the engine was confirming it, the fresh item started on its own.
 
 - **Seeks in an MKV without Cues send fewer requests where the host asked for few (AE#1441, reported by @tschuegy).** On a
-  held connection, or with `maxConcurrentSourceRequests = 1`, one seek makes three search requests at most and reads on
+  held connection, or with `maxConcurrentSourceRequests = 1`, one seek makes eight search requests at most and reads on
   from the best place it found.
 
 - **Two slow seeks in AV1 films on the software path (AE#1422, AE#1423, both found and fixed by @cmcpherson274).** A seek
