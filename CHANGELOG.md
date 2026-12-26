@@ -65,6 +65,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   `ENDLIST` yet) has no duration, which the engine publishes as 0, and the seek was clamped to that 0, so it landed at the
   start of the film. Measured on an iPhone SE (2nd generation), where a seek to 9 s logged `began target=0.00`. The end of
   the range AVPlayer reports as seekable is the bound now, and `canSeek` no longer answers false there.
+- **A live fragmented MP4 over HTTP opens, and a finite MP4 sent as live is refused at once.** FFmpeg's `mp4` demuxer looks
+  for the end of a source it believes is seekable, and a live feed has none, so the open never returned. A live body that
+  begins with `ftyp` is now read as not seekable. A `moov` that lists samples names a file and not a feed, and its open
+  fails instead of waiting. Limit: a fragmented feed whose `moov` also carries its first samples is refused too. Covered
+  by `LiveMP4OpenTests`.
 - **A source that fails to open no longer makes the TV switch modes (AE#1460, reported by @CHANTXU64).** After a
   failed first open the engine asked for SDR at 24 Hz before trying again, so the screen went black for a film that never
   started. It now waits until the second open has read the real format and frame rate, and asks for nothing when that

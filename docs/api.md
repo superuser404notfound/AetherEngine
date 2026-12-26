@@ -1167,6 +1167,8 @@ A rebuild consumes no new stream. Anything a host sets up at the moment it hands
 
 A live fragmented-MP4 stream that never ends, a go2rtc `/live/mse` WebSocket say, reaches the engine as a custom `IOReader`. FFmpeg's `mp4` demuxer treats a source it believes is seekable as a file and reads it to its end before the first packet, so such a reader must also conform to `FragmentedSegmentBoundarySource`, the public signal that the source is forward-only and delivered one segment at a time. `HLSLiveIngestReader` is the engine's own conformer.
 
+A live fragmented MP4 behind a plain HTTP URL needs none of this. Load the URL with `isLive`, and the engine reads it forward-only by itself. A finite MP4 loaded that way (its `moov` lists samples) is refused at the open.
+
 Conform when the reader delivers the stream one `moof`+`mdat` segment per `read` at most, refuses the open-time seekability probe (`seek` returns negative), and can report when the delivered bytes end on a segment. Load it with the exact `"mp4"` hint and `isLive`: `"mp4"` is the only hint that clears `AVIOContext.seekable` for a conforming reader. A `nil` or `"mov"` hint still lets the demuxer read the stream ahead, although the container-based trim below can still be on. A live load keeps the reader where the stream is.
 
 ```swift

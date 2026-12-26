@@ -1965,6 +1965,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                Self.bodyBeginsWithMPEGTS(openPrefix) {
                 noteOpenedLiveMPEGTSPrefix(true)
             }
+            liveBodyIsMP4 = isLive && gotData && Self.bodyBeginsWithMP4(openPrefix)
             if !isLive, routesDiscMediaType, gotData {
                 let contentType = openResponseContentType
                 var discPrefix: [UInt8] = []
@@ -2165,9 +2166,17 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // parses an index it can never rewind to, and every sample read then dies with "partial
         // file" / zero produced packets. Non-seekable pb makes moov-at-end fail cleanly at open
         // and keeps faststart files on honest sequential reads.
-        if !isLive, isStreaming, let ctx = context {
+        // A live MP4 has the same trap with no end to it: a pb that claims to seek makes the mov demuxer
+        // skip every `mdat` to look for the next box, so on a feed that never ends the open never returns.
+        if (!isLive && isStreaming) || liveBodyIsMP4, let ctx = context {
             ctx.pointee.seekable = 0
         }
+    }
+
+    private var liveBodyIsMP4 = false
+
+    static func bodyBeginsWithMP4(_ prefix: [UInt8]) -> Bool {
+        prefix.count >= 8 && prefix[4..<8].elementsEqual("ftyp".utf8)
     }
 
     /// Wait for the persistent connection's first window bytes within the open policy. The response
