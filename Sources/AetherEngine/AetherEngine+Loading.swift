@@ -2379,6 +2379,7 @@ extension AetherEngine {
                       audioIsAtmosStreamCopy: nativeVideoSession?.audioIsAtmosStreamCopy == true,
                       nativeVideoFrameDiagnostics: loadedOptions.nativeVideoFrameDiagnostics,
                       nativeVideoFrameRecovery: loadedOptions.nativeVideoFrameRecovery,
+                      probedVideoFrameRate: sourceVideoFrameRate,
                       liveRebufferResumeSeconds: loadedOptions.liveRebufferResumeSeconds,
                       vodStartsPromptly: loadedOptions.vodStartsPromptly))
         forceNativeLegibleDeselectedUntilHostSelects()

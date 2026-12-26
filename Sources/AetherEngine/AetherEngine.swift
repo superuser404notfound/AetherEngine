@@ -9039,7 +9039,8 @@ public final class AetherEngine: ObservableObject {
                 // landing, so every synchronous read here is taken in the state where the media
                 // server is least likely to answer, and it was doing four of them per pass.
                 let bufferSnapshot = await host.seekBufferSnapshot(
-                    target: clockTarget, excludeAtOrAbove: seekIsForward ? nil : avpReal)
+                    target: clockTarget, rendered: avpReal,
+                    excludeAtOrAbove: seekIsForward ? nil : avpReal)
                 let targetIsland = bufferSnapshot.targetIsland
                 let sourceBytes = nativeVideoSession?.demuxerBytesFetched ?? 0
                 let targetSegmentArriving = sourceBytes > sourceBytesAtWindowStart

@@ -177,6 +177,42 @@ struct VideoProgressTests {
         }
     }
 
+    @Test("without a rate from AVPlayer the probe's rate is used (AE#1346)")
+    func probedRateFillsIn() {
+        func duration(_ detected: Double?, _ probed: Double?) -> Double? {
+            NativeAVPlayerHost.videoFrameDuration(detected: detected, probed: probed)
+        }
+        #expect(duration(25, 50) == 1.0 / 25)
+        for missing in [nil, 0, .nan] as [Double?] { #expect(duration(missing, 25) == 1.0 / 25) }
+        #expect(duration(nil, nil) == nil && duration(0, 0) == nil)
+        var run = CadenceRun()
+        run.play(seconds: 10, interval: 1 / 29.97, duration: duration(nil, 29.97))
+        run.seek()
+        run.play(seconds: 6, interval: 0.4, duration: duration(nil, 29.97))
+        #expect(run.actions == [.nudge])
+    }
+
+    @Test("a seek half a second after the first picture is already judged (AE#1346)")
+    func seekRightAfterTheStart() {
+        for (seconds, judged) in [(0.3, false), (0.6, true)] {
+            var run = CadenceRun()
+            run.play(seconds: seconds, interval: 1 / 29.97, duration: 1 / 29.97)
+            run.seek()
+            run.play(seconds: 6, interval: 0.4, duration: 1 / 29.97)
+            #expect(run.actions == (judged ? [.nudge] : []))
+        }
+    }
+
+    @Test("a short animation between slides does not count as a normal cadence (AE#1346)")
+    func animationBetweenSlides() {
+        var run = CadenceRun()
+        run.play(seconds: 5, interval: 0.5, duration: 1 / 29.97)
+        run.play(seconds: 0.6, interval: 1 / 29.97, duration: 1 / 29.97)
+        run.seek()
+        run.play(seconds: 20, interval: 0.5, duration: 1 / 29.97)
+        #expect(run.actions.isEmpty)
+    }
+
     @Test("a hitch or two in normal output is not a keyframe cadence (AE#1346)")
     func isolatedHitches() {
         var cadence = steadyCadence()

@@ -117,18 +117,22 @@ struct VideoCadenceProgress {
     static let sparseRun = 3
     /// Closely spaced pictures in a row that show the output is running normally.
     static let steadyRun = 20
+    /// Enough of them for a session that has shown nothing else yet, or a seek in the first second or
+    /// two after the start would never be judged. Later on a short animation between slides has as many.
+    static let openingRun = 8
+    private var onlyCloseSoFar = true
     private var steady = 0
     private var lone = 0
     /// The source has shown a normal cadence, so there is one to lose.
     private var hasBeenSteady = false
-    /// Normal since the last seek or pause. Few pictures after that are the source's own (a slide in a
+    /// Normal since the last interrupt. Few pictures after that are the source's own (a slide in a
     /// screen recording), not the state a seek leaves behind.
     private var steadySinceInterrupt = false
     private var last: (frame: Double, at: Double)?
 
     var isSparse: Bool { hasBeenSteady && !steadySinceInterrupt && lone >= Self.sparseRun }
 
-    /// A seek, pause or detached output. What the source has shown so far still counts.
+    /// A seek, pause, return to normal speed or detached output. What the source has shown so far still counts.
     mutating func interrupt() { steady = 0; lone = 0; last = nil; steadySinceInterrupt = false }
 
     /// Only for a picture that was not there at the previous sample, taken at `previousSampleAt`.
@@ -145,10 +149,12 @@ struct VideoCadenceProgress {
         let threshold = Swift.max(0.2, 5 * frameDuration) - 0.001
         guard frame - last.frame >= threshold, now - last.at >= threshold else {
             lone = 0; steady += 1
-            if steady >= Self.steadyRun { hasBeenSteady = true; steadySinceInterrupt = true }
+            if steady >= (onlyCloseSoFar ? Self.openingRun : Self.steadyRun) { hasBeenSteady = true }
+            if steady >= Self.steadyRun { steadySinceInterrupt = true }
             return
         }
         steady = 0
+        onlyCloseSoFar = false
         // A busy main thread samples late and jumps over pictures that were there. Only a look shortly
         // before, which found nothing new, shows that this one came alone.
         guard let previousSampleAt, now - previousSampleAt <= threshold / 2 else { lone = 0; return }

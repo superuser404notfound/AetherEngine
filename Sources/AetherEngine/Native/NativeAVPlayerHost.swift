@@ -22,7 +22,7 @@ struct PrematureEndReading: Sendable {
 }
 
 struct SeekBufferSnapshot: Sendable {
-    /// End of the contiguous buffered span covering the playhead.
+    /// End of the contiguous buffered span from the rendered position on.
     let bufferedEnd: Double
     /// Loaded seconds measured AT the pending seek target, not at the playhead.
     let targetIsland: Double
@@ -744,6 +744,9 @@ final class NativeAVPlayerHost {
         /// Preserve opt-in decoded-output sampling across same-session playlist/item swaps.
         var nativeVideoFrameDiagnostics: Bool = false
         var nativeVideoFrameRecovery: Bool = false
+        /// The probe's frame rate. AVPlayer reports a nominal rate of 0 for the loopback's track (seen on
+        /// iOS and macOS), and the sparse check does not judge without a rate (AE#1346).
+        var probedVideoFrameRate: Double?
         /// Read the item's audio tracks back into `detectedAudioTracks`. Only the remote-HLS bypass needs
         /// them; the loopback's probe already listed its audio, and the reads are XPC round trips.
         var readsBackAudioTracks: Bool = false
@@ -1902,16 +1905,21 @@ final class NativeAVPlayerHost {
     /// on the main actor (one island, three `bufferedEnd`). The reporter measured 13.3 s of fully
     /// blocked app on one such read, returning 30 ms after the re-engage watchdog fired. Batching
     /// also makes the two figures one consistent reading rather than four moments.
-    func seekBufferSnapshot(target: Double, excludeAtOrAbove: Double?) async -> SeekBufferSnapshot {
+    ///
+    /// `bufferedEnd` is measured from `rendered`, the position the caller subtracts from it. On macOS
+    /// `currentTime()` already reads the target while the seek is pending, so measured from there a
+    /// forward seek never read as starved and a backward one always did (AE#1459). On tvOS both are the
+    /// old position.
+    func seekBufferSnapshot(target: Double, rendered: Double,
+                            excludeAtOrAbove: Double?) async -> SeekBufferSnapshot {
         guard let item = avPlayer.currentItem else { return SeekBufferSnapshot(bufferedEnd: 0, targetIsland: 0) }
         return await AVFoundationOffMain.read(item, on: Self.offMainReadQueue) { item in
-            let now = item.currentTime().seconds
             let ranges = item.loadedTimeRanges.map { value -> (Double, Double) in
                 let r = value.timeRangeValue
                 return (r.start.seconds, (r.start + r.duration).seconds)
             }
             return SeekBufferSnapshot(
-                bufferedEnd: NativeAVPlayerHost.contiguousBufferedEnd(ranges: ranges, now: now),
+                bufferedEnd: NativeAVPlayerHost.contiguousBufferedEnd(ranges: ranges, now: rendered),
                 targetIsland: NativeAVPlayerHost.bufferedSecondsInWindow(
                     ranges: ranges, target: target, tolerance: 1.0, window: 30.0,
                     excludeAtOrAbove: excludeAtOrAbove))
@@ -1921,7 +1929,7 @@ final class NativeAVPlayerHost {
     /// Seconds of media buffered *at the pending seek target*, i.e. how much the producer has actually
     /// served where the seek is trying to land.
     ///
-    /// Deliberately measures against no playhead. `bufferedEnd` and `avPlayerBufferAheadSeconds()` are both
+    /// Deliberately measures against no playhead. `avPlayerBufferAheadSeconds()` is
     /// measured from `item.currentTime()`, while the deadline loop's frozen position is `renderedTime`;
     /// during a buffering landing those two legitimately diverge (#123: `currentTime()` is already at the
     /// target while the rendered frame is still the old one), so any figure derived by subtracting one
@@ -3270,7 +3278,8 @@ final class NativeAVPlayerHost {
         let ahead = Self.contiguousBufferedEnd(ranges: loadedVideoRanges, now: clock) - clock
         eligible = eligible && ahead >= 1
         let now = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
-        let duration = detectedVideoFrameRate.flatMap { $0 > 0 ? 1 / $0 : nil }
+        let duration = Self.videoFrameDuration(
+            detected: detectedVideoFrameRate, probed: sessionContract.probedVideoFrameRate)
         let age = videoFrameProgress.age(at: now)
         // An output which has never yielded a frame is not evidence of decoder failure.
         let frozenOutput = videoFrameProgress.samples >= 3
@@ -3303,6 +3312,10 @@ final class NativeAVPlayerHost {
         }
     }
 
+    nonisolated static func videoFrameDuration(detected: Double?, probed: Double?) -> Double? {
+        [detected, probed].lazy.compactMap { $0 }.first { $0.isFinite && $0 > 0 }.map { 1 / $0 }
+    }
+
     private func sampleDiagnosticVideo(item: AVPlayerItem, session: Int) -> Bool {
         guard sessionID == session, playerItem === item, avPlayer.currentItem === item else { return false }
         var foreground = true
@@ -3333,7 +3346,10 @@ final class NativeAVPlayerHost {
             output.suppressesPlayerRendering = false
             item.add(output)
             diagnosticVideoOutput = output
-            EngineLog.emit("[NativeVideoFrames] event=attached sid=\(session) kind=decoded_output", category: .engine)
+            let rate = Self.videoFrameDuration(
+                detected: detectedVideoFrameRate, probed: sessionContract.probedVideoFrameRate).map { 1 / $0 }
+            EngineLog.emit("[NativeVideoFrames] event=attached sid=\(session) "
+                + "rate=\(rate.map { String(format: "%.3f", $0) } ?? "unknown") kind=decoded_output", category: .engine)
         }
         guard let output = diagnosticVideoOutput else { return true }
         let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
@@ -3349,10 +3365,15 @@ final class NativeAVPlayerHost {
         }
         let previousSampleAt = videoFrameSampleAt
         videoFrameSampleAt = now
-        let duration = detectedVideoFrameRate.flatMap { $0 > 0 ? 1 / $0 : nil }
+        let duration = Self.videoFrameDuration(
+            detected: detectedVideoFrameRate, probed: sessionContract.probedVideoFrameRate)
         let event = videoFrameProgress.observe(frame: frame, clock: currentTime, now: now,
                                                 eligible: eligible, frameDuration: duration)
-        if let frame {
+        if avPlayer.rate > 1 {
+            // AVPlayer may drop pictures on purpose up here. Going back to normal speed can leave the
+            // same keyframe-only output as a seek (AE#1346), so judging starts over from there.
+            videoCadence.interrupt()
+        } else if let frame {
             videoCadence.observe(frame: frame, now: now, previousSampleAt: previousSampleAt, frameDuration: duration)
         }
         if let event {
