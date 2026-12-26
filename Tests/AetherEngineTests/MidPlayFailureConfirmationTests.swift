@@ -369,6 +369,8 @@ private final class DyingSession {
             let player = host?.avPlayer
             Issue.record("""
             stopped at "\(name)": \(error), phases \(phases), seeking \(engine.isSeeking), \
+            phase \(engine.playbackPhase), state \(engine.state), buffering \(engine.isBuffering), \
+            rolled \(engine.hasTransportRolled), same host \(engine.nativeHost.map { "\($0.timeControlStatus.rawValue)" } ?? "-"), \
             played \(host?.hasEverPlayed ?? false), confirmation \(host.map { "\($0.failureConfirmation)" } ?? "no host"), \
             player status \(player?.timeControlStatus.rawValue ?? -1), \
             waiting for \(player?.reasonForWaitingToPlay?.rawValue ?? "nothing"), \

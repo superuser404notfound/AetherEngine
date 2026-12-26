@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Writes a real FLAC file without an encoder, so a test can open it with `Demuxer` and drive code that
 /// reads a probed stream: a short sine (verbatim subframes), or silence of any length (constant ones).
@@ -9,9 +10,32 @@ enum GaplessAudioFixture {
     /// `comments` go into a Vorbis comment block in order ("TITLE=A", "CHAPTER001=00:00:00.000",
     /// "CHAPTER001NAME=Intro"), which FFmpeg reads as tags and chapters.
     /// `silent` writes constant subframes of zero, about 14 bytes a frame, so a long file costs nothing
-    /// to build. The sine is computed sample by sample in an unoptimised build.
+    /// to build.
+    ///
+    /// The bytes of each variant are built once per process. Most callers are main-actor tests, and in an
+    /// unoptimised build the sine and its checksum held the main thread long enough, over some seventy
+    /// calls, for other main-actor tests to run out of their three minutes (AE#1325).
     static func writeFLAC(seconds: Double, sampleRate: Int = 44100, channels: Int = 2,
                           comments: [String] = [], silent: Bool = false) throws -> URL {
+        let key = "\(seconds)|\(sampleRate)|\(channels)|\(silent)|\(comments)"
+        let bytes: Data
+        if let known = flacFiles.withLock({ $0[key] }) {
+            bytes = known
+        } else {
+            bytes = flacBytes(seconds: seconds, sampleRate: sampleRate, channels: channels,
+                              comments: comments, silent: silent)
+            flacFiles.withLock { $0[key] = bytes }
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gapless-fixture-\(UUID().uuidString).flac")
+        try bytes.write(to: url)
+        return url
+    }
+
+    private static let flacFiles = OSAllocatedUnfairLock(initialState: [String: Data]())
+
+    private static func flacBytes(seconds: Double, sampleRate: Int, channels: Int,
+                                  comments: [String], silent: Bool) -> Data {
         let blocks = max(1, Int((seconds * Double(sampleRate) / Double(blockSize)).rounded(.up)))
         precondition(blocks < 0xD800, "frame number is written as a Unicode scalar")
         precondition((1...8).contains(channels))
@@ -45,6 +69,16 @@ enum GaplessAudioFixture {
         default: preconditionFailure("unsupported fixture rate \(sampleRate)")
         }
         for block in 0..<blocks {
+            var samples: [UInt8] = []
+            if !silent {
+                samples.reserveCapacity(blockSize * 2)
+                for i in 0..<blockSize {
+                    let t = Double(block * blockSize + i) / Double(sampleRate)
+                    let sample = UInt16(bitPattern: Int16(sin(2 * .pi * 440 * t) * 8000))
+                    samples.append(UInt8(sample >> 8))
+                    samples.append(UInt8(sample & 0xFF))
+                }
+            }
             var frame = Data([0xFF, 0xF8, 0b1100_0000 | rateCode, UInt8(channels - 1) << 4 | 0b1000])
             frame.append(contentsOf: String(UnicodeScalar(UInt16(block))!).utf8)  // FLAC codes it like UTF-8
             frame.append(crc8(frame))
@@ -54,19 +88,12 @@ enum GaplessAudioFixture {
                     continue
                 }
                 frame.append(0x02)  // verbatim subframe
-                for i in 0..<blockSize {
-                    let t = Double(block * blockSize + i) / Double(sampleRate)
-                    frame.append(contentsOf: be16(UInt16(bitPattern: Int16(sin(2 * .pi * 440 * t) * 8000))))
-                }
+                frame.append(contentsOf: samples)
             }
             frame.append(contentsOf: be16(crc16(frame)))
             out.append(frame)
         }
-
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("gapless-fixture-\(UUID().uuidString).flac")
-        try out.write(to: url)
-        return url
+        return out
     }
 
     /// Raw MPEG-1 Layer III, mono, 44.1 kHz, 128 kbit/s, no ID3 or Xing header. Every frame is a header and
@@ -136,12 +163,16 @@ enum GaplessAudioFixture {
         return crc
     }
 
+    private static let crc16Table: [UInt16] = (0..<256).map { index in
+        var crc = UInt16(index) << 8
+        for _ in 0..<8 { crc = crc & 0x8000 != 0 ? crc << 1 ^ 0x8005 : crc << 1 }
+        return crc
+    }
+
     private static func crc16(_ data: Data) -> UInt16 {
+        let table = crc16Table
         var crc: UInt16 = 0
-        for byte in data {
-            crc ^= UInt16(byte) << 8
-            for _ in 0..<8 { crc = crc & 0x8000 != 0 ? crc << 1 ^ 0x8005 : crc << 1 }
-        }
+        for byte in data { crc = crc << 8 ^ table[Int(crc >> 8 ^ UInt16(byte))] }
         return crc
     }
 }
