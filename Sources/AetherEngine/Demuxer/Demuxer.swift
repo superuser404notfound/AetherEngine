@@ -1501,7 +1501,10 @@ public final class Demuxer: @unchecked Sendable {
         reportOpenStage(.containerOpened)   // #361
         do {
             declareDiscSubpictureStreams(ctxPtr!)
-            if isLive, provider is AVIOReader { try refuseWholeMP4OnLive(ctxPtr!) }
+            if isLive, let reader = provider as? AVIOReader {
+                try refuseWholeMP4OnLive(ctxPtr!)
+                if reader.liveBodyIsMP4, isFragmentedMP4Container { fragmentedSegmentSource = reader }
+            }
             try probeStreams(ctxPtr!)
             try refuseEncryptedSamplesWithoutKey(ctxPtr!)
             try refuseKeysThatDoNotDecrypt(ctxPtr!)

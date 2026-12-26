@@ -1167,8 +1167,6 @@ A rebuild consumes no new stream. Anything a host sets up at the moment it hands
 
 A live fragmented-MP4 stream that never ends, a go2rtc `/live/mse` WebSocket say, reaches the engine as a custom `IOReader`. FFmpeg's `mp4` demuxer treats a source it believes is seekable as a file and reads it to its end before the first packet, so such a reader must also conform to `FragmentedSegmentBoundarySource`, the public signal that the source is forward-only and delivered one segment at a time. `HLSLiveIngestReader` is the engine's own conformer.
 
-A live fragmented MP4 behind a plain HTTP URL needs none of this. Load the URL with `isLive`, and the engine reads it forward-only by itself. A finite MP4 loaded that way (its `moov` lists samples) is refused at the open.
-
 Conform when the reader delivers the stream one `moof`+`mdat` segment per `read` at most, refuses the open-time seekability probe (`seek` returns negative), and can report when the delivered bytes end on a segment. Load it with the exact `"mp4"` hint and `isLive`: `"mp4"` is the only hint that clears `AVIOContext.seekable` for a conforming reader. A `nil` or `"mov"` hint still lets the demuxer read the stream ahead, although the container-based trim below can still be on. A live load keeps the reader where the stream is.
 
 ```swift
@@ -1277,6 +1275,14 @@ final class FMP4WebSocketReader: IOReader, FragmentedSegmentBoundarySource, @unc
 ```
 
 `deliveredUpToSegmentBoundary` reports a segment end only where the next byte starts a new segment (`moof`, or an `styp`/`sidx` before it); a boundary inside a `moof`+`mdat` pair resets the demuxer mid-fragment. Return false when unsure: the live index trim is deferred to a later boundary, never wrong. The value describes the last completed `read` and stays the same until the next one, even if more data is appended meanwhile; it is read on the engine's demux thread, so a reader fed from another thread has to synchronize it. For a forward-only conforming reader over a fragmented-MP4 container the engine enables that trim, which keeps the demuxer's sample index from growing for the life of the stream. A conforming reader that seeks is left alone: its byte axis is real.
+
+### Endless fragmented MP4 over HTTP
+
+A live fragmented MP4 behind a plain HTTP URL needs no reader of the host's. Load the URL with `isLive`. The engine reads it forward-only, follows its boxes and drops the `mp4` demuxer's index after each `mdat`, as it does for a conforming reader.
+
+- **When the connection ends or stalls**, the engine does not continue the feed on another one, because MP4 has no sync byte to find its place again. The source is lost at that point and the live reopen starts it over from the new connection's own `moov`.
+- **A finite MP4 loaded this way is refused at the open.** Its `moov` lists samples. A fragmented feed whose `moov` also carries its first samples is refused too.
+- **The body has to begin with `ftyp`.** A connection that joins the feed behind it is not recognised as MP4.
 
 ## Transport
 

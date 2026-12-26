@@ -67,7 +67,8 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   the range AVPlayer reports as seekable is the bound now, and `canSeek` no longer answers false there.
 - **A live fragmented MP4 over HTTP opens, and a finite MP4 sent as live is refused at once.** FFmpeg's `mp4` demuxer looks
   for the end of a source it believes is seekable, and a live feed has none, so the open never returned. A live body that
-  begins with `ftyp` is now read as not seekable. A `moov` that lists samples names a file and not a feed, and its open
+  begins with `ftyp` is now read as not seekable, on one connection: when that ends, the source is opened again instead
+  of continued in the middle of a box. The demuxer's index is dropped after each `mdat`, so it does not grow. A `moov` that lists samples names a file and not a feed, and its open
   fails instead of waiting. Limit: a fragmented feed whose `moov` also carries its first samples is refused too. Covered
   by `LiveMP4OpenTests`.
 - **A source that fails to open no longer makes the TV switch modes (AE#1460, reported by @CHANTXU64).** After a

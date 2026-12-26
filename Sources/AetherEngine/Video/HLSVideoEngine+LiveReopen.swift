@@ -1394,9 +1394,9 @@ extension HLSVideoEngine {
         }
         guard let priorVideo, let nextVideo, priorVideo == nextVideo else { return false }
         // fMP4 carries the parameter sets only in the init section, never in band, and the reopen keeps
-        // the saved ones. A live ingest reopen onto a changed init (the ingest ends its stream there)
-        // is a new layout unless the video configuration record is the same.
-        if customSourceReopenFactory != nil, previous.isFragmentedMP4Container || dem.isFragmentedMP4Container {
+        // the saved ones. A live reopen onto a changed init is a new layout unless
+        // the video configuration record is the same.
+        if previous.isFragmentedMP4Container || dem.isFragmentedMP4Container {
             let priorRecord = previous.withStream(at: videoStreamIndex) { Self.codecConfigurationRecord($0) }
             let nextRecord = dem.withStream(at: videoStreamIndex) { Self.codecConfigurationRecord($0) }
             guard priorRecord == nextRecord else {
@@ -1422,7 +1422,7 @@ extension HLSVideoEngine {
               let nextAudio = audioSignature(dem), priorAudio == nextAudio else { return false }
         // The AAC AudioSpecificConfig of fMP4 also lives only in the init section: AAC-LC to HE-AAC at
         // the same rate and channel count would otherwise be stream-copied under the saved config.
-        if customSourceReopenFactory != nil, previous.isFragmentedMP4Container || dem.isFragmentedMP4Container {
+        if previous.isFragmentedMP4Container || dem.isFragmentedMP4Container {
             let priorRecord = previous.withStream(at: audio.sourceStreamIndex) { Self.codecConfigurationRecord($0) }
             let nextRecord = dem.withStream(at: audio.sourceStreamIndex) { Self.codecConfigurationRecord($0) }
             guard priorRecord == nextRecord else {
