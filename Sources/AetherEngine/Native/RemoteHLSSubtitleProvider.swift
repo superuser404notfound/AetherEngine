@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// #316: serves what the remote-HLS stand-in writes, the sidecar renditions it injects into the origin
 /// master and, for AE#1122, the variant it already fetched.
@@ -38,6 +39,16 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
     private let mediaURL: URL?
     /// AE#984: the sidecar decodes, one at a time, the picked track first.
     private let fillQueue = ExternalSubtitleFillQueue()
+
+    /// AE#1463: where cue time 0 sits on the origin's media timestamps, nil for "at 0". While the probe
+    /// runs no rendition counts as ready, because AVPlayer keeps the first file it gets.
+    private struct TimestampAnchor {
+        var probe: (@Sendable (String?) async -> Double?)?
+        var task: Task<Void, Never>?
+        var isPending = false
+        var seconds: Double?
+    }
+    private let timestampAnchor = OSAllocatedUnfairLock(initialState: TimestampAnchor())
 
     init(tracks: [Track], masterBody: String, programDuration: Double,
          defaultHeaders: [String: String], mediaURL: URL?) {
@@ -107,7 +118,28 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
     func cancelFill() {
         fillQueue.cancel()
         resumeWarm?.cancel()
+        timestampAnchor.withLock { $0.probe = nil; return $0.task }?.cancel()
     }
+
+    /// AE#1463: `probe` runs once, when the player asks for the master, and every rendition is served
+    /// with its answer. Not before: it has to go out under the player's own agent. Set during build.
+    func setTimestampProbe(_ probe: @escaping @Sendable (_ userAgent: String?) async -> Double?) {
+        timestampAnchor.withLock { $0.probe = probe; $0.isPending = true }
+    }
+
+    func masterRequested(userAgent: String?) {
+        timestampAnchor.withLock { state in
+            guard let probe = state.probe else { return }
+            state.probe = nil
+            state.task = Task.detached(priority: .utility) { [timestampAnchor] in
+                let seconds = await probe(userAgent)
+                timestampAnchor.withLock { $0.seconds = seconds; $0.isPending = false }
+            }
+        }
+    }
+
+    /// For tests, like `awaitFill`.
+    func awaitTimestampProbe() async { await timestampAnchor.withLock { $0.task }?.value }
 
     /// AE#984: the host picked `ordinal`; its sidecar fills next (see `ExternalSubtitleFillQueue.prioritize`).
     func prioritizeFill(ordinal: Int) {
@@ -132,7 +164,8 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
     /// AE#984: what a `.vtt` request for this rendition would get right now.
     func renditionServe(ordinal: Int) -> NativeSubtitleCueStore.WholeProgramServe? {
         guard ordinal >= 0, ordinal < stores.count else { return nil }
-        return stores[ordinal].wholeProgramServe
+        let serve = stores[ordinal].wholeProgramServe
+        return serve == .complete && timestampAnchor.withLock { $0.isPending } ? .retryLater : serve
     }
 
     /// Wait for every fill that can run to finish. Nothing in the session waits for it, the `.vtt`
@@ -204,24 +237,24 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
     var nativeSubtitleRenditions: [(ordinal: Int, language: String?, name: String, isForced: Bool)] { [] }
 
     /// Whole-program WebVTT for one sidecar. Cue times are used verbatim: this bypass has no loopback
-    /// producer and therefore no playlist shift, and AVPlayer places the cues by media timestamp, so
-    /// the sidecar's own absolute seconds line up with the frames. They do NOT line up with item time
+    /// producer and therefore no playlist shift, and AVPlayer places the cues by media timestamp. Where
+    /// the origin's timestamps run ahead of its playlist, an `X-TIMESTAMP-MAP` says by how much
+    /// (AE#1463), so the sidecar's own absolute seconds line up with the frames. They do NOT line up with item time
     /// where an origin's segments start before their playlist slot; AE#616 measures that gap off them.
     ///
     /// AE#984: never held. A request held for the fill also held AVPlayer's media loading, so a slow
     /// sidecar froze the picture of a healthy stream. While the fill runs the answer is a 404, which
     /// AVPlayer retries every few seconds while A/V keeps loading; a failed fill is served empty at once.
     func nativeSubtitleVTT(ordinal: Int, segmentIndex: Int) -> String? {
-        guard ordinal >= 0, ordinal < stores.count else { return nil }
+        guard let serve = renditionServe(ordinal: ordinal) else { return nil }
         let store = stores[ordinal]
-        let serve = store.wholeProgramServe
         if serve == .retryLater {
             // The engine selects a rendition only once its sidecar is in, so a request for a pending one
             // means something else selected it (AVKit's own menu). Its sidecar goes next.
             store.noteRefusedWhilePending()
             EngineLog.emit(
                 "[AetherEngine] AE#984: subtitle rendition ord=\(ordinal) requested before its sidecar is "
-                + "decoded; answering 404 so AVPlayer asks again, and fetching it next", category: .hlsServer)
+                + "decoded and the origin's timestamps are read; answering 404 so AVPlayer asks again, and fetching it next", category: .hlsServer)
             return nil
         }
         let cues = store.allCues()
@@ -236,6 +269,6 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
                 "[AetherEngine] #316: whole-program rendition ord=\(ordinal) cues=\(cues.count)",
                 category: .hlsServer, level: .verbose)
         }
-        return WebVTTBuilder.body(cues: cues)
+        return WebVTTBuilder.body(cues: cues, timestampAnchorSeconds: timestampAnchor.withLock { $0.seconds })
     }
 }

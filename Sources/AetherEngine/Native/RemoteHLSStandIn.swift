@@ -8,7 +8,8 @@ import Foundation
 ///   was asked for the resume segment where that helps (`RemoteHLSResumeWarm`).
 ///
 /// Sidecars and the relay compose. The served variant and the warm also run under sidecars; a resume
-/// mounts a stand-in of its own only when neither applies. The fetches are two playlist GETs; anything
+/// mounts a stand-in of its own only when neither applies. The fetches are two playlist GETs, and
+/// with sidecars the head of one segment beside the load (`RemoteHLSTimestampAnchor`); anything
 /// that does not line up leaves AVPlayer on the origin (or on the relay alone, when one is needed).
 /// A load is never failed over a subtitle feature.
 enum RemoteHLSStandIn {
@@ -276,6 +277,16 @@ enum RemoteHLSStandIn {
         // AE#984 R2: only the rendition the host picks fills right away; the rest wait until the item is
         // ready, because each one is an extraction the server runs next to the transcode's start.
         provider.startFill(holdingUnpicked: true)
+        // AE#1463: runs beside the load, from the player's first request on. Behind the relay the origin
+        // never sees the player's agent, only that of the relay's session, which the probe's shares.
+        if purpose.contains(.sidecars), let target = RemoteHLSTimestampAnchor.target(
+            mediaPlaylistBody: program.body, media: program.playlist, at: program.url,
+            startPosition: startPosition, timelineOrigin: timelineOrigin ?? 0) {
+            provider.setTimestampProbe {
+                await RemoteHLSTimestampAnchor.probe(target, credentials: credentials,
+                                                     userAgent: needsRelay ? nil : $0)
+            }
+        }
         return Prepared(server: server, provider: provider, masterURL: masterURL, purpose: purpose,
                         renditionNames: rewritten.renditionNames)
     }

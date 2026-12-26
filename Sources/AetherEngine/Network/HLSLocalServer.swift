@@ -84,6 +84,9 @@ protocol HLSSegmentProvider: AnyObject {
     /// describe them with. Nil on every producer-backed provider, which builds its master as before.
     var staticMasterPlaylistBody: String? { get }
 
+    /// A client asked for the master; `userAgent` is its own. Only the remote-HLS stand-in listens (AE#1463).
+    func masterRequested(userAgent: String?)
+
     /// AE#1122: the origin variant playlist the remote-HLS proxy already fetched, served VERBATIM at
     /// `/origin_variant.m3u8`. Its URIs are absolute, so the media still comes from the origin. May block
     /// the connection thread on a resume (`RemoteHLSResumeWarm.Gate`); `userAgent` is the requester's.
@@ -224,6 +227,7 @@ extension HLSSegmentProvider {
     func didServeMediaSegment(index: Int, delivered: Bool) {}
     func didDeliverProgressiveChunk(index: Int) {}
     var staticMasterPlaylistBody: String? { nil }
+    func masterRequested(userAgent: String?) {}
     func servedVariantPlaylist(userAgent: String?) -> String? { nil }
     var firstVisibleSegmentIndex: Int { 0 }
     func segmentIsDiscontinuous(at index: Int) -> Bool { false }
@@ -1533,6 +1537,8 @@ final class HLSLocalServer: @unchecked Sendable {
         switch normalizedPath {
         case "/master.m3u8":
             if provider?.masterCodecs != nil || provider?.staticMasterPlaylistBody != nil {
+                provider?.masterRequested(userAgent: Self.requestHeader(
+                    named: "user-agent", in: Array(text.components(separatedBy: "\r\n").dropFirst())))
                 let body = buildMasterPlaylist()
                 stateLock.lock()
                 let firstTime = !loggedMasterPlaylist

@@ -2158,6 +2158,23 @@ The media never moves: AVPlayer still fetches A/V straight from the origin, whic
 - **The picked sidecar is fetched first.** Fills run one at a time, because each one can be an extraction the server runs from the file it is transcoding. Only the picked track's fill starts at load; the others wait until the item is ready to play. A pick takes over from a running fill of another track, which resumes right after it.
 - **A `.vtt` that is asked for early is answered 404, never held.** That only happens when something else selects the rendition (AVKit's own menu, for one), so the request also moves that sidecar to the front, unless the host's own pick is still on its way. AVPlayer retries every few seconds and gets the complete file on the first retry after the decode. A long wait still costs what is measured above, which is why the engine's own select never takes this route. After such 404s AVPlayer can stop asking, so a later pick of that track deselects and reselects it to make AVPlayer fetch it again. A sidecar that could not be read is served empty at once.
 
+#### Timing of the bypass renditions
+
+The engine writes the origin's timestamp offset into the subtitle file, so each line shows with its picture (AE#1463).
+
+**Why it is needed.** AVPlayer places a WebVTT cue by the timestamps inside the media segments. Many MPEG-TS transcodes do not start those at 0: ffmpeg with `-copyts -max_delay 5000000` starts them at 10 s. Jellyfin, Plex and Silo transcodes were all measured there. Without a note about that in the file, every line shows 10 s early.
+
+**What the engine does.**
+
+- When AVPlayer asks for the master, the engine reads the first 128 KB of the segment playback opens on. AVPlayer needs that segment first anyway, and the request carries AVPlayer's own User-Agent, because Jellyfin starts a second transcode for a different one.
+- It takes the first video timestamp (the PES PTS in MPEG-TS, `tfdt` in fMP4) and subtracts the segment's place in the playlist.
+- The result goes into the file as `X-TIMESTAMP-MAP`. The cue times stay as they are.
+- A picked rendition waits for this as it waits for its sidecar, for 20 s at most.
+
+**When the file stays without the note.** The offset is under 0.1 s or negative, the playlist is encrypted or uses byte ranges, or the segment cannot be read. A negative offset means the server restarted its transcode at the keyframe before the segment's slot. The lines are then right already, and the engine measures how far the clock leads instead ([`sourceTime` on `nativeRemoteHLS`](api.md#sourcetime-on-nativeremotehls)).
+
+**Known limit (AE#763).** An MPEG-TS origin that has both, an offset and a restart at an earlier keyframe, still shows its lines early by the length of that restart gap.
+
 ### Track selection by language preference
 
 `LoadOptions` can seed the initial audio and subtitle tracks from an ordered language preference. It is resolved from the engine's single probe, so a host honors a saved preference without a separate pre-probe or a post-load reload.

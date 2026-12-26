@@ -528,6 +528,7 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 | `RemoteHLSCueClock.swift` | AE#616: the offset between AVPlayer's item time and presented media time on the bypass, from the engine's own renditions. |
 | `RemoteHLSCueClockObserver.swift` | AE#616: feeds `RemoteHLSCueClock` from a non-suppressing legible output on the bypass item. |
 | `RemoteHLSTimelineGap.swift` | `LoadOptions.timelineOrigin`: puts `#EXT-X-GAP` entries covering `0..<origin` in front of a media playlist the relay serves, so AVPlayer counts a stream that starts mid-item on the item's timeline. |
+| `RemoteHLSTimestampAnchor.swift` | AE#1463: how far the origin's media timestamps run ahead of its playlist, read from the head of the segment playback opens on, for the `X-TIMESTAMP-MAP` of the injected WebVTT. |
 | `TimelineGapObserver.swift` | `LoadOptions.timelineOrigin`: reports a jump into that gap the engine did not make (AVKit, Control Center), once per settled scrub, on `timelineGapSeek`. |
 | `DualLayerOutputRoute.swift` | `DualLayerDolbyVision` trait: the second FEL route. Composes AVPlayer's decoded base layer with the tapped enhancement layer into a display layer on the item's clock. |
 

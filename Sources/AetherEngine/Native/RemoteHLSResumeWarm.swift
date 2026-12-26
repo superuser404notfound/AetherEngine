@@ -73,6 +73,16 @@ enum RemoteHLSResumeWarm {
         return variantCount.map { $0 == 1 } ?? true
     }
 
+    /// The host's headers under the player's own agent.
+    static func headers(_ headers: [String: String], userAgent: String?) -> [String: String] {
+        guard let userAgent, !userAgent.isEmpty else { return headers }
+        // URLRequest matches field names case-insensitively, so a host's "user-agent" left next to
+        // ours would win or lose on dictionary order.
+        var result = headers.filter { $0.key.caseInsensitiveCompare("User-Agent") != .orderedSame }
+        result["User-Agent"] = userAgent
+        return result
+    }
+
     enum Outcome: Equatable {
         case answered(status: Int, seconds: Double)
         case failed(String, seconds: Double)
@@ -134,13 +144,7 @@ extension RemoteHLSResumeWarm {
         func passThrough(userAgent: String?) {
             lock.lock()
             if task == nil, !cancelled {
-                var headers = self.headers
-                if let userAgent, !userAgent.isEmpty {
-                    // URLRequest matches field names case-insensitively, so a host's "user-agent"
-                    // left next to ours would win or lose on dictionary order.
-                    headers = headers.filter { $0.key.caseInsensitiveCompare("User-Agent") != .orderedSame }
-                    headers["User-Agent"] = userAgent
-                }
+                let headers = RemoteHLSResumeWarm.headers(self.headers, userAgent: userAgent)
                 let target = self.target, waitSeconds = self.waitSeconds, position = startPosition
                 done.enter()
                 // Awaits URLSession only, nothing that blocks, so a plain task is enough.
