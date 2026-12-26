@@ -1309,7 +1309,7 @@ final class NativeAVPlayerHost {
                 self.forgetSystemStopIfPlaying()
                 if let start = self.receiverStart,
                    Self.receiverClockIsAStart(value, mountedAt: start, hasPlayed: self.hasEverPlayed,
-                                              external: self.avPlayer.isExternalPlaybackActive) { return }
+                                              external: AetherEngine.externalPlaybackActive(self)) { return }
                 // renderedTime tracks the parked on-screen frame mid-seek (issue #49).
                 self.renderedTime = value
                 // seekInFlight suppresses currentTime: AVPlayer still reports pre-seek clock until physical landing (issue #37).
