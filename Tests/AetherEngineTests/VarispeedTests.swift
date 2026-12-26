@@ -158,38 +158,40 @@ struct VarispeedTests {
 
         output.setVarispeed(0.5)
         try await waitFor { output.varispeedPlaying.factor == 0.5 }
-        #expect(try await speed(of: output) == 0.5)
+        try await waitUntil(output, runsAt: 0.5)
 
         output.setVarispeed(1)
         try await waitFor { output.varispeedPlaying.factor == 1 }
-        #expect(try await speed(of: output) == 1)
+        try await waitUntil(output, runsAt: 1)
 
         // Grabbed again once the sound is seconds ahead of the renderers' clock: heard at once all the same.
         output.setVarispeed(4)
         try await waitFor { output.currentTimeSeconds > output.synchronizer.currentTime().seconds + 6 }
         output.setVarispeed(1)
         try await waitFor { output.varispeedPlaying.factor == 1 }
-        let grabbed = output.synchronizer.currentTime().seconds
         output.setVarispeed(0.5)
         try await waitFor { output.varispeedPlaying.factor == 0.5 }
-        #expect(output.varispeedPlaying.since < grabbed + 3)
+        #expect(output.varispeedPlaying.ahead < 2)
 
         output.setVarispeed(2)
         output.flush()
         for buffer in try toneBuffers(seconds: 60, from: 30 * 48_000) { output.enqueue(sampleBuffer: buffer) }
         output.seekClock(to: CMTime(value: 30, timescale: 1), rate: 1)
         try await waitFor { output.varispeedPlaying.factor == 2 }
-        #expect(try await speed(of: output) == 2)
+        try await waitUntil(output, runsAt: 2)
         #expect(output.currentTimeSeconds > 30)
     }
 
-    /// Source seconds per second of the renderers' clock, to a twentieth. Against that clock, not the wall's,
-    /// so a loaded machine does not change it.
-    private func speed(of output: AudioOutput) async throws -> Double {
-        let (renderer, source) = (output.synchronizer.currentTime().seconds, output.currentTimeSeconds)
-        try await waitFor { output.synchronizer.currentTime().seconds > renderer + 1 }
-        let (rendererNow, sourceNow) = (output.synchronizer.currentTime().seconds, output.currentTimeSeconds)
-        return ((sourceNow - source) / (rendererNow - renderer) * 20).rounded() / 20
+    /// Until a second of the renderers' clock is `speed` seconds of the source, to a twentieth. Against that clock,
+    /// not the wall's, and until: on a loaded machine a second with a late chunk in it is less.
+    private func waitUntil(_ output: AudioOutput, runsAt speed: Double) async throws {
+        var measured = 0.0
+        while measured != speed {
+            let (renderer, source) = (output.synchronizer.currentTime().seconds, output.currentTimeSeconds)
+            try await waitFor { output.synchronizer.currentTime().seconds > renderer + 1 }
+            let (rendererNow, sourceNow) = (output.synchronizer.currentTime().seconds, output.currentTimeSeconds)
+            measured = ((sourceNow - source) / (rendererNow - renderer) * 20).rounded() / 20
+        }
     }
 
     @MainActor

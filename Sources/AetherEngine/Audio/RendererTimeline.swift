@@ -89,6 +89,8 @@ final class RendererTimeline: @unchecked Sendable {
         let renderer: Double
         let unbent: Double
         let factor: Double
+        /// How far in front of the clock it was queued.
+        let ahead: Double
     }
     private var bends: [Bend] = []
 
@@ -96,22 +98,22 @@ final class RendererTimeline: @unchecked Sendable {
     func bend(at renderer: Double, unbent: Double, factor: Double, now: Double) {
         lock.lock()
         defer { lock.unlock() }
-        if bends.isEmpty { bends = [Bend(renderer: 0, unbent: 0, factor: 1)] }
+        if bends.isEmpty { bends = [Bend(renderer: 0, unbent: 0, factor: 1, ahead: 0)] }
         let played = bends.prefix { $0.renderer <= now }.count
         bends.removeFirst(max(0, played - 1))
         // A second engage throws away queued sound that had already bent the axis ahead of the clock.
         bends.removeAll { $0.renderer > now && $0.renderer >= renderer }
         if let last = bends.last, last.factor == factor,
            abs(last.unbent + (renderer - last.renderer) * factor - unbent) < 0.0005 { return }
-        bends.append(Bend(renderer: renderer, unbent: unbent, factor: factor))
+        bends.append(Bend(renderer: renderer, unbent: unbent, factor: factor, ahead: renderer - now))
     }
 
     #if DEBUG
-    /// The varispeed of the sound that plays at a renderer time, and where it started.
-    func varispeed(atRenderer seconds: Double) -> (factor: Double, since: Double) {
+    /// The varispeed of the sound that plays at a renderer time, and how far in front of the clock it was queued.
+    func varispeed(atRenderer seconds: Double) -> (factor: Double, ahead: Double) {
         lock.lock()
         defer { lock.unlock() }
-        return bends.last { $0.renderer <= seconds }.map { ($0.factor, $0.renderer) } ?? (1, 0)
+        return bends.last { $0.renderer <= seconds }.map { ($0.factor, $0.ahead) } ?? (1, 0)
     }
     #endif
 

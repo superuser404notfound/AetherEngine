@@ -1038,8 +1038,8 @@ final class AudioOutput: @unchecked Sendable {
     }
 
     #if DEBUG
-    /// The varispeed of the sound playing now, and the renderer time it started at.
-    var varispeedPlaying: (factor: Double, since: Double) {
+    /// The varispeed of the sound playing now, and how far in front of the clock it was queued.
+    var varispeedPlaying: (factor: Double, ahead: Double) {
         timeline.varispeed(atRenderer: synchronizer.currentTime().seconds)
     }
     #endif
