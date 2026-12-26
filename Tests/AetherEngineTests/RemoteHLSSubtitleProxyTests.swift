@@ -550,6 +550,11 @@ struct RemoteHLSSubtitleProxyTests {
             startPosition: 607, timelineOrigin: 600)
         #expect(target?.segmentURL.lastPathComponent == "b.ts")
         #expect(target?.segmentStart == 606)
+        // 606 less this origin is 5.9999, just short of the boundary at 6.
+        let onBoundary = RemoteHLSTimestampAnchor.target(
+            mediaPlaylistBody: body, media: media, at: try #require(URL(string: "https://origin.test/m.m3u8")),
+            startPosition: 6, timelineOrigin: 0.0001)
+        #expect(onBoundary?.segmentURL.lastPathComponent == "b.ts")
     }
 
     // MARK: - Rendition metadata

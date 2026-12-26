@@ -153,6 +153,7 @@ Notes:
 | `VarispeedReader.swift` | AE#1461: reads the queued PCM back faster or slower with the pitch following, for `AudioOutput.setVarispeed`. |
 | `WidePCMLayout.swift` | Which linear PCM tracks above 8 channels keep their full width (a 7.1.4 or 9.1.6 bed) and the order they leave in. |
 | `FLACChannelLabels.swift` | The channel layouts CoreMedia assumes for a FLAC track in fMP4, which reads no layout of its own, and whether a source's layout is one of them (AE#1120). |
+| `EAC3ShortFrames.swift` | Reads how many audio blocks an E-AC-3 track's syncframes hold, because CoreMedia refuses fewer than six in fMP4 (AE#1465). |
 | `FLACStreamInfo.swift` | Reads the `STREAMINFO` blocksize fields CoreMedia keys FLAC on, and decides when CoreMedia would refuse or mistime the track (AE#764). |
 | `RendererChannelPreference.swift` | Sodalite#256: keeps the session's channel preference from before the first renderer write and hands it back when the last renderer path ends, so the next native title is not sent at the old channel count. Also steps a refused 7.1 preference down to 5.1 instead of leaving the output in stereo. |
 | `RendererClockResume.swift` | `RendererTransportFlags` and shared helpers to restart or park the renderer clock, including how playback resumes after a system stop (AE#549). |

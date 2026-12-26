@@ -99,7 +99,9 @@ enum RemoteHLSTimestampAnchor {
         var start = 0.0
         var elapsed = 0.0
         for (offset, segment) in media.segments.enumerated() {
-            if elapsed > position { break }
+            // A start on a boundary can come out a hair before it (138 less an origin of 0.0001). AVPlayer
+            // asks for the later segment there, and the earlier one made Jellyfin restart its transcode.
+            if elapsed > position + 0.01 { break }
             index = offset
             start = elapsed
             elapsed += segment.duration

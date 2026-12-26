@@ -40,6 +40,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   the subtitles the engine adds for `nativeRemoteHLS` did not say so. The engine now reads the first timestamp of the
   segment playback opens on and writes it into the subtitle file. See
   [formats.md › Timing](docs/formats.md#timing-of-the-bypass-renditions).
+- **Films with short E-AC-3 frames start at once (AE#1465, reported and analysed by @Componics).** Apple's decoder
+  refuses such a track in an HLS stream, so the film failed, was reloaded three times and only then moved to the software path,
+  about 15 s in on an Apple TV. High-bitrate E-AC-3 (above 1,024 kbps) is always built like this. The engine now sees it
+  on the first frame and converts the audio, and the picture stays on the native path. See
+  [formats.md › Audio](docs/formats.md#audio).
 - **A source that fails to open no longer makes the TV switch modes (AE#1460, reported by @CHANTXU64).** After a
   failed first open the engine asked for SDR at 24 Hz before trying again, so the screen went black for a film that never
   started. It now waits until the second open has read the real format and frame rate, and asks for nothing when that

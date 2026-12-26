@@ -2976,7 +2976,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // field claims, so a stream with small blocks cannot be copied, only decoded.
             let flacBlocksTooSmall = compat == .flac
                 && FLACStreamInfo.coreMediaRejectsStreamCopy(UnsafePointer(audioStream.pointee.codecpar))
-            if flacBlocksTooSmall {
+            // AE#1465. Peeked where the demuxer stands, before a resume seeks: the whole track is built one
+            // way, and the probe has usually read these packets already.
+            let eac3Blocks = codecID == AV_CODEC_ID_EAC3
+                ? EAC3ShortFrames.firstFrameBlocks(demuxer: audioDem, streamIndex: audioStreamIndex) : nil
+            if let eac3Blocks, eac3Blocks < 6 {
+                bridgePreferred = true
+                EngineLog.emit(
+                    "[HLSVideoEngine] audio: E-AC-3 with \(eac3Blocks) blocks per syncframe, which CoreMedia "
+                    + "refuses in fMP4, bridging instead of stream-copy (AE#1465)",
+                    category: .session
+                )
+            } else if flacBlocksTooSmall {
                 bridgePreferred = true
                 let sizes = FLACStreamInfo.blockSizes(UnsafePointer(audioStream.pointee.codecpar))
                 EngineLog.emit(
