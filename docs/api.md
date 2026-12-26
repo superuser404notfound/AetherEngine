@@ -1280,8 +1280,9 @@ final class FMP4WebSocketReader: IOReader, FragmentedSegmentBoundarySource, @unc
 
 A live fragmented MP4 behind a plain HTTP URL needs no reader of the host's. Load the URL with `isLive`. The engine reads it forward-only, follows its boxes and drops the `mp4` demuxer's index after each `mdat`, as it does for a conforming reader.
 
-- **When the connection ends or stalls**, the engine does not continue the feed on another one, because MP4 has no sync byte to find its place again. The source is lost at that point and the live reopen starts it over from the new connection's own `moov`.
-- **A finite MP4 loaded this way is refused at the open.** Its `moov` lists samples. A fragmented feed whose `moov` also carries its first samples is refused too.
+- **When the connection ends or stalls**, the engine does not continue the feed on another one, because MP4 has no sync byte to find its place again. On the native route the live reopen starts it over from the new connection's own `moov`. The software and audio-only routes have no such reopen, so there the session ends with an error and the host has to load again. A long pause on a fast feed counts too, because the reader closes the connection when it is 64 MB behind.
+- **A finite MP4 loaded this way is refused at the open.** Its `moov` lists samples, or comes after the `mdat`. A fragmented feed whose `moov` also carries its first samples is refused too.
+- **A fragmented event that ends is not told apart from a dropped connection.** The native route opens it again, and a server that sends it from the start plays it again.
 - **The body has to begin with `ftyp`.** A connection that joins the feed behind it is not recognised as MP4.
 
 ## Transport

@@ -68,9 +68,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **A live fragmented MP4 over HTTP opens, and a finite MP4 sent as live is refused at once (#1469, by @playovahq).**
   FFmpeg's `mp4` demuxer looks for the end of a source it believes is seekable, and a live feed has none, so the open
   never returned. A live body that begins with `ftyp` is now read as not seekable, on one connection. When that ends, the
-  source is opened again instead of continued in the middle of a box. The demuxer's index is dropped after each `mdat`,
-  so it does not grow. A `moov` that lists samples names a file and not a feed, and its open fails instead of waiting. A
-  fragmented feed whose `moov` also carries its first samples is refused too.
+  native route opens the source again instead of continuing in the middle of a box; the software and audio-only routes
+  report an error. The demuxer's index is dropped after each `mdat`, so it does not grow. A `moov` that lists samples or
+  comes after the `mdat` names a file and not a feed, and its open fails instead of waiting. A fragmented feed whose
+  `moov` also carries its first samples is refused too.
 - **A source that fails to open no longer makes the TV switch modes (AE#1460, reported by @CHANTXU64).** After a
   failed first open the engine asked for SDR at 24 Hz before trying again, so the screen went black for a film that never
   started. It now waits until the second open has read the real format and frame rate, and asks for nothing when that

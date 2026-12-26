@@ -1966,6 +1966,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                 noteOpenedLiveMPEGTSPrefix(true)
             }
             liveBodyIsMP4 = isLive && gotData && Self.bodyBeginsWithMP4(openPrefix)
+            liveBodyTypeIsPending = isLive && !gotData
             if !isLive, routesDiscMediaType, gotData {
                 let contentType = openResponseContentType
                 var discPrefix: [UInt8] = []
@@ -2177,6 +2178,8 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     /// of another connection cannot be appended. When this one ends, the read fails and the live reopen
     /// starts over with the new connection's own `moov`.
     private(set) var liveBodyIsMP4 = false
+    /// The open gave up waiting for the first byte (a tuner can take longer), so the first read decides.
+    private var liveBodyTypeIsPending = false
     /// Demux thread only.
     private var liveMP4Boxes = LiveMP4BoxFollower()
     var deliveredUpToSegmentBoundary: Bool { liveBodyIsMP4 && liveMP4Boxes.endedOnMediaData }
@@ -2928,7 +2931,14 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         if isReadInterrupted { return FFmpegErr.exit }
         if readDeadlinePassedOrAborted { readDeadlineFired = true; return -1 }
         guard var allowed = readByteBudget.allowance(size) else { return -1 }
-        if liveBodyIsMP4 { allowed = liveMP4Boxes.readLimit(allowed) }
+        if liveBodyTypeIsPending { allowed = min(allowed, 8) }
+        if liveBodyIsMP4 {
+            guard !liveMP4Boxes.mediaDataCameFirst else {
+                EngineLog.emit("[AVIOReader] \(label) live MP4 with an mdat ahead of its moov is a finite file; refused", category: .demux)
+                return FFmpegErr.invalidData
+            }
+            allowed = liveMP4Boxes.readLimit(allowed)
+        }
         // Check usePersistentReader before isStreaming: live feeds without
         // Content-Length must use the reconnect-capable persistent path.
         let n: Int32
@@ -2936,6 +2946,11 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         else if isStreaming { n = readStreaming(into: buf, size: allowed) }
         else { n = readSeekable(into: buf, size: allowed) }
         if n > 0 {
+            if liveBodyTypeIsPending {
+                liveBodyTypeIsPending = false
+                liveBodyIsMP4 = Self.bodyBeginsWithMP4(Array(UnsafeBufferPointer(start: buf, count: Int(n))))
+                if liveBodyIsMP4 { context?.pointee.seekable = 0 }
+            }
             if liveBodyIsMP4 { liveMP4Boxes.consumed(UnsafeBufferPointer(start: buf, count: Int(n))) }
             // Include reads served from a retained span or detour, outside the window lock.
             sourceByteStore?.noteReadPosition(storeReaderID, offset: position)
@@ -3671,6 +3686,10 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                 if !signaled, waitsForPlayback { continue }
                 if !signaled {
                     if liveBodyIsMP4 {
+                        winCond.lock()
+                        let arrived = winStart + Int64(window.count) > frontier
+                        winCond.unlock()
+                        if arrived { continue }
                         endLiveMP4Feed(at: frontier, reason: "stalled")
                         return totalRead > 0 ? Int32(totalRead) : FFmpegErr.eio
                     }

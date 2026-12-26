@@ -10,6 +10,10 @@ struct LiveMP4BoxFollower {
     /// Set when a size cannot be followed (a box that runs to the end of the stream, or no box at all).
     private var isLost = false
     private(set) var endedOnMediaData = false
+    private var sawMovie = false
+    /// An `mdat` ahead of the `moov`: a finite file with its index at the end, which the demuxer would
+    /// read to that end before it could say so.
+    private(set) var mediaDataCameFirst = false
 
     private var headerLength: Int {
         header.count >= 8 && header[0..<4].elementsEqual([0, 0, 0, 1]) ? 16 : 8
@@ -35,6 +39,8 @@ struct LiveMP4BoxFollower {
                 : header[0..<4].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
             guard size >= UInt64(header.count), size <= UInt64(Int64.max) else { isLost = true; return }
             boxIsMediaData = header[4..<8].elementsEqual("mdat".utf8)
+            if header[4..<8].elementsEqual("moov".utf8) { sawMovie = true }
+            if boxIsMediaData, !sawMovie { mediaDataCameFirst = true }
             remaining = Int64(size) - Int64(header.count)
             header.removeAll(keepingCapacity: true)
         }
