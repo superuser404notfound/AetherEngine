@@ -278,8 +278,9 @@ enum RemoteHLSStandIn {
         // ready, because each one is an extraction the server runs next to the transcode's start.
         provider.startFill(holdingUnpicked: true)
         // AE#1463: runs beside the load, from the player's first request on. Behind the relay the origin
-        // never sees the player's agent, only that of the relay's session, which the probe's shares.
-        if purpose.contains(.sidecars), let target = RemoteHLSTimestampAnchor.target(
+        // never sees the player's agent, only that of the relay's session, which the probe's shares. An
+        // origin that set a cookie expects it back, and the probe's session does not have it.
+        if purpose.contains(.sidecars), !program.setsCookie, let target = RemoteHLSTimestampAnchor.target(
             mediaPlaylistBody: program.body, media: program.playlist, at: program.url,
             startPosition: startPosition, timelineOrigin: timelineOrigin ?? 0,
             variantCount: program.variantCount) {

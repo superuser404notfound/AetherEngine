@@ -131,7 +131,7 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
         timestampAnchor.withLock { state in
             guard let probe = state.probe else { return }
             state.probe = nil
-            state.task = Task.detached(priority: .utility) { [timestampAnchor] in
+            state.task = BlockingWork.detached(priority: .utility) { [timestampAnchor] in
                 let seconds = await probe(userAgent)
                 timestampAnchor.withLock { $0.seconds = seconds; $0.isPending = false }
             }

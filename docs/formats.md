@@ -2171,7 +2171,7 @@ The engine writes the origin's timestamp offset into the subtitle file, so each 
 - The result goes into the file as `X-TIMESTAMP-MAP`. The cue times stay as they are.
 - A picked rendition waits for this as it waits for its sidecar, for 20 s at most.
 
-**When the file stays without the note.** The offset is under 0.1 s or negative, the master names several variants, the playlist is encrypted or uses byte ranges, or the segment cannot be read. With several variants the engine cannot know which one AVPlayer picks, and asking a transcoder for the wrong one would start a job nobody watches. A negative offset usually means the server restarted its transcode at the keyframe before the segment's slot. The lines are then right already, and the engine measures how far the clock leads instead ([`sourceTime` on `nativeRemoteHLS`](api.md#sourcetime-on-nativeremotehls)).
+**When the file stays without the note.** The offset is under 0.1 s or negative, the master names several variants, the playlist is encrypted or uses byte ranges, the server sets a cookie with its playlist, or the segment cannot be read. With several variants the engine cannot know which one AVPlayer picks, and asking a transcoder for the wrong one would start a job nobody watches. A negative offset usually means the server restarted its transcode at the keyframe before the segment's slot. The lines are then right already, and the engine measures how far the clock leads instead ([`sourceTime` on `nativeRemoteHLS`](api.md#sourcetime-on-nativeremotehls)).
 
 **Known limit (AE#763).** An MPEG-TS origin that has both, an offset and a restart at an earlier keyframe, still shows its lines early: by the length of the restart gap, or by the offset where the gap is longer.
 
