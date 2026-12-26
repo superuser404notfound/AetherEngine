@@ -99,6 +99,8 @@ struct Issue549RendererClockResumeTests {
         let output = AudioOutput()
         defer { output.stop() }
         output.keepsBurstsAcrossPause = true
+        // The first pause stays under way for the whole test.
+        output.burstPauseWaitForTesting = 3600
         output.seekClock(to: Self.time(3), rate: 1)
         output.setPlaybackEnabled(false)
         #expect(output.clockAnchorSecondsForTesting == nil)

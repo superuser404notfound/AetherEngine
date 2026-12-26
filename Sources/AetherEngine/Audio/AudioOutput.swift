@@ -749,7 +749,11 @@ final class AudioOutput: @unchecked Sendable {
             EngineLog.emit("[AudioOutput] bitstream pause: queue cut \(String(format: "%.0f", lead * 1000)) ms ahead "
                            + (flushed ? "done" : "REFUSED (already rendered)"), category: .swPlayback)
         }
+        #if DEBUG
+        let wait = burstPauseWaitForTesting ?? lead + 0.03
+        #else
         let wait = lead + 0.03
+        #endif
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) { [weak self] in
             self?.stopClockForBurstPause(epoch: epoch)
         }
@@ -937,6 +941,9 @@ final class AudioOutput: @unchecked Sendable {
     #if DEBUG
     /// Test-only: stands in for the synchronizer's late answer, which macOS does not give on demand.
     var clockReadForTesting: (() -> CMTime)?
+
+    /// Test-only: seconds a bitstream pause waits before it stops the clock. Set before use.
+    var burstPauseWaitForTesting: Double?
 
     /// Test-only: where the last command anchored the clock.
     var clockAnchorSecondsForTesting: Double? {
