@@ -105,7 +105,11 @@ final class AudioOutput: @unchecked Sendable {
     /// anchor over asynchronously, like its rate: read a millisecond after a seek it can still name the
     /// position before it, and a pause or a play that wrote that back undid the seek. Called with `lock` held.
     private func clockTimeLocked() -> CMTime {
+        #if DEBUG
         let read = clockReadForTesting?() ?? synchronizer.currentTime()
+        #else
+        let read = synchronizer.currentTime()
+        #endif
         guard let clockAnchor else { return read }
         return Self.clockTime(read: read, anchor: clockAnchor.time, rate: commandedRate,
                               elapsed: CACurrentMediaTime() - clockAnchor.at)
@@ -120,9 +124,6 @@ final class AudioOutput: @unchecked Sendable {
         let moved = CMTimeSubtract(read, anchor).seconds
         return moved < -anchorSlack || moved > Double(rate) * elapsed + anchorSlack ? anchor : read
     }
-
-    /// Stands in for the synchronizer's late answer, which macOS does not give on demand. Set before use.
-    var clockReadForTesting: (() -> CMTime)?
 
     static let anchorSettles = 1.0
     static let anchorSlack = 0.05
@@ -727,6 +728,7 @@ final class AudioOutput: @unchecked Sendable {
     private func pauseKeepingBurstsLocked() -> CMTime {
         if burstPause != nil {
             commandedRate = 0
+            clockAnchor = nil
             burstPause!.revision = _clockCommandRevision
             return burstPause!.cut
         }
@@ -770,7 +772,10 @@ final class AudioOutput: @unchecked Sendable {
         guard epoch == _epoch, let pause = burstPause else { return }
         let stopAt = synchronizer.currentTime()
         // A play that came in the meantime keeps the clock running.
-        if pause.revision == _clockCommandRevision { synchronizer.setRate(0, time: stopAt) }
+        if pause.revision == _clockCommandRevision {
+            synchronizer.setRate(0, time: stopAt)
+            clockAnchor = (stopAt, CACurrentMediaTime())
+        }
         burstPause!.stoppedAt = stopAt
         if pause.cutDone != nil { finishBurstPauseLocked(stopAt: stopAt); return }
         // A flush that never answers must not hold the feeder's buffers for good: past this wait the
@@ -930,6 +935,16 @@ final class AudioOutput: @unchecked Sendable {
     }
 
     #if DEBUG
+    /// Test-only: stands in for the synchronizer's late answer, which macOS does not give on demand.
+    var clockReadForTesting: (() -> CMTime)?
+
+    /// Test-only: where the last command anchored the clock.
+    var clockAnchorSecondsForTesting: Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        return clockAnchor?.time.seconds
+    }
+
     /// Test-only: runs inside `enqueue`'s locked section, right after the renderer took the buffer, which
     /// is where a renderer that posts its notifications from inside `enqueue` would post them.
     var afterRendererEnqueueForTesting: (@Sendable () -> Void)?

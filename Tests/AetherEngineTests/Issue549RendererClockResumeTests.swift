@@ -78,21 +78,34 @@ struct Issue549RendererClockResumeTests {
     }
 
     @Test("a pause or a play right after a paused seek keeps the seek's position")
-    func commandsRightAfterASeek() async throws {
+    func commandsRightAfterASeek() {
         let output = AudioOutput()
         defer { output.stop() }
-        // What an iPhone SE answered a millisecond after the seek to 0.
+        // What an iPhone SE answered a millisecond after the seek.
         output.clockReadForTesting = { Self.time(11.069) }
         for command in [{ output.setPlaybackEnabled(false) }, { output.pause() }, { output.setRate(0) }] {
             output.setPlaybackEnabled(false)
             output.seekClock(to: Self.time(3), rate: 0)
             command()
-            try await Task.sleep(for: .milliseconds(50))
-            #expect(output.currentTimeSeconds == 3)
+            #expect(output.clockAnchorSecondsForTesting == 3)
         }
         output.setPlaybackEnabled(true)
         output.setRate(1)
-        try await Task.sleep(for: .milliseconds(50))
-        #expect((3..<11).contains(output.currentTimeSeconds))
+        #expect(output.clockAnchorSecondsForTesting == 3)
+    }
+
+    @Test("a bitstream pause that joins one under way drops the anchor of the play in between")
+    func joiningBitstreamPauseDropsTheAnchor() {
+        let output = AudioOutput()
+        defer { output.stop() }
+        output.keepsBurstsAcrossPause = true
+        output.seekClock(to: Self.time(3), rate: 1)
+        output.setPlaybackEnabled(false)
+        #expect(output.clockAnchorSecondsForTesting == nil)
+        output.setPlaybackEnabled(true)
+        output.seekClock(to: Self.time(4), rate: 1)
+        #expect(output.clockAnchorSecondsForTesting == 4)
+        output.setPlaybackEnabled(false)
+        #expect(output.clockAnchorSecondsForTesting == nil)
     }
 }

@@ -950,6 +950,11 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("A change is heard about 100 ms later", docs)
     }
 
+    func testClockAnchorSettleTimeIsAsDocumented() throws {
+        XCTAssertEqual(AudioOutput.anchorSettles, 1.0)
+        assertDocumented("for the first second (`AudioOutput.anchorSettles`)", try documentation())
+    }
+
     // MARK: - The version the engine reports about itself (AetherPlayer#7)
 
     /// `AetherEngine.version` is the number a host puts in its About panel and in the header of the
