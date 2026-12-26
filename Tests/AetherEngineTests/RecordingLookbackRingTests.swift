@@ -180,9 +180,12 @@ struct RecordingLookbackRingTests {
         let ring = try Self.makeRing(staging: 1 << 20)
         defer { ring.close() }
         let hold = DispatchSemaphore(value: 0)
-        ring.persistHoldForTesting = { hold.wait() }
+        let held = DispatchSemaphore(value: 0)
+        ring.persistHoldForTesting = { held.signal(); hold.wait() }
         var feed = Feed(audio: false)
-        feed.append(seconds: 0.04, to: ring)   // the persist queue now waits on the hold
+        feed.append(seconds: 0.04, to: ring)
+        // The persist queue must stand in the hook before it is cleared below, or it reads a freed closure.
+        held.wait()
         feed.append(seconds: 3, to: ring, payload: 40_000)
         ring.persistHoldForTesting = nil
         hold.signal()
@@ -287,7 +290,8 @@ struct RecordingLookbackRingTests {
         let ring = try Self.makeRing(staging: 4096)
         defer { ring.close() }
         let hold = DispatchSemaphore(value: 0)
-        ring.persistHoldForTesting = { hold.wait() }
+        let held = DispatchSemaphore(value: 0)
+        ring.persistHoldForTesting = { held.signal(); hold.wait() }
         func push(_ n: Int64) -> UInt64? {
             [UInt8](repeating: 1, count: 3000).withUnsafeBytes {
                 ring.append(packetBytes: $0, sourceStreamIndex: 0, pts: n * 3600, dts: n * 3600,
@@ -295,6 +299,7 @@ struct RecordingLookbackRingTests {
             }
         }
         let first = try #require(push(0))
+        held.wait()
         #expect(push(1) == nil)                                 // over the staging ceiling
         ring.persistHoldForTesting = nil
         hold.signal()
