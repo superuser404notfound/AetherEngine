@@ -1232,7 +1232,8 @@ final class AudioOutput: @unchecked Sendable {
         if let revision, revision != _clockCommandRevision { return }
         let rate = playbackEnabled ? rate : 0
         _clockCommandRevision &+= 1
-        varispeedReader?.start(at: timeline.rendererTime(forSource: time).seconds)
+        // Unbent, the axis the reader is on: a stalled clock is restarted without a flush, bends and all.
+        varispeedReader?.start(at: timeline.unbent(timeline.rendererTime(forSource: time)).seconds)
         EngineLog.emit("[AudioOutput] seekClock to=\(String(format: "%.3f", time.seconds)) rate=\(rate)", category: .swPlayback)
         endPreroll()
         switch rate > 0 ? preroll : nil {

@@ -195,6 +195,24 @@ struct VarispeedTests {
         #expect(output.varispeedTimerRuns)
     }
 
+    @Test("A clock started again where it stands, without a flush, skips no sound", .timeLimit(.minutes(3)))
+    func restartingTheClockSkipsNothing() async throws {
+        let output = AudioOutput()
+        defer { output.stop() }
+        output.volume = 0
+        output.allowVarispeed()
+        for buffer in try toneBuffers(seconds: 60) { output.enqueue(sampleBuffer: buffer) }
+        output.seekClock(to: .zero, rate: 1)
+        output.setVarispeed(0.25)
+        // The renderers' clock is 3 s ahead of the sound by then, which is what would be skipped.
+        try await waitFor { output.synchronizer.currentTime().seconds > output.currentTimeSeconds + 3 }
+        let (renderer, source) = (output.synchronizer.currentTime().seconds, output.currentTimeSeconds)
+        output.seekClock(to: output.currentTime, rate: 1)
+        try await waitFor { output.synchronizer.currentTime().seconds > renderer + 1 }
+        let (rendererNow, sourceNow) = (output.synchronizer.currentTime().seconds, output.currentTimeSeconds)
+        #expect(sourceNow - source < (rendererNow - renderer) * 0.25 + 0.5)
+    }
+
     @Test("Unused, it holds on to what has not played and nothing else", .timeLimit(.minutes(3)))
     func unusedItLetsGoOfWhatPlayed() async throws {
         let output = AudioOutput()
