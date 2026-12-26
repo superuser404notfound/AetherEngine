@@ -64,4 +64,14 @@ struct TimelineOriginOptionTests {
         #expect(AetherEngine.timelineSeekLanding(95, origin: 31.25, duration: 90) == 90)
         #expect(AetherEngine.timelineSeekLanding(40, origin: 31.25, duration: 90) == 40)
     }
+
+    /// A remote HLS playlist still being written (EVENT, no ENDLIST yet) has an indefinite duration, published as 0.
+    @Test("a seek without an origin keeps its target while the duration is unknown", .timeLimit(.minutes(3)))
+    func seekWithoutAnOriginOrADuration() {
+        #expect(AetherEngine.vodSeekTarget(9, duration: 0) == 9)
+        #expect(AetherEngine.vodSeekTarget(-3, duration: 0) == 0)
+        #expect(AetherEngine.vodSeekTarget(9, duration: 30) == 9)
+        #expect(AetherEngine.vodSeekTarget(45, duration: 30) == 30)
+        #expect(AetherEngine.vodSeekTarget(-3, duration: 30) == 0)
+    }
 }

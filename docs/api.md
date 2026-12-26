@@ -1312,6 +1312,7 @@ Before, such a press wrote `.playing` at once. On the harness that was 30 ms int
 - A seek made while the session is still `.loading` is not rejected. The latest target is kept and replayed once the session is ready, or dropped if the load fails.
 - The forward-only case rejects with `SeekEvent.Rejection.sourceNotSeekable`, without a false landing. A seek queued during load drops its optimistic clock too.
 - A sequential origin rejects the same way, except for a target the loopback session still holds; the rule is under [`sequentialOrigin`](#sequentialorigin).
+- While the duration is not known yet (`duration` is 0, as on a remote HLS `EVENT` playlist without `EXT-X-ENDLIST`), it does not bound the target.
 
 Where a seek lands:
 

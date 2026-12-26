@@ -56,6 +56,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   of pictures refer to pictures a late joiner never received. When the channel is coded as single fields, FFmpeg draws
   them anyway and does not mark them. A live MPEG-2 session now starts with that keyframe, after each open and each
   flush. Covered by `LiveStartLeadingPicturesTests`.
+- **A seek in a playlist that is still growing keeps its target.** Such a playlist (`EVENT`, no `ENDLIST` yet) has no
+  duration, which the engine publishes as 0, and the seek was clamped to that 0: it landed at the start of the film. An
+  unknown duration no longer bounds the target. Measured on 2026-12-25 on an iPhone SE (2nd generation), where a seek to
+  9 s logged `began target=0.00`. Covered by `TimelineOriginOptionTests`.
 - **A source that fails to open no longer makes the TV switch modes (AE#1460, reported by @CHANTXU64).** After a
   failed first open the engine asked for SDR at 24 Hz before trying again, so the screen went black for a film that never
   started. It now waits until the second open has read the real format and frame rate, and asks for nothing when that

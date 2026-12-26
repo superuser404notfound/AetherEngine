@@ -8561,6 +8561,12 @@ public final class AetherEngine: ObservableObject {
         return max(startPosition ?? 0, origin)
     }
 
+    /// Where a VOD seek goes. `duration` is 0 while the item's length is not known yet (a remote HLS playlist
+    /// still growing), and clamping to it would send every seek to the start.
+    nonisolated static func vodSeekTarget(_ seconds: Double, duration: Double) -> Double {
+        duration > 0 ? max(0, min(seconds, duration)) : max(0, seconds)
+    }
+
     nonisolated static func vodItemSeekTarget(sourceSeconds: Double, playlistShift: Double) -> Double {
         max(0, sourceSeconds - playlistShift)
     }
@@ -8614,7 +8620,7 @@ public final class AetherEngine: ObservableObject {
             // at replay when the session is actually known; duration may still be unprobed here.
             pendingPreReadySeek = PendingPreReadySeek(seconds: seconds, origin: origin, exact: exact,
                                                       departure: departure)
-            clock.currentTime = duration > 0 ? max(0, min(seconds, duration)) : max(0, seconds)
+            clock.currentTime = Self.vodSeekTarget(seconds, duration: duration)
             EngineLog.emit("[AetherEngine] seek(to:\(String(format: "%.2f", seconds))) stashed during load; will replay when the session settles (#178)", category: .engine)
             beginDeferredSeek(target: clock.currentTime, departure: departure)
             return
@@ -8680,7 +8686,7 @@ public final class AetherEngine: ObservableObject {
         ) {
             pendingPreReadySeek = PendingPreReadySeek(seconds: seconds, origin: origin, exact: exact,
                                                       departure: departure)
-            clock.currentTime = max(0, min(seconds, duration))
+            clock.currentTime = Self.vodSeekTarget(seconds, duration: duration)
             EngineLog.emit("[AetherEngine] seek(to:\(String(format: "%.2f", seconds))) deferred until item ready (#127)", category: .engine)
             beginDeferredSeek(target: clock.currentTime, departure: departure)
             return
@@ -8708,7 +8714,7 @@ public final class AetherEngine: ObservableObject {
             ? (liveLanding?.sessionTarget ?? seconds)
             : loadedOptions.effectiveTimelineOrigin.map {
                 Self.timelineSeekLanding(seconds, origin: $0, duration: duration)
-            } ?? max(0, min(seconds, duration))
+            } ?? Self.vodSeekTarget(seconds, duration: duration)
         if isLive, softwareHost != nil, nativeHost == nil, let window = liveWindow {
             let landing = Self.softwareLiveLanding(
                 requested: target, window: window,
