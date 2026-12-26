@@ -73,8 +73,9 @@ extension AetherEngine {
 
         // AE#1217: iOS and tvOS reclaim the sockets of an app they suspend. The loopback server's listener
         // then dies without a stop, and AVPlayer or an AirPlay receiver would be pointed at a dead port the
-        // moment the app is back. On tvOS that is a paused session kept with
-        // `retainsVideoPipelineWhenBackgrounded`. willEnterForeground comes before the external-playback edge.
+        // moment the app is back. On tvOS that is a session kept in the background: a paused one with
+        // `retainsVideoPipelineWhenBackgrounded`, or a native one with an active PiP window.
+        // willEnterForeground comes before the external-playback edge.
         let resumeObserver = nc.addObserver(
             forName: UIApplication.willEnterForegroundNotification,
             object: nil, queue: .main
