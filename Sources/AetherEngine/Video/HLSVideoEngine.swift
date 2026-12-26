@@ -3813,6 +3813,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let seg = segmentPlan[frontier]
         return max(0, (seg.startSeconds + seg.durationSeconds) - playlistSeconds)
     }
+
+    /// The pictures in every segment of this session (AE#1346), by source time, for live by output time.
+    let videoPictureTimes = VideoPictureTimes()
+
     /// Producer restarts in this SESSION, across every producer it has had. A single producer restarts
     /// at most once (it is built for one aim and replaced for the next), so before AE#443 this read as
     /// a 0/1 flag on the current instance, and on live it read 0 always: the live paths replace the
@@ -4841,6 +4845,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // below. The side readers read one gate for the whole session, so a restart must not leave
         // a gap where nobody claims the link.
         prod.sideReaderLinkGate = sideReaderLinkGate
+        prod.videoPictureTimes = videoPictureTimes
         // AE#1257: a restarted or reopened producer starts an empty ring; the source may resume
         // elsewhere, and a carried ring would put a hole into a recording from the past.
         if isLiveSession, recordingLookbackSeconds > 0 {
@@ -6728,6 +6733,7 @@ extension HLSVideoEngine {
         let playlistShiftSeconds: Double
         let lateAudioStarts: [HLSSegmentProducer.LateAudioStart]
         let subtitles: SubtitlePacketStore
+        let videoPictureTimes: VideoPictureTimes
         /// Asked at the parking itself, after the pump read its last packet.
         let closedCaptions: (@Sendable () -> ClosedCaptionHarvest?)?
         let unindexedSource: ParkedSegmentSession.UnindexedSource?
@@ -6749,6 +6755,7 @@ extension HLSVideoEngine {
                                playlistShiftSeconds: playlistShiftSeconds,
                                lateAudioStarts: lateStarts,
                                subtitles: subtitlePacketStore,
+                               videoPictureTimes: videoPictureTimes,
                                closedCaptions: closedCaptionHarvestForParking,
                                unindexedSource: unindexedSource,
                                store: parkingStore,
@@ -6770,7 +6777,8 @@ extension HLSVideoEngine {
             key: snapshot.key, plan: snapshot.plan, segments: segments,
             epochAxis: snapshot.epochAxis, playlistShiftSeconds: snapshot.playlistShiftSeconds,
             lateAudioStarts: snapshot.lateAudioStarts,
-            subtitles: snapshot.subtitles, closedCaptions: snapshot.closedCaptions?(),
+            subtitles: snapshot.subtitles, videoPictureTimes: snapshot.videoPictureTimes,
+            closedCaptions: snapshot.closedCaptions?(),
             unindexedSource: snapshot.unindexedSource,
             markerFD: directory.markerFD),
             ifNoLookSince: snapshot.storeLook)
@@ -6821,6 +6829,7 @@ extension HLSVideoEngine {
         anchorShiftLock.unlock()
         setPlaylistShiftSeconds(parked.playlistShiftSeconds)
         subtitlePacketStore.adoptContents(of: parked.subtitles)
+        videoPictureTimes.adoptContents(of: parked.videoPictureTimes)
         if let captions = parked.closedCaptions { onParkedClosedCaptions?(captions) }
         initialProducerBaseIndex = frontier
         adoptedParkedSegments = true

@@ -485,8 +485,10 @@ final class NativeAVPlayerHost {
     @Published private(set) var loadedVideoRanges: [(Double, Double)] = []
     private var loadedVideoObservation: NSKeyValueObservation?
     private var videoHealthSummaryAt: Double?
-    /// `sparse`: pictures still arrive, but only one per GOP (AE#1346).
-    var onVideoPresentationRecovery: ((_ action: VideoPresentationProgress.Action, _ position: Double, _ sparse: Bool) -> Void)?
+    /// Whether the loopback source has pictures between the shown ones, given by item time (AE#1346).
+    var sourceHasMorePictures: (_ shown: [Double]) -> Bool = { _ in false }
+    /// `sparse`: pictures still arrive, but only one per GOP (AE#1346). Returns whether anything was done.
+    var onVideoPresentationRecovery: ((_ action: VideoPresentationProgress.Action, _ position: Double, _ sparse: Bool) -> Bool)?
     var pictureInPictureActive = false {
         didSet {
             // Detach BEFORE AVKit takes the layer, not on the first background polling tick.
@@ -2967,11 +2969,7 @@ final class NativeAVPlayerHost {
     @discardableResult
     func seek(to seconds: Double, deadlineSeconds: Double?, opensLanding: Bool = true) async -> Bool {
         if isRestartingTransport { play() }
-        if opensLanding, videoCadenceRepaired {
-            // The hold worked or the viewer moved on: a new seek can bring the state back at once.
-            videoCadenceRepaired = false
-            videoPresentation.rearm()
-        }
+        if opensLanding { rearmCadenceRepair() }
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         noteSeekLanding(seconds)
         if opensLanding {
@@ -3288,13 +3286,16 @@ final class NativeAVPlayerHost {
         // so only the separately opted-in recovery policy can act on stalled decoded output.
         let stalled = sessionContract.nativeVideoFrameRecovery
             && videoFrameProgress.isStalled(at: now, lastSampleAt: videoFrameSampleAt, frameDuration: duration)
-        let sparse = sessionContract.nativeVideoFrameRecovery && videoCadence.isSparse
+        let sparse = sessionContract.nativeVideoFrameRecovery
+            && videoCadence.sparsePictures.map(sourceHasMorePictures) ?? false
         let missing = !isVideoReadyForDisplay || stalled || sparse
         let healthy = !sessionContract.nativeVideoFrameRecovery
             || (!sparse && videoFrameProgress.samples >= 3 && (age ?? .infinity) < Swift.max(0.35, 3 * (duration ?? 0)))
         let previousAttempts = videoPresentation.attempts
         let action = videoPresentation.observe(clock: clock, now: now, eligible: eligible,
-            missingVideo: missing, frameDuration: duration, hasHealthyVideo: healthy)
+            missingVideo: missing, frameDuration: duration, hasHealthyVideo: healthy,
+            // It took three lone pictures to get here, and all this starts is a hold of half a second.
+            nudgesSooner: sparse && !stalled && isVideoReadyForDisplay)
         let recovered = previousAttempts > 0 && videoPresentation.attempts == 0
         let summarize = hasPresentedVideo && playIntent && (missing || frozenOutput)
             && now - (videoHealthSummaryAt ?? -.infinity) >= 5
@@ -3308,8 +3309,18 @@ final class NativeAVPlayerHost {
         if let action, sessionContract.nativeVideoFrameRecovery {
             if stalled || sparse { videoFrameProgress.beginRecovery() }
             if sparse { videoCadenceRepaired = true }
-            onVideoPresentationRecovery?(action, clock, sparse && isVideoReadyForDisplay)
+            // A seek that is still pending, say. Counted anyway, the next try would be the item replacement.
+            if onVideoPresentationRecovery?(action, clock, sparse && isVideoReadyForDisplay) != true {
+                videoPresentation.withdraw()
+            }
         }
+    }
+
+    /// The hold worked or the viewer moved on: a new seek or speed can bring the state back at once.
+    private func rearmCadenceRepair() {
+        guard videoCadenceRepaired else { return }
+        videoCadenceRepaired = false
+        videoPresentation.rearm()
     }
 
     nonisolated static func videoFrameDuration(detected: Double?, probed: Double?) -> Double? {
@@ -3373,6 +3384,7 @@ final class NativeAVPlayerHost {
             // AVPlayer may drop pictures on purpose up here. Going back to normal speed can leave the
             // same keyframe-only output as a seek (AE#1346), so judging starts over from there.
             videoCadence.interrupt()
+            rearmCadenceRepair()
         } else if let frame {
             videoCadence.observe(frame: frame, now: now, previousSampleAt: previousSampleAt, frameDuration: duration)
         }

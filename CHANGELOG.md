@@ -33,7 +33,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **`nativeVideoFrameRecovery` really sees a keyframe-only picture (AE#1346, found by @chicring).**
   AVPlayer reports a frame rate of 0 for the engine's own playlist, and without a rate the check added in 7.87.0 never
   ran. It now falls back to the rate the engine probed. It also judges the picture after going back from 2x to normal
-  speed, and after a seek that comes in the first seconds.
+  speed, after a seek that comes in the first seconds, and in a session that resumes in the middle and shows only
+  keyframes from the start. The first repair comes 2 s sooner. @chicring measured on an iPhone 17 Pro that the
+  half-second hold brings the picture back.
 - **A slow seek reads the same on a Mac as on an Apple TV (AE#1459, reported and measured by @maximecmb).** At the seek
   deadline macOS measured the buffer from the target and compared it with the old picture. A forward seek then never
   read as starved and a backward one always did. Both are now measured from the picture on screen.

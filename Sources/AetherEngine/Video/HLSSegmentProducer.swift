@@ -1146,6 +1146,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         defer { packetCounterLock.unlock() }
         return _packetsWrittenCount
     }
+    /// The session's, set before the pump starts.
+    var videoPictureTimes: VideoPictureTimes?
     private func bumpPacketsWritten() {
         packetCounterLock.lock()
         _packetsWrittenCount &+= 1
@@ -6148,6 +6150,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
             )
         }
         let written = write.written
+        // A restart may write the same picture at another item time, so a file goes by its own times. A live
+        // source starts over at a program boundary, its output does not.
+        if write.rc >= 0, let videoPictureTimes,
+           let time = isLive
+            ? Self.cmTime(ticks: written.pts, timeBase: muxer.muxerVideoTimeBase)
+            : Self.cmTime(ticks: Self.foldingShiftBack(tapSourceKey, shift: videoShiftPts), timeBase: sourceVideoTimeBase) {
+            videoPictureTimes.insert(time.seconds)
+        }
 
         // Reported once the packet is muxed, with what it carried when the pump read it (`captureSourceMetadata`).
         if write.rc >= 0, let sourceMetadata, let observeMetadata = videoPacketMetadataObserverProvider?() {

@@ -116,6 +116,8 @@ struct VideoProgressTests {
         var presentation = VideoPresentationProgress()
         var actions: [VideoPresentationProgress.Action] = []
         var tick = 0
+        /// Whether the source has more pictures at that time. What `play` gets is what comes out.
+        var sourceHasMore: ([Double]) -> Bool = { _ in true }
 
         mutating func play(seconds: Double, interval: Double, duration: Double?) {
             for _ in 0..<Int((seconds * 20).rounded()) {
@@ -127,9 +129,10 @@ struct VideoProgressTests {
                 if let fresh { cadence.observe(frame: fresh, now: t, previousSampleAt: t - 0.05, frameDuration: duration) }
                 guard tick.isMultiple(of: 2) else { continue }
                 let stalled = frames.isStalled(at: t, lastSampleAt: t, frameDuration: duration)
+                let sparse = cadence.sparsePictures.map(sourceHasMore) ?? false
                 if let action = presentation.observe(clock: t, now: t, eligible: true,
-                    missingVideo: stalled || cadence.isSparse, frameDuration: duration,
-                    hasHealthyVideo: !stalled && !cadence.isSparse) { actions.append(action) }
+                    missingVideo: stalled || sparse, frameDuration: duration,
+                    hasHealthyVideo: !stalled && !sparse, nudgesSooner: sparse && !stalled) { actions.append(action) }
             }
         }
 
@@ -143,17 +146,17 @@ struct VideoProgressTests {
         run.play(seconds: 10, interval: 1 / 29.97, duration: 1 / 29.97)
         #expect(run.actions.isEmpty)
         run.seek()
-        run.play(seconds: 3 * gop + 3.5, interval: gop, duration: 1 / 29.97)
+        run.play(seconds: 3.5 * gop + 1.3, interval: gop, duration: 1 / 29.97)
         #expect(run.actions == [.nudge])
         run.play(seconds: 20, interval: gop, duration: 1 / 29.97)
         #expect(run.actions == [.nudge, .reload], "repairs stay bounded while nothing helps")
         run.play(seconds: 6, interval: 1 / 29.97, duration: 1 / 29.97)
-        #expect(!run.cadence.isSparse && run.presentation.attempts == 0)
+        #expect(run.cadence.sparsePictures == nil && run.presentation.attempts == 0)
     }
 
-    @Test("sparse pictures are no defect without a normal cadence first, or at a low or unknown rate (AE#1346)")
+    @Test("sparse pictures are no defect where the source has no more, or at a low or unknown rate (AE#1346)")
     func sparseSourceIsLeftAlone() {
-        var slides = CadenceRun()
+        var slides = CadenceRun(sourceHasMore: { _ in false })
         slides.play(seconds: 30, interval: 0.4, duration: 1 / 29.97)
         #expect(slides.actions.isEmpty)
         for duration in [0.2, nil] as [Double?] {
@@ -188,29 +191,82 @@ struct VideoProgressTests {
         var run = CadenceRun()
         run.play(seconds: 10, interval: 1 / 29.97, duration: duration(nil, 29.97))
         run.seek()
-        run.play(seconds: 6, interval: 0.4, duration: duration(nil, 29.97))
+        run.play(seconds: 3, interval: 0.4, duration: duration(nil, 29.97))
         #expect(run.actions == [.nudge])
     }
 
-    @Test("a seek half a second after the first picture is already judged (AE#1346)")
-    func seekRightAfterTheStart() {
-        for (seconds, judged) in [(0.3, false), (0.6, true)] {
-            var run = CadenceRun()
-            run.play(seconds: seconds, interval: 1 / 29.97, duration: 1 / 29.97)
-            run.seek()
-            run.play(seconds: 6, interval: 0.4, duration: 1 / 29.97)
-            #expect(run.actions == (judged ? [.nudge] : []))
+    @Test("a session that shows only keyframes from the start is judged, a slide show is not (AE#1346)")
+    func sparseFromTheFirstPicture() {
+        for dense in [true, false] {
+            var run = CadenceRun(sourceHasMore: { _ in dense })
+            run.play(seconds: 3, interval: 0.4, duration: 1 / 29.97)
+            #expect(run.actions == (dense ? [.nudge] : []))
         }
     }
 
-    @Test("a short animation between slides does not count as a normal cadence (AE#1346)")
-    func animationBetweenSlides() {
+    @Test("the source is asked about the time of the lone pictures, not about what follows them (AE#1346)")
+    func motionBehindSlides() {
+        let source = VideoPictureTimes()
+        for step in 0..<20 { source.insert(Double(step) * 0.5) }
+        for step in 0..<300 { source.insert(10 + Double(step) / 29.97) }
+        var recording = CadenceRun(sourceHasMore: source.hasMore)
+        recording.play(seconds: 10, interval: 0.5, duration: 1 / 29.97)
+        recording.play(seconds: 10, interval: 1 / 29.97, duration: 1 / 29.97)
+        #expect(recording.actions.isEmpty)
+    }
+
+    @Test("output that catches up within a second is left alone (AE#1346)")
+    func catchingUpAfterASeek() {
         var run = CadenceRun()
-        run.play(seconds: 5, interval: 0.5, duration: 1 / 29.97)
-        run.play(seconds: 0.6, interval: 1 / 29.97, duration: 1 / 29.97)
+        run.play(seconds: 5, interval: 1 / 29.97, duration: 1 / 29.97)
         run.seek()
-        run.play(seconds: 20, interval: 0.5, duration: 1 / 29.97)
+        run.play(seconds: 1.2, interval: 0.25, duration: 1 / 29.97)
+        run.play(seconds: 10, interval: 1 / 29.97, duration: 1 / 29.97)
         #expect(run.actions.isEmpty)
+    }
+
+    @Test("a repair that could not run does not use up an attempt (AE#1346)")
+    func withdrawnRepair() {
+        var presentation = VideoPresentationProgress()
+        var actions: [VideoPresentationProgress.Action] = []
+        for step in 0..<60 {
+            let t = Double(step) / 10
+            if let action = presentation.observe(clock: t, now: t, eligible: true, missingVideo: true,
+                                                 frameDuration: 0.04, nudgesSooner: true) {
+                actions.append(action)
+                if actions.count < 3 { presentation.withdraw() }
+            }
+        }
+        #expect(actions == [.nudge, .nudge, .nudge])
+    }
+
+    @Test("only pictures missing from every gap count, in any order and in an adopted session (AE#1346)")
+    func picturesBetweenTheShownOnes() {
+        let source = VideoPictureTimes()
+        // Motion to 8 s, four pictures a second to 10 s, motion again.
+        for step in (0..<240).reversed() { source.insert(Double(step) / 30) }
+        for step in 0..<8 { source.insert(8 + Double(step) * 0.25) }
+        for step in 0..<60 { source.insert(10 + Double(step) / 30) }
+        source.insert(.nan)
+        let adopted = VideoPictureTimes()
+        adopted.adoptContents(of: source)
+        for times in [source, adopted] {
+            #expect(times.hasMore(between: [1, 1.4, 1.8, 2.2]))
+            #expect(times.hasMore(between: [10.2, 10.4, 10.6]))
+            for shown in [[8, 8.25, 8.5, 8.75], [7, 7.5, 8, 8.25], [20, 20.4, 20.8], [1, 1 + 1 / 30], [1, 1], [2, 1], [1], []] as [[Double]] {
+                #expect(!times.hasMore(between: shown), "\(shown)")
+            }
+        }
+    }
+
+    @Test("a channel that runs for days keeps the recent hours (AE#1346)")
+    func pictureTimesStayBounded() {
+        let times = VideoPictureTimes()
+        for block in 0..<150_000 { times.insert(Double(block) * 0.64) }
+        for step in 0..<30 { times.insert(150_000 * 0.64 + Double(step) / 30) }
+        #expect(times.hasMore(between: [150_000 * 0.64, 150_000 * 0.64 + 0.4]))
+        #expect(times.hasMore(between: [140_000 * 0.64, 140_010 * 0.64]))
+        #expect(!times.hasMore(between: [0, 6.4]))
     }
 
     @Test("a hitch or two in normal output is not a keyframe cadence (AE#1346)")
@@ -220,7 +276,7 @@ struct VideoProgressTests {
         for step in 0..<400 {
             t += step % 20 < 2 ? 0.4 : 0.05
             cadence.observe(frame: t, now: t, previousSampleAt: t - 0.05, frameDuration: 0.04)
-            #expect(!cadence.isSparse)
+            #expect(cadence.sparsePictures == nil)
         }
     }
 
@@ -232,7 +288,7 @@ struct VideoProgressTests {
                 let t = 100 + Double(step) * 0.22
                 cadence.observe(frame: t, now: t, previousSampleAt: t - previous, frameDuration: 0.04)
             }
-            #expect(cadence.isSparse == sparse)
+            #expect((cadence.sparsePictures != nil) == sparse)
         }
     }
 
@@ -244,7 +300,7 @@ struct VideoProgressTests {
         run.play(seconds: 20, interval: 0.4, duration: 1 / 29.97)
         #expect(run.actions == [.nudge, .reload])
         run.seek(); run.presentation.rearm()
-        run.play(seconds: 5, interval: 0.4, duration: 1 / 29.97)
+        run.play(seconds: 3, interval: 0.4, duration: 1 / 29.97)
         #expect(run.actions == [.nudge, .reload, .nudge])
     }
 
