@@ -74,4 +74,13 @@ struct TimelineOriginOptionTests {
         #expect(AetherEngine.vodSeekTarget(45, duration: 30) == 30)
         #expect(AetherEngine.vodSeekTarget(-3, duration: 30) == 0)
     }
+
+    @Test("without a duration a seek ends at what the item lists so far, and a duration goes first", .timeLimit(.minutes(3)))
+    func seekPastTheListedEnd() {
+        #expect(AetherEngine.vodSeekTarget(80, duration: 0, listedEnd: 60) == 60)
+        #expect(AetherEngine.vodSeekTarget(9, duration: 0, listedEnd: 60) == 9)
+        #expect(AetherEngine.vodSeekTarget(80, duration: 90, listedEnd: 60) == 80)
+        #expect(AetherEngine.timelineSeekLanding(80, origin: 31.25, duration: 0, listedEnd: 60) == 60)
+        #expect(AetherEngine.timelineSeekLanding(31.21, origin: 31.25, duration: 0, listedEnd: 60) == 31.25)
+    }
 }

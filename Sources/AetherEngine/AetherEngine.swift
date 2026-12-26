@@ -150,13 +150,12 @@ public final class AetherEngine: ObservableObject {
         default: break
         }
         if isLive { return seekableLiveRange != nil }
-        guard !loadedOptions.sequentialOrigin, isSourceSeekable != false,
-              duration.isFinite, duration > 0 else { return false }
+        guard !loadedOptions.sequentialOrigin, isSourceSeekable != false else { return false }
         if videoRoute == .remoteBypass {
             guard let nativeHost else { return false }
             return nativeHost.seekableEnd > nativeHost.seekableStart
         }
-        return isSourceSeekable == true
+        return duration.isFinite && duration > 0 && isSourceSeekable == true
     }
 
     /// The same spans as `residentRanges`, unfolded, on the producer's playlist axis. Held because the
@@ -8550,10 +8549,11 @@ public final class AetherEngine: ObservableObject {
     /// start, since AVPlayer would otherwise begin in the gap.
     /// Where a seek that is not a gap seek lands under a timeline origin: a target just before the
     /// origin (inside the tolerance) lands on it rather than in the gap's last entry, and a growing
-    /// stream (duration 0) has no end to clamp to.
-    nonisolated static func timelineSeekLanding(_ target: Double, origin: Double, duration: Double) -> Double {
-        let start = max(target, origin)
-        return duration > 0 ? min(start, duration) : start
+    /// stream (duration 0) ends where the item lists it so far, when that is measured.
+    nonisolated static func timelineSeekLanding(_ target: Double, origin: Double, duration: Double,
+                                                listedEnd: Double = 0) -> Double {
+        let end = duration > 0 ? duration : listedEnd
+        return end > 0 ? max(origin, min(target, end)) : max(target, origin)
     }
 
     nonisolated static func timelineMountStart(_ startPosition: Double?, origin: Double?) -> Double? {
@@ -8561,10 +8561,12 @@ public final class AetherEngine: ObservableObject {
         return max(startPosition ?? 0, origin)
     }
 
-    /// Where a VOD seek goes. `duration` is 0 while the item's length is not known yet (a remote HLS playlist
-    /// still growing), and clamping to it would send every seek to the start.
-    nonisolated static func vodSeekTarget(_ seconds: Double, duration: Double) -> Double {
-        duration > 0 ? max(0, min(seconds, duration)) : max(0, seconds)
+    /// Where a VOD seek goes. `duration` is 0 on a remote HLS playlist that AVPlayer opened while it still
+    /// grew, and clamping to it would send every seek to the start. `listedEnd` is what the item lists so
+    /// far, 0 when that is not measured: AVPlayer lands a target past it short, which reads as a stall.
+    nonisolated static func vodSeekTarget(_ seconds: Double, duration: Double, listedEnd: Double = 0) -> Double {
+        let end = duration > 0 ? duration : listedEnd
+        return end > 0 ? max(0, min(seconds, end)) : max(0, seconds)
     }
 
     nonisolated static func vodItemSeekTarget(sourceSeconds: Double, playlistShift: Double) -> Double {
@@ -8710,11 +8712,12 @@ public final class AetherEngine: ObservableObject {
                                             ? currentTime : nil)
               }
             : nil
+        let listedEnd = videoRoute == .remoteBypass ? nativeItemSeekableEnd : 0
         var target: Double = isLive
             ? (liveLanding?.sessionTarget ?? seconds)
             : loadedOptions.effectiveTimelineOrigin.map {
-                Self.timelineSeekLanding(seconds, origin: $0, duration: duration)
-            } ?? Self.vodSeekTarget(seconds, duration: duration)
+                Self.timelineSeekLanding(seconds, origin: $0, duration: duration, listedEnd: listedEnd)
+            } ?? Self.vodSeekTarget(seconds, duration: duration, listedEnd: listedEnd)
         if isLive, softwareHost != nil, nativeHost == nil, let window = liveWindow {
             let landing = Self.softwareLiveLanding(
                 requested: target, window: window,
