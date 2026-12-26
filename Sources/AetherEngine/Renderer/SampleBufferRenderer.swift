@@ -62,6 +62,16 @@ final class SampleBufferRenderer: @unchecked Sendable {
         reorderLock.unlock()
     }
 
+    /// AE#1466. Guarded by `reorderLock`.
+    private var frameCadence: SoftwareFrameCadence?
+
+    /// Set by the host per load, nil for a source that needs no evening out.
+    func setFrameCadence(_ cadence: SoftwareFrameCadence?) {
+        reorderLock.lock()
+        frameCadence = cadence
+        reorderLock.unlock()
+    }
+
     /// Arrival-order handover: frames go to the renderer the moment they arrive, in decode order,
     /// and `presentationTimeExpectation = .minimumUpcoming(_:)` tells it the lowest timestamp still to
     /// come (`PresentationFloor`), so the renderer sorts by presentation time itself. The reorder
@@ -1274,10 +1284,13 @@ final class SampleBufferRenderer: @unchecked Sendable {
         let windowTag = UpscaleWindowTag.read(from: pixelBuffer)
         reorderLock.lock()
         let timeline = _timeline
+        let shownAt = frameCadence?.place(pts) ?? pts
+        let length = Self.frameDuration(from: pts, to: nextPTS)
+        let duration = frameCadence?.duration(length) ?? length
         reorderLock.unlock()
         guard let sampleBuffer = createSampleBuffer(
-            from: outputBuffer, pts: timeline?.rendererTime(forSource: pts) ?? pts,
-            duration: Self.frameDuration(from: pts, to: nextPTS), presentedSize: windowTag?.logicalSize) else {
+            from: outputBuffer, pts: timeline?.rendererTime(forSource: shownAt) ?? shownAt,
+            duration: duration, presentedSize: windowTag?.logicalSize) else {
             // #407: a frame the decoder produced and the layer never saw. Counted, because the
             // per-second frame count is taken on the decoder's side of this line.
             reorderLock.lock()

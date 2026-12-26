@@ -1991,6 +1991,18 @@ final class SoftwarePlaybackHost {
         renderer.setArrivalOrderHandover(
             frameRate: decodesDualLayer ? AetherEngine.detectFrameRate(stream: vStream) : nil)
 
+        // AE#1466. Not on the dual-layer route: it promises the layer the lowest timestamp still to come, and a
+        // frame moved a tick earlier would break that.
+        let declaredRate = vStream.pointee.avg_frame_rate.num > 0
+            ? vStream.pointee.avg_frame_rate : vStream.pointee.r_frame_rate
+        let cadence = isLive || decodesDualLayer
+            ? nil : SoftwareFrameCadence(sourceTimeBase: vtb, frameRate: declaredRate)
+        renderer.setFrameCadence(cadence)
+        if let cadence {
+            EngineLog.emit("[SWHost] frame times evened out to \(cadence.frame.value)/\(cadence.frame.timescale) s",
+                           category: .swPlayback)
+        }
+
         // Flip display layer into HDR mode before frames arrive; without this preferredDynamicRange stays .standard and PQ/HLG renders desaturated.
         if let codecpar = vStream.pointee.codecpar {
             let trc = codecpar.pointee.color_trc

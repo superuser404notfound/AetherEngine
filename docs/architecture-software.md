@@ -249,6 +249,18 @@ After arming, a rate correction runs on the main actor next to those transport c
 - `SoftwarePlaybackHost.seek()` passes `false`. The previous frame stays up until the keyframe after the seek decodes, instead of flashing black on slow sources like MPEG-2.
 - This matches the native path, which also holds the frame through a seek (#90).
 
+### Even frame times
+
+Matroska stores timestamps in whole milliseconds. A 23.976 fps film therefore steps 41 and 42 ms from frame to frame, and near a refresh boundary that rounding decides which refresh shows the frame. The native path solves this with its [frame grid](architecture-native.md#constant-rate-frame-grid). On this host `SoftwareFrameCadence` does it when the renderer builds the sample buffer (AE#1466).
+
+- It counts whole frames of the declared rate from an anchor frame. A frame up to one tick (1 ms) behind that rhythm is shown on it.
+- Any other frame keeps its own time and becomes the new anchor. So a section at another rate plays as before, and a track that drifts against the rate takes one step of up to 1 ms now and then.
+- A frame only ever moves earlier. A paused clock stands on the source's timestamp, and a frame stamped after it would not be shown.
+- It runs under the grid's conditions: a time base of 0.1 ms or coarser and a standard frame rate the ticks cannot hold. MP4, MPEG-TS and 25 fps need nothing.
+- Live and the dual-layer Dolby Vision route are left out. The latter promises the layer the lowest timestamp still to come, and a frame moved earlier would break that.
+
+Subtitles, seeks and the reported times keep the source's timestamps.
+
 ### Decoding during the play gate (AE#800)
 
 A fresh software VOD load starts its loops before the play gate, the wait for the panel's mode switch, and holds what they decode until the gate is over.
