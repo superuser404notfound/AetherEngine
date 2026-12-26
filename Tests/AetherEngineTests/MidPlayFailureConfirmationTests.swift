@@ -335,7 +335,12 @@ private final class DyingSession {
 
     private func waitUntilPlayed() async throws {
         try await step("first play") {
-            try await waitFor { [engine] in engine.nativeHost?.hasEverPlayed == true && !phases.isEmpty }
+            // An item AVPlayer refuses before its first frame never plays: say why instead of sitting out the limit.
+            try await waitFor { [engine] in
+                (engine.nativeHost?.hasEverPlayed == true && !phases.isEmpty)
+                    || engine.nativeHost?.avPlayer.currentItem?.status == .failed
+            }
+            if engine.nativeHost?.hasEverPlayed != true { throw ItemRefused() }
         }
     }
 
@@ -367,11 +372,14 @@ private final class DyingSession {
             played \(host?.hasEverPlayed ?? false), confirmation \(host.map { "\($0.failureConfirmation)" } ?? "no host"), \
             player status \(player?.timeControlStatus.rawValue ?? -1), \
             waiting for \(player?.reasonForWaitingToPlay?.rawValue ?? "nothing"), \
-            item status \(player?.currentItem?.status.rawValue ?? -1), clock \(player?.currentTime().seconds ?? -1)
+            item status \(player?.currentItem?.status.rawValue ?? -1), \
+            item error \(player?.currentItem?.error.map { "\($0 as NSError)" } ?? "none"), clock \(player?.currentTime().seconds ?? -1)
             """)
             throw error
         }
     }
+
+    private struct ItemRefused: Error {}
 
     var sawPaused: Bool { phases.contains(.paused) }
 

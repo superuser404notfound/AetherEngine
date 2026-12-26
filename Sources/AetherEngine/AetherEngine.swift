@@ -6877,8 +6877,8 @@ public final class AetherEngine: ObservableObject {
                         spsIndicatesInterlaced: VideoRoutingPolicy.spsIndicatesInterlaced(codecParameters: $0))
                 } == true,
             startPosition: startPosition, generation: gen)
-        let presentationRate = Self.presentationFrameRate(source: detectedRate, inverseTelecine: inverseTelecine)
-        let snappedRate = FrameRateSnap.snap(presentationRate ?? 0)
+        var presentationRate = Self.presentationFrameRate(source: detectedRate, inverseTelecine: inverseTelecine)
+        var snappedRate = FrameRateSnap.snap(presentationRate ?? 0)
         lastRequestedDisplayRate = snappedRate
         EngineLog.emit("[AetherEngine] load url=\(url.absoluteString) source-format=\(detectedFormat) effective-format=\(effectiveFormat) rate=\(snappedRate.map { String(format: "%.3f", $0) } ?? "n/a")", category: .engine)
 
@@ -6992,8 +6992,7 @@ public final class AetherEngine: ObservableObject {
         // Reaching here with a failed probe means a non-audioOnly URL source whose open-time probe lost to a
         // transient origin error (custom + live already fail-fast above). Don't degrade to audio-only (#78):
         // dispatch native on codec NONE (the default switch arm) with a nil preopenedDemuxer so HLSVideoEngine
-        // reopens and discovers the real stream. Format/codec stay at their .sdr/NONE defaults; AVKit fires the
-        // criteria from the AVPlayerItem formatDescription once the reopened stream lands.
+        // reopens and discovers the real stream. The panel is asked for a mode only then (AE#1460).
         if !probeOpened {
             EngineLog.emit("[AetherEngine] probe failed; falling through to the native video path (HLSVideoEngine will reopen and discover the stream) rather than degrading to audio-only", category: .engine)
         }
@@ -7011,8 +7010,9 @@ public final class AetherEngine: ObservableObject {
         // AE#348: the pre-flight gate of a VOD load, running beside the load instead of in front of it.
         var preflightGate: Task<Void, Never>?
         defer { preflightGate?.cancel() }
-        switch Self.loadDisplayCriteriaAction(engineWritesCriteria: options.engineWritesDisplayCriteria, audioOnlyPath: false) {
-        case .applyFresh:
+        var criteriaAwaitReopen = false
+        var pictureKnown = probeOpened
+        func writeDisplayCriteria(besideLoad: Bool, ownsProbe: Bool) async throws {
             let codecTag: FourCharCode? = detectedDVProfile ? 0x64766831 : nil
             switch displayCriteria.apply(
                 format: effectiveFormat,
@@ -7026,7 +7026,7 @@ public final class AetherEngine: ObservableObject {
                 // start/end timestamps; spending them here made it pay Stage 1's grace for a settled switch.
                 // AE#348: started here, at the write, so it releases exactly when it always did, but only
                 // the routing read waits for it (`settlePanelRouting`), not the segment production.
-                if Self.preflightGateRunsBesideLoad(isLive: options.isLive) {
+                if besideLoad {
                     preflightGate = Task { [displayCriteria] in
                         await displayCriteria.waitForSwitch(consumesRecord: false,
                                                             isCurrent: { self.loadGeneration == gen })
@@ -7037,8 +7037,10 @@ public final class AetherEngine: ObservableObject {
                                                     isCurrent: { self.loadGeneration == gen })
                 // Superseded during panel handshake: close local probe and unwind.
                 if loadGeneration != gen {
-                    probe.markClosed()
-                    BlockingWork.detached { [probe] in probe.close() }
+                    if ownsProbe {
+                        probe.markClosed()
+                        BlockingWork.detached { [probe] in probe.close() }
+                    }
                     try checkLoadCurrent(gen)
                 }
             case .applied:
@@ -7046,6 +7048,42 @@ public final class AetherEngine: ObservableObject {
             case .unchanged:
                 criteriaUnchanged = true
             }
+        }
+        // AE#1460: the session's own open answered what the failed probe could not.
+        func adoptReopenedVideo(_ video: HLSVideoEngine.ReopenedVideo) {
+            detectedFormat = video.format
+            detectedRate = video.frameRate
+            detectedDVBaseLayerPresentable = video.dvBaseLayerPresentable
+            presentsDolbyVisionBaseLayer = sessionDVHandling == .baseLayerOnly && video.dvBaseLayerPresentable
+            detectedDVProfile = video.format == .dolbyVision && !presentsDolbyVisionBaseLayer
+            effectiveFormat = Self.rebuildClampedVideoFormat(
+                sourceFormat: video.format, baseTransfer: video.baseTransfer,
+                dolbyVisionHandling: sessionDVHandling, baseLayerPresentable: video.dvBaseLayerPresentable,
+                capabilities: sessionDisplayCaps)
+            presentationRate = Self.presentationFrameRate(source: video.frameRate, inverseTelecine: false)
+            snappedRate = FrameRateSnap.snap(presentationRate ?? 0)
+            lastRequestedDisplayRate = snappedRate
+            sourceDVBLCompatID = video.dvBLCompatID
+            sourceDolbyVisionBaseLayerPresentable = video.dvBaseLayerPresentable
+            sourceVideoFormat = video.format
+            sessionClampedVideoFormat = effectiveFormat
+            sessionVideoBaseTransfer = video.baseTransfer
+            sourceDVProfile = video.dvProfile
+            sourceVideoFrameRate = video.frameRate
+            EngineLog.emit(
+                "[AetherEngine] AE#1460: the reopen read the picture the probe could not: "
+                + "source-format=\(video.format) effective-format=\(effectiveFormat) "
+                + "rate=\(snappedRate.map { String(format: "%.3f", $0) } ?? "n/a")", category: .engine)
+        }
+        switch Self.loadDisplayCriteriaAction(engineWritesCriteria: options.engineWritesDisplayCriteria,
+                                              audioOnlyPath: false, sourceKnown: probeOpened) {
+        case .applyFresh:
+            try await writeDisplayCriteria(
+                besideLoad: Self.preflightGateRunsBesideLoad(isLive: options.isLive), ownsProbe: true)
+        case .awaitReopen:
+            criteriaAwaitReopen = true
+            EngineLog.emit("[DisplayCriteria] nothing known about the picture yet; the write waits for the reopen "
+                           + "(AE#1460)", category: .engine)
         case .clearStale:
             // Suppressed host: the load seam preserved the criteria (#128 follow-up), and AVKit writes its
             // own from the AVPlayerItem formatDescription later. Clear a leftover engine criteria now
@@ -7181,7 +7219,7 @@ public final class AetherEngine: ObservableObject {
             // wait for, so a suppressed-criteria host advances here too.
             recordStartupCheckpoint(.displayPrepared, generation: startupGen)
         }
-        if preflightGate == nil {
+        if preflightGate == nil, !criteriaAwaitReopen {
             try await settlePanelRouting(ownsProbe: true)
         }
 
@@ -8055,7 +8093,14 @@ public final class AetherEngine: ObservableObject {
                     videoTranscode: videoTranscodeCodec,
                     autostarts: Self.loadPerformsAutostart(options),
                     generation: gen,
-                    resolvePanelRouting: panelRoutingSettled ? nil : {
+                    resolvePanelRouting: panelRoutingSettled ? nil : { reopenedVideo in
+                        if let reopenedVideo, criteriaAwaitReopen {
+                            // A newer load may have taken over while this session was opening.
+                            try self.checkLoadCurrent(gen)
+                            adoptReopenedVideo(reopenedVideo)
+                            try await writeDisplayCriteria(besideLoad: false, ownsProbe: false)
+                            pictureKnown = true
+                        }
                         try await settlePanelRouting(ownsProbe: false)
                         return routingPanelHDR
                     },
@@ -8095,7 +8140,7 @@ public final class AetherEngine: ObservableObject {
                         startGrace: Self.playGateGrace(
                             criteriaUnchanged: criteriaUnchanged,
                             criteriaWrittenBeforeLoad: !options.awaitsInboundCriteriaWrite,
-                            formatKnown: probeOpened,
+                            formatKnown: pictureKnown,
                             effectiveFormat: effectiveFormat,
                             noWriterExpected: options.sharedOutputRole == .secondary
                         ),

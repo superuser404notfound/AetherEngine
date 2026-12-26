@@ -1128,7 +1128,7 @@ extension AetherEngine {
         keepsMediaPlaylistRoute: Bool = false,
         autostarts: Bool,
         generation: UInt64,
-        resolvePanelRouting: (() async throws -> Bool)? = nil,
+        resolvePanelRouting: ((HLSVideoEngine.ReopenedVideo?) async throws -> Bool)? = nil,
         panelPresentsHDR: Bool = false
     ) async throws {
         // Sodalite#256: AVKit owns the channel preference from here, so a renderer's value goes back first.
@@ -1701,7 +1701,7 @@ extension AetherEngine {
             }.value
             let routesAsHDRPanel: Bool
             do {
-                routesAsHDRPanel = try await resolvePanelRouting()
+                routesAsHDRPanel = try await resolvePanelRouting(session.reopenedVideo)
                 if Self.sessionPanelPresentsHDR(hostAsserts: loadedOptions.panelIsInHDRMode,
                                                 criteriaReadout: sessionPanelHDRReadout) {
                     session.notePanelPresentsHDR(true)

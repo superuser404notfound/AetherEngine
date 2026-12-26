@@ -30,6 +30,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **A source that fails to open no longer makes the TV switch modes (AE#1460, reported by @CHANTXU64).** After a
+  failed first open the engine asked for SDR at 24 Hz before trying again, so the screen went black for a film that never
+  started. It now waits until the second open has read the real format and frame rate, and asks for nothing when that
+  one fails too. A film that opens on the second try gets its own mode, HDR included. Not tried on an Apple TV yet.
 - **`nativeVideoFrameRecovery` really sees a keyframe-only picture (AE#1346, found by @chicring).**
   AVPlayer reports a frame rate of 0 for the engine's own playlist, and without a rate the check added in 7.87.0 never
   ran. It now falls back to the rate the engine probed. It also judges the picture after going back from 2x to normal

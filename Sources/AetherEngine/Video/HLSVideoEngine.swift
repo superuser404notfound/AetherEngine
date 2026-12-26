@@ -731,6 +731,32 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// mutable demuxer from the main actor while playback is reading or tearing down.
     private(set) var openedSourceIsSeekable = false
 
+    /// What the display criteria need to know about the picture (AE#1460).
+    struct ReopenedVideo: Sendable, Equatable {
+        let format: VideoFormat
+        let frameRate: Double?
+        let baseTransfer: AVColorTransferCharacteristic
+        let dvProfile: Int?
+        let dvBLCompatID: Int?
+        let dvBaseLayerPresentable: Bool
+
+        init(stream: UnsafeMutablePointer<AVStream>) {
+            let codecpar = stream.pointee.codecpar.pointee
+            let dvConfig = AetherEngine.dvConfig(stream: stream)
+            format = AetherEngine.detectVideoFormat(stream: stream)
+            frameRate = AetherEngine.detectFrameRate(stream: stream)
+            baseTransfer = codecpar.color_trc
+            dvProfile = dvConfig?.profile
+            dvBLCompatID = dvConfig?.blCompatID
+            dvBaseLayerPresentable = VideoRoutingPolicy.dolbyVisionBaseLayerIsPresentable(
+                codecID: codecpar.codec_id, dvProfile: dvConfig?.profile, dvBlCompatID: dvConfig?.blCompatID,
+                colorTransfer: codecpar.color_trc, colorMatrix: codecpar.color_space)
+        }
+    }
+
+    /// Set by `prepare()` when the session opened the source itself because the load's probe had failed.
+    private(set) var reopenedVideo: ReopenedVideo?
+
     /// Result of the stream-copy / FLAC-bridge / video-only cascade. Possible values:
     /// `"Stream-copy (EAC3+JOC Atmos)"`, `"Stream-copy (<CODEC>)"`, `"<CODEC> → FLAC bridge"`.
     /// nil when no audio pipeline is live.
@@ -2035,6 +2061,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
         // 1. Open the source; reuse the pre-opened demuxer when available (saves ~1-3 s on slow CDN).
         let dem: Demuxer
+        let opensItself = preopenedDemuxer == nil
         if let preopened = preopenedDemuxer {
             dem = preopened
             preopenedDemuxer = nil
@@ -2057,6 +2084,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         guard videoIndex >= 0, let videoStream = dem.stream(at: videoIndex) else {
             throw HLSVideoEngineError.noVideoStream
         }
+        if opensItself { reopenedVideo = ReopenedVideo(stream: videoStream) }
         let sourceCodecpar = videoStream.pointee.codecpar!
         // The transcode route: from here on `codecpar` is the stream the encoder produces, which is
         // what the codec route, the playlists and the muxer describe. The source's own parameters
