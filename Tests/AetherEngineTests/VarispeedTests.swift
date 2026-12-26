@@ -344,20 +344,22 @@ struct VarispeedTests {
         output.volume = 0
         output.allowVarispeed()
         output.varispeedSettle = 0.2
-        let buffers = try toneBuffers(seconds: 20)
+        // Before the timer runs, which reads the observer on its own queue.
+        let handed = Handed(output)
+        let buffers = try toneBuffers(seconds: 60)
         for buffer in buffers.prefix(400) { output.enqueue(sampleBuffer: buffer) }
         output.seekClock(to: .zero, rate: 1)
         output.setVarispeed(0.5)
         try await waitFor { output.varispeedPlaying == 0.5 }
         // The decoder goes on delivering while the speed is off normal, and after it has settled there again.
-        let handed = Handed(output)
-        for buffer in buffers[400 ..< 500] { output.enqueue(sampleBuffer: buffer) }
-        try await waitFor { handed.all.count > 50 }
+        let before = handed.all.count
+        for buffer in buffers[400 ..< 2000] { output.enqueue(sampleBuffer: buffer) }
+        try await waitFor { handed.all.count > before + 50 }
         output.setVarispeed(1)
         try await waitFor { (handed.all.last?.end ?? 0) > output.synchronizer.currentTime().seconds + 2 }
-        for buffer in buffers[500...] { output.enqueue(sampleBuffer: buffer) }
+        for buffer in buffers[2000...] { output.enqueue(sampleBuffer: buffer) }
         try await waitForAllOfIt(buffers, in: handed, of: output)
-        let spans = handed.all
+        let spans = handed.all.dropFirst(before)
         #expect(zip(spans, spans.dropFirst()).allSatisfy { $1.start > $0.end - 0.0005 })
     }
 
