@@ -27,7 +27,7 @@ swift test --enable-all-traits --scratch-path .build-alltraits
 
 To check a playback change against real media, not only unit tests, run `swift run aetherctl` ([docs/cli.md](docs/cli.md)). `Scripts/fetch-fixtures.sh` generates a small set of synthetic test clips for it.
 
-For iterative work, open `Package.swift` in Xcode 27+ and pick the `AetherEngine` scheme. `FFmpegBuild` is a transitive dependency that supplies the bundled FFmpeg / dav1d binaries; you do not build it yourself.
+For iterative work, open `Package.swift` in Xcode 27+ and pick the `AetherEngine` scheme. `FFmpegBuild-SPM` (the packaged releases of [FFmpegBuild](https://github.com/superuser404notfound/FFmpegBuild)) is a transitive dependency that supplies the bundled FFmpeg / dav1d binaries; you do not build it yourself.
 
 The `aetherctl` command-line target is macOS-only (it uses `Foundation.Process`) and is excluded from the iOS / tvOS library build.
 

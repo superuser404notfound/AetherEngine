@@ -62,7 +62,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -103,7 +105,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -159,7 +163,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -201,7 +207,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -296,7 +304,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 

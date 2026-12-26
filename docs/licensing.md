@@ -24,7 +24,7 @@ This is what lets any app, closed source included, ship AetherEngine through the
 
 ## FFmpeg
 
-FFmpeg reaches your app through [FFmpegBuild](https://github.com/superuser404notfound/FFmpegBuild) as dynamically linked frameworks under plain LGPL-2.1-or-later, with no GPL components. The LGPL requires that users can relink the app against their own build of the library. Dynamic linking keeps that possible for closed-source App Store apps.
+FFmpeg reaches your app through [FFmpegBuild](https://github.com/superuser404notfound/FFmpegBuild) (downloaded by the [FFmpegBuild-SPM](https://github.com/superuser404notfound/FFmpegBuild-SPM) package) as dynamically linked frameworks under plain LGPL-2.1-or-later, with no GPL components. The LGPL requires that users can relink the app against their own build of the library. Dynamic linking keeps that possible for closed-source App Store apps.
 
 The components and their licenses:
 

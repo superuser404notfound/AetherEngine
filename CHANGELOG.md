@@ -10,7 +10,14 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Changed
+
+- **FFmpeg comes from FFmpegBuild-SPM (FFmpegBuild#20, reported by @altaywtf).** A fresh clone of FFmpegBuild carries
+  every binary ever released, about 890 MB. The new package downloads the ZIPs of one release, about 90 MB, with the
+  same frameworks. **If your app lists FFmpegBuild itself, change that line to
+  `https://github.com/superuser404notfound/FFmpegBuild-SPM` and its `package:` name in the same step.** With both in the
+  graph SwiftPM refuses to resolve. Apps that only list AetherEngine have nothing to do. See
+  [installation.md › The FFmpeg package](docs/installation.md#the-ffmpeg-package).
 
 ## [7.87.0] - 2026-12-26
 
