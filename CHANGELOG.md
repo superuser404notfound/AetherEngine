@@ -78,6 +78,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **A slow seek reads the same on a Mac as on an Apple TV (AE#1459, reported and measured by @maximecmb).** At the seek
   deadline macOS measured the buffer from the target and compared it with the old picture. A forward seek then never
   read as starved and a backward one always did. Both are now measured from the picture on screen.
+- **tvOS: a paused session kept through a suspension finds its loopback server again (follow-up to AE#1373, by @Enf0).**
+  With `retainsVideoPipelineWhenBackgrounded` the player came back to a port that refused every connection (`-1004`),
+  because the check on return to the foreground only ran on iOS. The picture stood still until the stall recovery
+  replaced the server. tvOS now runs the same check, so the port is bound again before the viewer presses play.
 
 ## [7.87.0] - 2026-12-26
 
