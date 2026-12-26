@@ -16,9 +16,14 @@ struct HLSLiveIngestSessionConfigTests {
         private let listener: LoopbackListener
         private let playlistBody: Data
         private let segments: [Data]
+        /// Serves `/live.m3u8` by the number of times it was asked for, from 1.
+        private let livePlaylist: (@Sendable (Int) -> String)?
+        private let lock = NSLock()
+        private var liveRequests = 0
 
-        init?(segments: [Data]) {
+        init?(segments: [Data], livePlaylist: (@Sendable (Int) -> String)? = nil) {
             self.segments = segments
+            self.livePlaylist = livePlaylist
             var lines = [
                 "#EXTM3U",
                 "#EXT-X-VERSION:3",
@@ -79,6 +84,10 @@ struct HLSLiveIngestSessionConfigTests {
             if path == "/media.m3u8" {
                 body = playlistBody
                 contentType = "application/vnd.apple.mpegurl"
+            } else if path == "/live.m3u8", let livePlaylist {
+                let request = lock.withLock { liveRequests += 1; return liveRequests }
+                body = Data(livePlaylist(request).utf8)
+                contentType = "application/vnd.apple.mpegurl"
             } else if path.hasPrefix("/seg"), path.hasSuffix(".ts"),
                       let index = Int(path.dropFirst(4).dropLast(3)),
                       segments.indices.contains(index) {
@@ -91,7 +100,7 @@ struct HLSLiveIngestSessionConfigTests {
             }
 
             let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\n"
-                + (path == "/media.m3u8" ? "Set-Cookie: tune=active; Path=/\r\n" : "")
+                + (path.hasSuffix(".m3u8") ? "Set-Cookie: tune=active; Path=/\r\n" : "")
                 + "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
             _ = header.withCString { write(conn, $0, strlen($0)) }
             body.withUnsafeBytes { raw in
@@ -171,6 +180,27 @@ struct HLSLiveIngestSessionConfigTests {
         defer { plain.close() }
         #expect(plain.session.configuration.timeoutIntervalForRequest == 10)
         #expect(plain.session.configuration.timeoutIntervalForResource == 30)
+    }
+
+    /// PR #1470: 6.5 s and 1.6 s segments in turn, and the long one is listed only after three reads without
+    /// it. With a limit of one, the plain count ended the ingest at the second of them.
+    @Test("a short last segment does not end the feed while a long one is being written")
+    func shortLastSegmentKeepsTheFeed() async throws {
+        let segments = (0..<3).map(Self.makeTSSegment)
+        let origin = try #require(LoopbackHLSOrigin(segments: segments, livePlaylist: { request in
+            let listed = ["#EXTINF:6.5,", "seg0.ts", "#EXTINF:1.6,", "seg1.ts"]
+                + (request > 4 ? ["#EXTINF:6.5,", "seg2.ts"] : [])
+            return (["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:7", "#EXT-X-MEDIA-SEQUENCE:0"] + listed)
+                .joined(separator: "\n") + "\n"
+        }))
+        defer { origin.stop() }
+        let reader = HLSLiveIngestReader.$deadlinesForTesting.withValue(.init(stalledRefreshes: 1)) {
+            HLSLiveIngestReader(playlistURL: origin.url("/live.m3u8"))
+        }
+        defer { reader.close() }
+        let received = try await Self.drain(reader, expectedBytes: segments.reduce(0) { $0 + $1.count })
+        #expect(received == segments.reduce(Data(), +))
+        #expect(reader.terminalError == nil)
     }
 
     @Test("makeSharedSessionConfiguration sets connection headroom, cache policy, and timeouts")

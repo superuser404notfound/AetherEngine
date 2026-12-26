@@ -578,7 +578,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
         /// still wins where a test sets it.
         var slotWait: TimeInterval = HLSLiveIngestReader.budgetSlotWaitSeconds
         /// Playlist refreshes in a row without a new segment before the ingest ends as stalled. At
-        /// most 6 s apart, so this is a clock too.
+        /// most 6 s apart, so this is a clock too. Behind a segment shorter than the longest listed one it
+        /// takes more of them (`HLSPlaylistTracker.stallIsTerminal`).
         var stalledRefreshes: Int = 6
 
         static let shipped = Deadlines()

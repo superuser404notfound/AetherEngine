@@ -56,11 +56,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   of pictures refer to pictures a late joiner never received. When the channel is coded as single fields, FFmpeg draws
   them anyway and does not mark them. A live MPEG-2 session now starts with that keyframe, after each open and each
   flush. Covered by `LiveStartLeadingPicturesTests`.
-- **A short segment at the end of a live playlist no longer ends the feed.** The ingest reads the playlist again after half
-  of the last segment and gives up after a fixed number of reads without a new one. After a 1.6 s segment that limit was
-  over in 7 s, which is about how long the origin needs for the 6.5 s segment that follows. The ingest ended with
-  `ingestStalled` and the source was opened again, further behind the live edge. The limit now lasts as long as it does behind the longest listed segment. Covered by
-  `HLSPlaylistTrackerTests`.
+- **A short segment at the end of a live playlist no longer ends the feed (#1470, by @playovahq).** The ingest reads the
+  playlist again after half of the last segment and gives up after a fixed number of reads without a new one. After a
+  1.6 s segment that limit was over in 7 s, about as long as the origin needs for the 6.5 s segment that follows. The
+  ingest ended with `ingestStalled`, and the source was opened again further behind the live edge. The limit now lasts as
+  long as it does behind the longest listed segment.
 - **A source that fails to open no longer makes the TV switch modes (AE#1460, reported by @CHANTXU64).** After a
   failed first open the engine asked for SDR at 24 Hz before trying again, so the screen went black for a film that never
   started. It now waits until the second open has read the real format and frame rate, and asks for nothing when that
