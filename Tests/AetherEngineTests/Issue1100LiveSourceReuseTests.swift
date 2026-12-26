@@ -175,4 +175,28 @@ struct Issue1100LiveSourceReuseTests {
         #expect(targets.count >= 2)
         #expect(targets.allSatisfy { $0.contains("SessionID=101") }, "\(targets)")
     }
+
+    // MARK: - A sequential origin is opened once
+
+    /// The open sent a streaming GET whose bytes nothing read, and then the persistent connection that plays.
+    /// That second one joins a running feed, so a header sent only at the start (FLV, Matroska) was lost.
+    @Test("a live open of a sequential origin sends one request", .timeLimit(.minutes(3)))
+    func sequentialOriginOpensOnce() throws {
+        let origin = try #require(OneShotLiveOrigin(firstConnectionBytes: 64 << 20))
+        defer { origin.stop() }
+        let url = try #require(URL(string: "http://127.0.0.1:\(origin.port)/live"))
+        let reader = AVIOReader(url: url, label: "live-seq-once", prefetchEnabled: true, isLive: true, sequentialOnly: true)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        var bytes = [UInt8](repeating: 0, count: 64 * 1024)
+        var total = 0
+        while total < 1 << 20 {
+            let n = bytes.withUnsafeMutableBufferPointer { reader.read(into: $0.baseAddress!, size: Int32($0.count)) }
+            #expect(n > 0)
+            guard n > 0 else { break }
+            total += Int(n)
+        }
+        #expect(origin.targets == ["/live"])
+    }
 }

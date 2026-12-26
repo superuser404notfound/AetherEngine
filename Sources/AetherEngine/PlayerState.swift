@@ -1360,7 +1360,8 @@ public struct LoadOptions: Sendable, Equatable {
     /// non-seekable, so byte seeking is unavailable and a dropped connection surfaces as a read
     /// error (EOF would read as end-of-media) for the host to re-request. FFmpeg's tail-read
     /// duration estimate is skipped with the rest of the ranged reads; pair with
-    /// `declaredDurationSeconds` on VOD or the load fails with `zeroDuration`. Default `false`.
+    /// `declaredDurationSeconds` on VOD or the load fails with `zeroDuration`. On a live load this
+    /// changes nothing: the live reader opens the source once and reconnects as for any other. Default `false`.
     public var sequentialOrigin: Bool = false
 
     /// Most requests the reader may have open against this source's origin at once, across every
