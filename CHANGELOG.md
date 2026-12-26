@@ -61,6 +61,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   1.6 s segment that limit was over in about 6 s, less than the origin needs for the 6.5 s segment that follows. The
   ingest ended with `ingestStalled`, and the source was opened again further behind the live edge. The limit now lasts as
   long as it does behind the longest listed segment.
+- **A seek in a playlist that is still growing keeps its target.** Such a playlist (`EVENT`, no `ENDLIST` yet) has no
+  duration, which the engine publishes as 0, and the seek was clamped to that 0: it landed at the start of the film.
+  Measured on an iPhone SE (2nd generation), where a seek to 9 s logged `began target=0.00`. The end of what the
+  playlist lists so far is the bound now, and `canSeek` no longer answers false there. Covered by
+  `TimelineOriginOptionTests`.
 - **A source that fails to open no longer makes the TV switch modes (AE#1460, reported by @CHANTXU64).** After a
   failed first open the engine asked for SDR at 24 Hz before trying again, so the screen went black for a film that never
   started. It now waits until the second open has read the real format and frame rate, and asks for nothing when that
