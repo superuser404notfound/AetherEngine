@@ -2061,10 +2061,10 @@ public final class AetherEngine: ObservableObject {
     var rendererAudioActivationForTesting: (@MainActor () -> Void)?
     /// AE#1110: the same for the native path's activation after its play gate.
     var nativeAudioActivationForTesting: (@MainActor () -> Void)?
-    /// AE#800: runs inside the play gate after its own wait, standing in for a panel that takes its
-    /// time to switch. The display criteria cannot be driven on macOS.
     /// Told of every criteria write a load makes, on every platform (AE#1460).
     var displayCriteriaWriteForTesting: (@MainActor (VideoFormat, Double?) -> Void)?
+    /// AE#800: runs inside the play gate after its own wait, standing in for a panel that takes its
+    /// time to switch. The display criteria cannot be driven on macOS.
     var playGateHoldForTesting: (@MainActor () async -> Void)?
     /// AE#628: lets a test drive the drain tick with a real decoder but no playback session.
     var subtitleDrainDecoderFactoryForTesting: ((Int32) -> EmbeddedSubtitleDecoder?)?
@@ -7020,7 +7020,9 @@ public final class AetherEngine: ObservableObject {
         var pictureKnown = probeOpened
         func writeDisplayCriteria(besideLoad: Bool, ownsProbe: Bool) async throws {
             let codecTag: FourCharCode? = detectedDVProfile ? 0x64766831 : nil
+            #if DEBUG
             displayCriteriaWriteForTesting?(effectiveFormat, snappedRate)
+            #endif
             switch displayCriteria.apply(
                 format: effectiveFormat,
                 frameRate: snappedRate,
