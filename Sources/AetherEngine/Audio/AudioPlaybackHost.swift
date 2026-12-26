@@ -244,6 +244,10 @@ final class AudioPlaybackHost {
         #endif
         if case .bitstream = made.route { self.audioOutput?.keepsBurstsAcrossPause = true }
         self.audioOutput?.volume = volume
+        if made.route == .pcm {
+            audioOutput?.allowVarispeed()
+            audioOutput?.setVarispeed(Double(varispeed))
+        }
 
         if let start = startPosition, start.isFinite, start > 0 {
             // #254: same off-main, deadline-bounded reposition the transport seek uses. One of several
@@ -561,6 +565,14 @@ final class AudioPlaybackHost {
     var volume: Float = 1.0 {
         didSet { audioOutput?.volume = volume }
     }
+
+    /// The speed whose pitch follows, on top of `rate` (`AudioOutput.setVarispeed`). Held here because the
+    /// engine sets it before `load()` builds an output.
+    var varispeed: Float = 1 {
+        didSet { audioOutput?.setVarispeed(Double(varispeed)) }
+    }
+    /// Only decoded PCM can be resampled. nil until `load()` knows the route.
+    var supportsVarispeed: Bool? { audioOutput == nil ? nil : audioRoute == .pcm }
 
     // MARK: - Demux loop
 

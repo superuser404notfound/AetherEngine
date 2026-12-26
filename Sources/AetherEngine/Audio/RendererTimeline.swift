@@ -15,6 +15,8 @@ import CoreMedia
 /// The origin latches at the session's first stamp, from whichever of the clock anchor, the first
 /// audio buffer and the first video frame comes first, and holds for the whole session: buffers
 /// already queued keep the stamps they were given, so it can never move under them.
+///
+/// Varispeed bends the axis on top: while it runs, a second of the renderers is `factor` seconds of the source.
 final class RendererTimeline: @unchecked Sendable {
 
     private let lock = NSLock()
@@ -32,19 +34,20 @@ final class RendererTimeline: @unchecked Sendable {
     func rendererTime(forSource time: CMTime) -> CMTime {
         guard time.isNumeric else { return time }
         let offset = latchedOffset(firstSourceSeconds: CMTimeGetSeconds(time))
-        return offset == .zero ? time : CMTimeSubtract(time, offset)
+        return bent(offset == .zero ? time : CMTimeSubtract(time, offset))
     }
 
     /// The source time for a renderer stamp or clock reading. Never latches: a read before the first
     /// stamp has no origin to apply.
     func sourceTime(forRenderer time: CMTime) -> CMTime {
+        let time = unbent(time)
         guard time.isNumeric, let origin, origin != 0 else { return time }
         return CMTimeAdd(time, Self.cmTime(origin))
     }
 
     /// The source time for a renderer stamp in seconds, the counterpart for lines that only log.
     func sourceSeconds(forRenderer seconds: Double) -> Double {
-        seconds + (origin ?? 0)
+        unbent(CMTime(seconds: seconds, preferredTimescale: 90000)).seconds + (origin ?? 0)
     }
 
     /// Offset to subtract from every stamp in a sample buffer, latching the origin from its first
@@ -76,6 +79,63 @@ final class RendererTimeline: @unchecked Sendable {
                 category: .swPlayback)
         }
         return origin == 0 ? .zero : Self.cmTime(origin)
+    }
+
+    // MARK: - Varispeed
+
+    /// From `renderer` on, the sound of `unbent` (the renderer time it had without varispeed) plays at
+    /// `factor`. One per change of speed, and they join up.
+    private struct Bend {
+        let renderer: Double
+        let unbent: Double
+        let factor: Double
+    }
+    private var bends: [Bend] = []
+
+    /// The varispeed stage stamped the sound of `unbent` at `renderer`, `now` being the clock.
+    func bend(at renderer: Double, unbent: Double, factor: Double, now: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        if bends.isEmpty { bends = [Bend(renderer: 0, unbent: 0, factor: 1)] }
+        let played = bends.prefix { $0.renderer <= now }.count
+        bends.removeFirst(max(0, played - 1))
+        // A second engage throws away queued sound that had already bent the axis ahead of the clock.
+        bends.removeAll { $0.renderer > now && $0.renderer >= renderer }
+        if let last = bends.last, last.factor == factor,
+           abs(last.unbent + (renderer - last.renderer) * factor - unbent) < 0.0005 { return }
+        bends.append(Bend(renderer: renderer, unbent: unbent, factor: factor))
+    }
+
+    #if DEBUG
+    /// The varispeed of the sound that plays at a renderer time, and where it started.
+    func varispeed(atRenderer seconds: Double) -> (factor: Double, since: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        return bends.last { $0.renderer <= seconds }.map { ($0.factor, $0.renderer) } ?? (1, 0)
+    }
+    #endif
+
+    /// The queue the bends described is gone.
+    func straighten() {
+        lock.lock()
+        bends.removeAll()
+        lock.unlock()
+    }
+
+    func unbent(_ time: CMTime) -> CMTime {
+        lock.lock()
+        defer { lock.unlock() }
+        let seconds = time.seconds
+        guard time.isNumeric, let bend = bends.last(where: { $0.renderer <= seconds }) ?? bends.first else { return time }
+        return Self.cmTime(bend.unbent + (seconds - bend.renderer) * bend.factor)
+    }
+
+    private func bent(_ time: CMTime) -> CMTime {
+        lock.lock()
+        defer { lock.unlock() }
+        let seconds = time.seconds
+        guard time.isNumeric, let bend = bends.last(where: { $0.unbent <= seconds }) ?? bends.first else { return time }
+        return Self.cmTime(bend.renderer + (seconds - bend.unbent) / bend.factor)
     }
 
     static func cmTime(_ seconds: Double) -> CMTime {
