@@ -296,6 +296,7 @@ Notes:
 | `ContentRange.swift` | One parser for a `Content-Range: bytes first-last/total` value, used by every ranged reader so they agree on case, order and the total (audit DMX-R202). |
 | `CustomIOReaderBridge.swift` | Bridges a host-supplied `IOReader` into `avio_alloc_context` read / seek callbacks, with the same read deadline and reversible read abort as `AVIOReader`, so bounded seeks also bound (and unwedge) disc-adapter sources. |
 | `FragmentedLiveIndexTrim.swift` | Keeps the `mp4` demuxer's index bounded on an endless fMP4 stream: at a segment end the source reports, with the AVIO buffer consumed, the byte position is set to 0 and the demuxer drops its index. |
+| `LiveMP4BoxFollower.swift` | Follows the top-level boxes of a live MP4 body over HTTP, so each read ends at a box and the end of an `mdat` is known to the index trim. |
 | `FragmentedMP4RandomAccess.swift` | A fragmented MP4's video random-access points from its `mfra`, read before the open so the demuxer can index the file lazily, and the check that puts them on the index axis. |
 | `Demuxer.swift` | libavformat wrapper: seek, bounded seek, byte-estimate positioning fallback, per-open probe budgets. See note. |
 | `Demuxer+MatroskaClusterSeek.swift` | AE#1320: time seeks in a Matroska file whose Cues are missing or stop short of the target. Lands on a cluster just before it, or on the last keyframe before it. |

@@ -17,7 +17,7 @@ import AetherLibavcodec
 struct SourceVideoIdentityTests {
 
     /// 0.1s of black H.264 in MP4, reused from the Atmos fixtures rather than embedding a second copy.
-    private static func h264MP4() -> Data {
+    static func h264MP4() -> Data {
         guard let data = Data(base64Encoded: AtmosDetectionProbeIntegrationTests.videoOnlyBase64,
                               options: .ignoreUnknownCharacters) else {
             Issue.record("failed to decode embedded base64 fixture")

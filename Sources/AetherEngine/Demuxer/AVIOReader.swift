@@ -38,7 +38,7 @@ struct NetworkPhaseGate {
     }
 }
 
-final class AVIOReader: AVIOProvider, @unchecked Sendable {
+final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecked Sendable {
 
     let url: URL
     /// The host declared that this origin takes one request at a time.
@@ -1965,6 +1965,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                Self.bodyBeginsWithMPEGTS(openPrefix) {
                 noteOpenedLiveMPEGTSPrefix(true)
             }
+            liveBodyIsMP4 = isLive && gotData && Self.bodyBeginsWithMP4(openPrefix)
             if !isLive, routesDiscMediaType, gotData {
                 let contentType = openResponseContentType
                 var discPrefix: [UInt8] = []
@@ -2165,9 +2166,28 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // parses an index it can never rewind to, and every sample read then dies with "partial
         // file" / zero produced packets. Non-seekable pb makes moov-at-end fail cleanly at open
         // and keeps faststart files on honest sequential reads.
-        if !isLive, isStreaming, let ctx = context {
+        // A live MP4 has the same trap with no end to it: a pb that claims to seek makes the mov demuxer
+        // skip every `mdat` to look for the next box, so on a feed that never ends the open never returns.
+        if (!isLive && isStreaming) || liveBodyIsMP4, let ctx = context {
             ctx.pointee.seekable = 0
         }
+    }
+
+    /// Set at open. Such a feed is read on one connection: MP4 has no sync byte to find again, so the bytes
+    /// of another connection cannot be appended. When this one ends, the read fails and the live reopen
+    /// starts over with the new connection's own `moov`.
+    private(set) var liveBodyIsMP4 = false
+    /// Demux thread only.
+    private var liveMP4Boxes = LiveMP4BoxFollower()
+    var deliveredUpToSegmentBoundary: Bool { liveBodyIsMP4 && liveMP4Boxes.endedOnMediaData }
+
+    private func endLiveMP4Feed(at offset: Int64, reason: String) {
+        EngineLog.emit("[AVIOReader] \(label) live MP4 connection \(reason) at offset \(offset); not continued on another one [live source lost]", category: .demux)
+        emitNetworkPhase(.exhausted)
+    }
+
+    static func bodyBeginsWithMP4(_ prefix: [UInt8]) -> Bool {
+        prefix.count >= 8 && prefix[4..<8].elementsEqual("ftyp".utf8)
     }
 
     /// Wait for the persistent connection's first window bytes within the open policy. The response
@@ -2907,7 +2927,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         guard !isClosed else { return -1 }
         if isReadInterrupted { return FFmpegErr.exit }
         if readDeadlinePassedOrAborted { readDeadlineFired = true; return -1 }
-        guard let allowed = readByteBudget.allowance(size) else { return -1 }
+        guard var allowed = readByteBudget.allowance(size) else { return -1 }
+        if liveBodyIsMP4 { allowed = liveMP4Boxes.readLimit(allowed) }
         // Check usePersistentReader before isStreaming: live feeds without
         // Content-Length must use the reconnect-capable persistent path.
         let n: Int32
@@ -2915,6 +2936,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         else if isStreaming { n = readStreaming(into: buf, size: allowed) }
         else { n = readSeekable(into: buf, size: allowed) }
         if n > 0 {
+            if liveBodyIsMP4 { liveMP4Boxes.consumed(UnsafeBufferPointer(start: buf, count: Int(n))) }
             // Include reads served from a retained span or detour, outside the window lock.
             sourceByteStore?.noteReadPosition(storeReaderID, offset: position)
             applyThrottle(deliveredBytes: Int(n))
@@ -3283,6 +3305,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 return totalRead > 0 ? Int32(totalRead) : FFmpegErr.eof
             }
 
+            // Ahead of every branch below that connects again, whatever ended this connection.
+            if liveBodyIsMP4, connEnded || activeTransfer == nil, !windowCanServe {
+                let offset = position
+                winCond.unlock()
+                endLiveMP4Feed(at: offset, reason: "ended")
+                return totalRead > 0 ? Int32(totalRead) : FFmpegErr.eio
+            }
+
             // #220: `connEndedByBackpressure` is excluded on purpose. This reconnects at the
             // READ position, which resets winStart and drops the window, so a backpressure
             // end would re-fetch up to winHighWater of already-resident bytes on every
@@ -3495,7 +3525,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 let frontier = winStart + Int64(window.count)
                 // A side reader that gave up on a one-request origin has nothing to refill
                 // from; a seek plans again.
-                if activeTransfer == nil, undrained <= Self.winLowWater, !storeOnlyGaveUp,
+                if activeTransfer == nil, undrained <= Self.winLowWater, !storeOnlyGaveUp, !liveBodyIsMP4,
                    isLive || fileSize <= 0 || frontier < fileSize {
                     // A live source that closed a connection itself after real data ended it on
                     // plan. Charged here, a reader that lagged its source logged every such end as a
@@ -3640,6 +3670,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 // stall. Its feed ends by itself when the playback reader will not bring the bytes.
                 if !signaled, waitsForPlayback { continue }
                 if !signaled {
+                    if liveBodyIsMP4 {
+                        endLiveMP4Feed(at: frontier, reason: "stalled")
+                        return totalRead > 0 ? Int32(totalRead) : FFmpegErr.eio
+                    }
                     if recordReconnectAndShouldGiveUp() {
                         EngineLog.emit("[AVIOReader] \(label) stall gave up at offset \(frontier) (\(unproductiveReconnects) unproductive)\(isLive ? " [live source lost]" : "")", category: .demux)
                         emitNetworkPhase(.exhausted)   // ladder spent; the reopen owns recovery, the source is still down (#410)

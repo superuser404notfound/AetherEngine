@@ -1501,6 +1501,10 @@ public final class Demuxer: @unchecked Sendable {
         reportOpenStage(.containerOpened)   // #361
         do {
             declareDiscSubpictureStreams(ctxPtr!)
+            if isLive, let reader = provider as? AVIOReader {
+                try refuseWholeMP4OnLive(ctxPtr!)
+                if reader.liveBodyIsMP4, isFragmentedMP4Container { fragmentedSegmentSource = reader }
+            }
             try probeStreams(ctxPtr!)
             try refuseEncryptedSamplesWithoutKey(ctxPtr!)
             try refuseKeysThatDoNotDecrypt(ctxPtr!)
@@ -1529,6 +1533,19 @@ public final class Demuxer: @unchecked Sendable {
         applyUntaggedVideoColor()
         applyStandardDefinitionColor()
         applyStandardGamutTransfer()
+    }
+
+    /// A live MP4 is a run of fragments, and its `moov` lists no samples. One that lists them describes a
+    /// finite file: a feed that carries such files back to back opens, plays the first and then reads on
+    /// without another packet. Refusing it at the open lets the host try its next route at once.
+    private func refuseWholeMP4OnLive(_ ctx: UnsafeMutablePointer<AVFormatContext>) throws {
+        guard isFragmentedMP4Container else { return }
+        for index in 0..<Int(ctx.pointee.nb_streams) {
+            guard let stream = ctx.pointee.streams[index], stream.pointee.nb_frames > 0 else { continue }
+            EngineLog.emit("[Demuxer] live MP4 whose moov lists \(stream.pointee.nb_frames) samples is a finite file; refused",
+                           category: .demux)
+            throw DemuxerError.openFailed(code: FFmpegErr.invalidData)
+        }
     }
 
     /// AE#585: bracket the host's bounded index pass (the cue prewarm and the cursor reset that
