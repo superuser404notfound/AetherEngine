@@ -97,9 +97,41 @@ final class AudioOutput: @unchecked Sendable {
         return rate == commandedRate
     }
 
+    /// Where and when the last command anchored the clock, on the renderer axis. Guarded by `lock`, nil
+    /// while a bitstream pause picks the stopping point itself.
+    private var clockAnchor: (time: CMTime, at: CFTimeInterval)?
+
+    /// The renderer time a command that keeps the position has to continue from. The synchronizer takes an
+    /// anchor over asynchronously, like its rate: read a millisecond after a seek it can still name the
+    /// position before it, and a pause or a play that wrote that back undid the seek. Called with `lock` held.
+    private func clockTimeLocked() -> CMTime {
+        #if DEBUG
+        let read = clockReadForTesting?() ?? synchronizer.currentTime()
+        #else
+        let read = synchronizer.currentTime()
+        #endif
+        guard let clockAnchor else { return read }
+        return Self.clockTime(read: read, anchor: clockAnchor.time, rate: commandedRate,
+                              elapsed: CACurrentMediaTime() - clockAnchor.at)
+    }
+
+    /// `read`, unless the clock cannot be there yet: a stopped clock stands on its anchor, and one that was
+    /// just started is between the anchor and what its rate covers. Past `anchorSettles` the read is right.
+    static func clockTime(read: CMTime, anchor: CMTime, rate: Float, elapsed: Double) -> CMTime {
+        guard anchor.isNumeric else { return read }
+        if rate == 0 { return anchor }
+        guard elapsed < anchorSettles, read.isNumeric else { return read }
+        let moved = CMTimeSubtract(read, anchor).seconds
+        return moved < -anchorSlack || moved > Double(rate) * elapsed + anchorSlack ? anchor : read
+    }
+
+    static let anchorSettles = 1.0
+    static let anchorSlack = 0.05
+
     /// Every rate write goes through here. Called with `lock` held.
     private func commandRate(_ rate: Float, time: CMTime, atHostTime host: CMTime? = nil) {
         commandedRate = rate
+        clockAnchor = (time, CACurrentMediaTime())
         if _keepsBurstsAcrossPause { applyVolumeLocked() }
         if let host {
             synchronizer.setRate(rate, time: time, atHostTime: host)
@@ -437,7 +469,7 @@ final class AudioOutput: @unchecked Sendable {
                            + "(host transport disabled, bitstream: queue cut first)", category: .swPlayback)
             return
         }
-        let at = synchronizer.currentTime()
+        let at = clockTimeLocked()
         let sourceSeconds = timeline.sourceSeconds(forRenderer: at.seconds)
         // Unconditional: `synchronizer.rate` reads back asynchronously, and a start issued just
         // before this can still read 0 here. Skipping the stop on that read let it commit later.
@@ -463,7 +495,10 @@ final class AudioOutput: @unchecked Sendable {
         // landed while paused anchors at rate 0 and never asks the gate, so the play that follows
         // would otherwise start it with nothing queued.
         if rate > 0, synchronizer.rate == 0, videoPrerollSatisfied?(currentTime.seconds) != nil {
-            seekClock(to: currentTime, rate: rate, ifRevision: revision)
+            lock.lock()
+            let from = timeline.sourceTime(forRenderer: clockTimeLocked())
+            lock.unlock()
+            seekClock(to: from, rate: rate, ifRevision: revision)
             return
         }
         lock.lock()
@@ -480,7 +515,7 @@ final class AudioOutput: @unchecked Sendable {
                            + "(bitstream: queue cleared first)", category: .swPlayback)
             return
         }
-        let at = synchronizer.currentTime()
+        let at = clockTimeLocked()
         let sourceSeconds = timeline.sourceSeconds(forRenderer: at.seconds)
         commandRate(rate, time: at)
         lock.unlock()
@@ -499,7 +534,7 @@ final class AudioOutput: @unchecked Sendable {
                            + "(bitstream: queue cleared first)", category: .swPlayback)
             return
         }
-        let at = synchronizer.currentTime()
+        let at = clockTimeLocked()
         let sourceSeconds = timeline.sourceSeconds(forRenderer: at.seconds)
         commandRate(0.0, time: at)
         lock.unlock()
@@ -513,7 +548,7 @@ final class AudioOutput: @unchecked Sendable {
         lock.lock()
         _clockCommandRevision &+= 1
         endPreroll()
-        let now = timeline.sourceTime(forRenderer: synchronizer.currentTime())
+        let now = timeline.sourceTime(forRenderer: clockTimeLocked())
         let seconds = SoftwareEndOfMediaClock.parkSeconds(clockSeconds: CMTimeGetSeconds(now), notAfter: latest)
         let at = seconds.map { CMTime(seconds: $0, preferredTimescale: 90000) } ?? now
         commandRate(0.0, time: timeline.rendererTime(forSource: at))
@@ -691,12 +726,15 @@ final class AudioOutput: @unchecked Sendable {
     /// while one is under way joins it and takes over its revision, so a play in between does not keep
     /// the clock running past the newer pause.
     private func pauseKeepingBurstsLocked() -> CMTime {
-        commandedRate = 0
         if burstPause != nil {
+            commandedRate = 0
+            clockAnchor = nil
             burstPause!.revision = _clockCommandRevision
             return burstPause!.cut
         }
-        let now = synchronizer.currentTime()
+        let now = clockTimeLocked()
+        commandedRate = 0
+        clockAnchor = nil
         let earliest = CMTimeAdd(now, CMTime(seconds: Self.burstCutLead, preferredTimescale: 48_000))
         let cut = deliveredBursts.first { CMSampleBufferGetPresentationTimeStamp($0) >= earliest }
             .map(CMSampleBufferGetPresentationTimeStamp) ?? earliest
@@ -711,7 +749,11 @@ final class AudioOutput: @unchecked Sendable {
             EngineLog.emit("[AudioOutput] bitstream pause: queue cut \(String(format: "%.0f", lead * 1000)) ms ahead "
                            + (flushed ? "done" : "REFUSED (already rendered)"), category: .swPlayback)
         }
+        #if DEBUG
+        let wait = burstPauseWaitForTesting ?? lead + 0.03
+        #else
         let wait = lead + 0.03
+        #endif
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) { [weak self] in
             self?.stopClockForBurstPause(epoch: epoch)
         }
@@ -734,7 +776,10 @@ final class AudioOutput: @unchecked Sendable {
         guard epoch == _epoch, let pause = burstPause else { return }
         let stopAt = synchronizer.currentTime()
         // A play that came in the meantime keeps the clock running.
-        if pause.revision == _clockCommandRevision { synchronizer.setRate(0, time: stopAt) }
+        if pause.revision == _clockCommandRevision {
+            synchronizer.setRate(0, time: stopAt)
+            clockAnchor = (stopAt, CACurrentMediaTime())
+        }
         burstPause!.stoppedAt = stopAt
         if pause.cutDone != nil { finishBurstPauseLocked(stopAt: stopAt); return }
         // A flush that never answers must not hold the feeder's buffers for good: past this wait the
@@ -894,6 +939,19 @@ final class AudioOutput: @unchecked Sendable {
     }
 
     #if DEBUG
+    /// Test-only: stands in for the synchronizer's late answer, which macOS does not give on demand.
+    var clockReadForTesting: (() -> CMTime)?
+
+    /// Test-only: seconds a bitstream pause waits before it stops the clock. Set before use.
+    var burstPauseWaitForTesting: Double?
+
+    /// Test-only: where the last command anchored the clock.
+    var clockAnchorSecondsForTesting: Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        return clockAnchor?.time.seconds
+    }
+
     /// Test-only: runs inside `enqueue`'s locked section, right after the renderer took the buffer, which
     /// is where a renderer that posts its notifications from inside `enqueue` would post them.
     var afterRendererEnqueueForTesting: (@Sendable () -> Void)?
