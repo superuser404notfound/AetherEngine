@@ -26,10 +26,11 @@ final class MovTextSampleBuilderTests: XCTestCase {
     /// Audit SUB-1: stripping this cue block by block took 525 s on an M-series Mac; one pass, 0.15 s.
     func test_sanitize_isLinearOnAHostileCueOfManySmallBlocks() {
         let hostile = String(repeating: "{\\1c&H00FF00&}x", count: 200_000)
-        let started = Date()
+        let started = threadCPUSeconds()
         let clean = MovTextSampleBuilder.sanitize(hostile)
+        let spent = threadCPUSeconds() - started
         XCTAssertEqual(clean.count, 200_000)
         XCTAssertTrue(clean.allSatisfy { $0 == "x" })
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2.0)
+        XCTAssertLessThan(spent, 2.0)
     }
 }

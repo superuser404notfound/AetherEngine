@@ -32,8 +32,16 @@ struct ReaderNetworkBytesAreCountedPerLabelTests {
         }
         #expect(read == size)
 
-        let counted = SourceReaderByteLedger.shared.snapshot()[String(label)]?.network ?? 0
-        #expect(counted == reader.cumulativeBytesFetched)
+        // The reader may still be fetching. Its own count, read on both sides, says when nothing came between.
+        var counted: Int64 = 0
+        var fetched: Int64 = -1
+        for _ in 0..<500 {
+            fetched = reader.cumulativeBytesFetched
+            counted = SourceReaderByteLedger.shared.snapshot()[String(label)]?.network ?? 0
+            if counted == fetched, reader.cumulativeBytesFetched == fetched { break }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        #expect(counted == fetched)
         #expect(counted >= Int64(size))
         // The reader can only count what arrived, and everything that arrived was written by the origin.
         #expect(counted <= Int64(origin.servedByteCount))

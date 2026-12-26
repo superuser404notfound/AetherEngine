@@ -419,13 +419,16 @@ struct ResolvedURLInvalidationTests {
         }
         #expect(got == target, "read stopped at \(got) of \(target); the cut was terminal")
 
+        // The bytes the origin sent last can be lost with the connection, so the log says where the reader
+        // went on, not the origin's own count.
+        let tailStart = totalSize - Int64(AVIOReader.tailPrefetchBytes)
+        let healAt = try #require(cdn.requestLog.map(\.start).first { $0 > 0 && $0 < tailStart })
+        #expect(healAt <= cutAfter - Int64(AVIOReader.rangeCheckBytes))
         // The refused attempt against the pin plus the healed one, both at the cut offset.
-        let attemptsAtTheCut = cdn.requestLog.filter { $0.start == cutAfter - Int64(AVIOReader.rangeCheckBytes) }.count
+        let attemptsAtTheCut = cdn.requestLog.filter { $0.start == healAt }.count
         #expect(attemptsAtTheCut == 2,
                 "expected one refusal, then the re-resolved attempt, got \(attemptsAtTheCut): \(cdn.requestLog)")
         // The open's speculative tail fetch may mint its lease after the fault began; it is not a heal.
-        let healAt = cutAfter - Int64(AVIOReader.rangeCheckBytes)
-        let tailStart = totalSize - Int64(AVIOReader.tailPrefetchBytes)
         let lateMints = leases.offsetsMintedAfterFault
         #expect(lateMints.filter { $0 == healAt }.count == 1,
                 "healing must cost exactly one source resolve, spent \(lateMints): \(source.requestLog)")

@@ -184,12 +184,12 @@ struct HLSPlaylistHostileInputTests {
             let stamp = String(format: "2026-09-30T%02d:%02d:%02d.000Z", (second / 3600) % 24, (second / 60) % 60, second % 60)
             text += "#EXT-X-PROGRAM-DATE-TIME:\(stamp)\n#EXTINF:2.0,\nseg\(index).ts\n"
         }
-        let started = ContinuousClock.now
+        let started = threadCPUSeconds()
         let parsed = try HLSPlaylistParser.parse(text)
-        let elapsed = ContinuousClock.now - started
+        let elapsed = threadCPUSeconds() - started
         guard case .media(let media) = parsed else { Issue.record("not a media playlist"); return }
         #expect(media.segments.count == 7_200)
         #expect(media.segments.allSatisfy { $0.programDateTime != nil })
-        #expect(elapsed < .seconds(1), "took \(elapsed)")
+        #expect(elapsed < 1, "took \(elapsed) s of CPU")
     }
 }
