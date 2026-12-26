@@ -12,6 +12,13 @@ the public-API contract.
 
 The next release is a major (8.0.0), because an app that lists FFmpegBuild itself has to change that line.
 
+### Added
+
+- **Dolby bitstreams can go out without the receiver turning them down (asked for by FunnyBoy on Discord).** A Dolby
+  Digital or Dolby Digital Plus track names its dialogue level, and a receiver lowers it by up to 30 dB for that. With
+  `LoadOptions.audioBitstreamIgnoresDialnorm` the level goes out as -31, which lowers nothing. Off by default, and not
+  tried on a receiver yet. See [formats.md › Dialogue level](docs/formats.md#dialogue-level-dialnorm-of-dolby-bitstreams).
+
 ### Changed
 
 - **FFmpeg comes from FFmpegBuild-SPM (FFmpegBuild#20, reported by @altaywtf).** A fresh clone of FFmpegBuild carries

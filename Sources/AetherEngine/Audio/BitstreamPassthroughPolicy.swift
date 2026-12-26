@@ -37,6 +37,8 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
     var dtsHDOverHighBitRate = false
     /// DTS:X decodes unless it goes over eight channels (`LoadOptions.audioBitstreamDecodesDTSX`).
     var decodesDTSX = false
+    /// `LoadOptions.audioBitstreamIgnoresDialnorm`.
+    var ignoresDialnorm = false
     /// Remote IO gets its undocumented media clock property (`LoadOptions.audioBitstreamMediaClock`).
     var namesMediaClock = false
     /// Whether eight-channel transports may go at all. Without the media clock property they reach the

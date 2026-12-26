@@ -934,6 +934,13 @@ public struct LoadOptions: Sendable, Equatable {
     /// the profile the probe found, which misses some DTS:X tracks.
     public var audioBitstreamDecodesDTSX: Bool = false
 
+    /// tvOS, experimental: Dolby Digital and Dolby Digital Plus tracks under
+    /// `audioBitstreamPassthroughCodecs` go out with a dialogue level (dialnorm) of -31, so the receiver
+    /// does not turn them down. Off by default: tracks then differ in loudness as they were mastered. Decoded
+    /// Dolby tracks are not affected, no decoder here applies the level. An Atmos track can carry a check of
+    /// its own over the old value that cannot be redone, so a receiver may play it without Atmos.
+    public var audioBitstreamIgnoresDialnorm: Bool = false
+
     /// tvOS, experimental: names the HDMI output as the clock Remote IO runs on, through a Remote IO property
     /// Apple does not document (2024). Needs the `BitstreamMediaClock` package trait; without it the code is
     /// not compiled and this does nothing. App Store Review Guideline 2.5.1 allows public APIs only, so leave

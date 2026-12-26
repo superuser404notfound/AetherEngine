@@ -41,6 +41,8 @@ final class SpdifMuxer {
             }
         }
 
+        var carriesDolbyDialnorm: Bool { self == .ac3 || self == .eac3 }
+
         var channels: Int { self == .trueHD || self == .dtsHDHighBitRate ? 8 : 2 }
 
         func outputSampleRate(sourceSampleRate: Int) -> Int {
@@ -60,6 +62,9 @@ final class SpdifMuxer {
 
     let codec: Codec
     let outputSampleRate: Int
+    /// AC-3 and E-AC-3 only: the frames go out with a dialogue level of -31 (`DolbyDialnorm`).
+    private let ignoresDialnorm: Bool
+    private var loggedDialnorm = false
     /// Bytes per output frame: 16-bit samples across `codec.channels`.
     var bytesPerFrame: Int { codec.channels * 2 }
 
@@ -83,8 +88,9 @@ final class SpdifMuxer {
         return seconds
     }()
 
-    init(codec: Codec, codecpar source: UnsafePointer<AVCodecParameters>) throws {
+    init(codec: Codec, codecpar source: UnsafePointer<AVCodecParameters>, ignoresDialnorm: Bool = false) throws {
         self.codec = codec
+        self.ignoresDialnorm = ignoresDialnorm && codec.carriesDolbyDialnorm
         self.outputSampleRate = codec.outputSampleRate(sourceSampleRate: Int(source.pointee.sample_rate))
         guard let copy = avcodec_parameters_alloc() else { throw MuxError.noMuxer }
         guard avcodec_parameters_copy(copy, source) >= 0 else {
@@ -114,6 +120,16 @@ final class SpdifMuxer {
         // own input timing; a stamp in the wrong base only costs the generic monotonic checks, so drop it.
         copy.pointee.pts = Int64.min
         copy.pointee.dts = Int64.min
+        // The clone shares its bytes with the packet the audio tap still decodes.
+        if ignoresDialnorm, av_packet_make_writable(copy) >= 0, let data = copy.pointee.data {
+            let level = DolbyDialnorm.neutralize(UnsafeMutableBufferPointer(start: data, count: Int(copy.pointee.size)))
+            if !loggedDialnorm {
+                loggedDialnorm = true
+                EngineLog.emit("[Passthrough] \(codec) dialnorm "
+                               + (level.map { "-\($0) goes out as -\(DolbyDialnorm.unattenuated)" } ?? "not readable, left as it is"),
+                               category: .swPlayback)
+            }
+        }
         let status = av_write_frame(ctx, copy)
         guard status >= 0 else { throw MuxError.write(status) }
         avio_flush(ctx.pointee.pb)

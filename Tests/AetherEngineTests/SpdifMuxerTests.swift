@@ -71,6 +71,36 @@ struct SpdifMuxerTests {
         #expect(firstDifference == nil, "first differing byte at \(firstDifference ?? -1)")
     }
 
+    @Test("ignoring dialnorm changes the bursts and leaves the packet the audio tap decodes alone",
+          arguments: [("tone51.ac3", SpdifMuxer.Codec.ac3), ("joc.ec3", .eac3)])
+    func ignoresDialnorm(name: String, codec: SpdifMuxer.Codec) throws {
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(url: iecFixture(name))
+        let index = demuxer.audioStreamIndex
+        let stream = try #require(demuxer.stream(at: index))
+        let muxer = try SpdifMuxer(codec: codec, codecpar: stream.pointee.codecpar, ignoresDialnorm: true)
+        // Give each packet a level other than -31 first, whatever the fixture carries.
+        var bursts = 0
+        while let pkt = try demuxer.readPacket(), bursts < 4 {
+            var p: UnsafeMutablePointer<AVPacket>? = pkt
+            defer { trackedPacketFree(&p) }
+            guard pkt.pointee.stream_index == index, pkt.pointee.size > 16, let data = pkt.pointee.data else { continue }
+            #expect(av_packet_make_writable(pkt) >= 0)
+            // The last bit of the level in AC-3 5.1, the third one in E-AC-3.
+            let (position, bit): (Int, UInt8) = codec == .eac3 ? (5, 0x01) : (7, 0x08)
+            data[position] &= ~bit
+            let before = Array(UnsafeBufferPointer(start: pkt.pointee.data, count: Int(pkt.pointee.size)))
+            let burst = try muxer.write(pkt)
+            #expect(Array(UnsafeBufferPointer(start: pkt.pointee.data, count: Int(pkt.pointee.size))) == before)
+            guard !burst.isEmpty else { continue }
+            bursts += 1
+            // Behind the 8 byte preamble, as little-endian words.
+            #expect(burst[8 + (position ^ 1)] & bit == bit)
+        }
+        #expect(bursts == 4)
+    }
+
     @Test("a reset in the middle leaves only whole E-AC-3 bursts")
     func resetLeavesWholeBursts() throws {
         let demuxer = Demuxer()
