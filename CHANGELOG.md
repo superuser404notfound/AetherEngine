@@ -10,6 +10,10 @@ the public-API contract.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [7.87.0] - 2026-12-26
+
 ### Added
 
 - **`setLineArt(_:)` changes the Anime4K mode and size while playing (AE#1317, asked for by @LinkPass888).** No reload and
@@ -234,7 +238,6 @@ the public-API contract.
   server can take seconds to answer. These reads now run on a background queue and the load waits for them without
   blocking the app. An iOS load with AirPlay already active still makes two on the main actor. The `[Passthrough] output`
   log line now names ports by type, not by the name the user gave the device. See [Architecture › Audio route lines](docs/architecture-native.md#audio-route-lines).
-
 
 - **Software live: a source that skips a few seconds ahead plays on from the new point.** A provider that reconnects
   upstream resumes several seconds later with its clock moved on. Only jumps of 10 s or more were folded, so a shorter
