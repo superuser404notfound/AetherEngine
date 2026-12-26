@@ -65,17 +65,16 @@ extension AetherEngine {
                 if returnedFromBackground { Self.clearPanelRefusalOnForegroundReturn() }
                 self.backgroundActionOwed = false
                 self.noteVideoPresentationToHost()
-                // tvOS has no willEnterForeground observer here; this clears it there (AE#1217).
                 DeinterlaceFilter.appInBackground = false
                 SubtitleFrameCompositor.appInBackground = false
             }
         }
         retainLifecycleObserver(fgObserver)
 
-        #if os(iOS)
-        // AE#1217: iOS reclaims the sockets of an app it suspends. The loopback server's listener then
-        // dies without a stop, and AVPlayer or an AirPlay receiver would be pointed at a dead port the
-        // moment the app is back. willEnterForeground comes before the external-playback edge.
+        // AE#1217: iOS and tvOS reclaim the sockets of an app they suspend. The loopback server's listener
+        // then dies without a stop, and AVPlayer or an AirPlay receiver would be pointed at a dead port the
+        // moment the app is back. On tvOS that is a paused session kept with
+        // `retainsVideoPipelineWhenBackgrounded`. willEnterForeground comes before the external-playback edge.
         let resumeObserver = nc.addObserver(
             forName: UIApplication.willEnterForegroundNotification,
             object: nil, queue: .main
@@ -85,7 +84,6 @@ extension AetherEngine {
             Task { @MainActor in self?.restoreServerAfterSuspension() }
         }
         retainLifecycleObserver(resumeObserver)
-        #endif
 
         // AE#597: mediaserverd can reset or be lost underneath a running process, and the platform
         // contract is that every audio and video object the process holds is invalid afterwards and

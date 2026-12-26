@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #endif
 
@@ -515,8 +515,8 @@ final class HLSLocalServer: @unchecked Sendable {
     /// Bumped by every start and stop, so an accept loop from an earlier start exits even when a
     /// later start has cleared `shouldStop` again.
     private var listenGeneration: UInt64 = 0
-    /// AE#1217: the accept loop of the current generation lost its listener without a stop. iOS
-    /// reclaims the sockets of an app it suspends, and the loop then exits on EBADF while `port` and
+    /// AE#1217: the accept loop of the current generation lost its listener without a stop. iOS and
+    /// tvOS reclaim the sockets of an app they suspend, and the loop then exits on EBADF while `port` and
     /// every URL still describe a live server. `ensureListening()` binds the same port again.
     private var listenerLost = false
     /// Every running server checks its own listener when the app comes back, the remote-HLS stand-in
@@ -784,7 +784,7 @@ final class HLSLocalServer: @unchecked Sendable {
 
     func start() throws {
         try bindAndListen(port: 0, rebindGeneration: nil)
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         let observer = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -898,8 +898,8 @@ final class HLSLocalServer: @unchecked Sendable {
         accepter.start()
     }
 
-    /// AE#1217: true when the server listens, after binding its port again if iOS reclaimed the
-    /// listener while the app was suspended. False when it was stopped, never started, or the old port
+    /// AE#1217: true when the server listens, after binding its port again if iOS or tvOS reclaimed
+    /// the listener while the app was suspended. False when it was stopped, never started, or the old port
     /// could not be bound again; the caller then needs a new session. Cheap when nothing was lost.
     @discardableResult
     func ensureListening() -> Bool {
