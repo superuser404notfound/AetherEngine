@@ -157,27 +157,29 @@ struct VarispeedTests {
         try await waitFor { output.currentTimeSeconds > 0.2 }
 
         output.setVarispeed(0.5)
-        try await waitFor { output.varispeedPlaying.factor == 0.5 }
+        try await waitFor { output.varispeedPlaying == 0.5 }
         try await waitUntil(output, runsAt: 0.5)
 
         output.setVarispeed(1)
-        try await waitFor { output.varispeedPlaying.factor == 1 }
+        try await waitFor { output.varispeedPlaying == 1 }
         try await waitUntil(output, runsAt: 1)
 
-        // Grabbed again once the sound is seconds ahead of the renderers' clock: heard at once all the same.
+        // Grabbed again once the sound is 20 s ahead of the renderers' clock: heard at once all the same. Not after
+        // those 20 s, that is; a loaded machine took 3.
         output.setVarispeed(4)
-        try await waitFor { output.currentTimeSeconds > output.synchronizer.currentTime().seconds + 6 }
+        try await waitFor { output.currentTimeSeconds > output.synchronizer.currentTime().seconds + 20 }
         output.setVarispeed(1)
-        try await waitFor { output.varispeedPlaying.factor == 1 }
+        try await waitFor { output.varispeedPlaying == 1 }
+        let grabbed = output.synchronizer.currentTime().seconds
         output.setVarispeed(0.5)
-        try await waitFor { output.varispeedPlaying.factor == 0.5 }
-        #expect(output.varispeedPlaying.ahead < 2)
+        try await waitFor { output.varispeedPlaying == 0.5 }
+        #expect(output.synchronizer.currentTime().seconds < grabbed + 15)
 
         output.setVarispeed(2)
         output.flush()
         for buffer in try toneBuffers(seconds: 60, from: 30 * 48_000) { output.enqueue(sampleBuffer: buffer) }
         output.seekClock(to: CMTime(value: 30, timescale: 1), rate: 1)
-        try await waitFor { output.varispeedPlaying.factor == 2 }
+        try await waitFor { output.varispeedPlaying == 2 }
         try await waitUntil(output, runsAt: 2)
         #expect(output.currentTimeSeconds > 30)
     }
