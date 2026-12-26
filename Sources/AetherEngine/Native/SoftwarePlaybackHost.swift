@@ -2049,6 +2049,8 @@ final class SoftwarePlaybackHost {
                            category: .swPlayback)
         }
 
+        (videoDecoder as? SoftwareVideoDecoder)?.skipsPicturesBeforeFirstKeyframe = isLive
+
         let baseOnFrame: DecodedFrameHandler = { [weak self] pixelBuffer, pts, hdr10PlusData in
             guard let self else { return }
             // AE#491: a frame decoded from a pre-seek packet is not late, it is from somewhere else.
@@ -2094,6 +2096,7 @@ final class SoftwarePlaybackHost {
                 makeFallback: {
                     let decoder = SoftwareVideoDecoder()
                     decoder.deinterlaceConfig = self.deinterlaceConfig
+                    decoder.skipsPicturesBeforeFirstKeyframe = self.isLive
                     return decoder
                 },
                 stream: vStream,

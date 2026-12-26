@@ -715,6 +715,10 @@ Each path's tap reader belongs to that path (native, remote HLS, software). The 
 
 The native stream-copy path's live recovery (reconnect overlap, the replay boundary, playlist renewal) is in [architecture-native.md, Live sources](architecture-native.md#live-sources). The software host reuses the same replay guard and adds the rules below.
 
+### Pictures before the first keyframe
+
+A live source is joined wherever it is. In an open group of pictures, the pictures displayed just before the first keyframe refer to the group in front of it, which a late joiner never received. libavcodec leaves them out by itself, except for MPEG-2 coded as single fields: there it draws them as grey blocks and does not mark them as damaged. A live MPEG-2 session therefore shows nothing older than the first keyframe the decoder is fed, after each open and each flush (`skipsPicturesBeforeFirstKeyframe`). A seek target behind that keyframe still decides. Files start at their own first picture and are not affected.
+
 ### Timestamp jumps (the discontinuity fold)
 
 Live sources, and VOD sources that cannot seek, jump their timestamps at programme boundaries, ad breaks and recording chunks. The software host folds each jump away, so decoders, renderers, the DVR ring and the live edge all see one continuous timeline. Both the DVR reader and the combined demux loop do this through `LiveTimelineFold`.
