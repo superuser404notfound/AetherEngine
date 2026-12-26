@@ -2979,7 +2979,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // AE#1465. Peeked where the demuxer stands, before a resume seeks: the whole track is built one
             // way, and the probe has usually read these packets already.
             let eac3Blocks = codecID == AV_CODEC_ID_EAC3
-                ? EAC3ShortFrames.firstFrameBlocks(demuxer: audioDem, streamIndex: audioStreamIndex) : nil
+                ? EAC3ShortFrames.firstFrameBlocks(
+                    demuxer: audioDem, streamIndex: audioStreamIndex, isLive: isLiveSession) : nil
+            if codecID == AV_CODEC_ID_EAC3, eac3Blocks == nil {
+                EngineLog.emit(
+                    "[HLSVideoEngine] audio: no E-AC-3 syncframe near the start, block count unknown (AE#1465)",
+                    category: .session
+                )
+            }
             if let eac3Blocks, eac3Blocks < 6 {
                 bridgePreferred = true
                 EngineLog.emit(

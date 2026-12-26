@@ -36,6 +36,9 @@ struct Issue1122ResumeWarmTests {
         let boundary = try #require(RemoteHLSResumeWarm.target(
             startPosition: 12, playlist: media, playlistURL: Self.variantURL, variantCount: 1))
         #expect(boundary.index == 2, "a position on a boundary belongs to the segment that starts there")
+        let hairBefore = try #require(RemoteHLSResumeWarm.target(
+            startPosition: 11.9999, playlist: media, playlistURL: Self.variantURL, variantCount: 1))
+        #expect(hairBefore.index == 2, "the same segment RemoteHLSTimestampAnchor reads (AE#1463)")
     }
 
     @Test("Nothing to warm where the init request already lands right, or nothing is transcoded")

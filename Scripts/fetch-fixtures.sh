@@ -22,6 +22,7 @@
 #   cue-axis-bframes.mkv/.mp4     - one HEVC B-pyramid stream in both containers (AE#561)
 #   long-first-gop-{aac,pcm}.mkv  - 11 s first GOP, then 2 s GOPs; passthrough and bridged audio
 #   bridge-eac3-51.mkv            - 5.1 PCM in MKV, drives the EAC3 audio bridge (AE#561 follow-up)
+#   eac3-short-frames.mkv         - E-AC-3 5.1 with three blocks per syncframe (AE#1465)
 #   audio-tail.mkv                - 6 s of video, 70 s of audio, interleaved by time (AE#962)
 #   letterbox239.mp4              - a 2.39 picture with black bars painted into 640x360 (Sodalite#118)
 #
@@ -202,6 +203,16 @@ ffmpeg -hide_banner -loglevel error -y \
     -metadata:s:s:0 language=eng \
     "$FIXTURES_DIR/restart-witness-subs.mkv"
 rm -f "$SRT_TMP"
+
+# Above 1,024 kbps ffmpeg's encoder writes three blocks per syncframe
+# (Issue1465ShortEAC3FrameTests).
+echo "→ eac3-short-frames.mkv (E-AC-3 5.1 at 1344 kbps, 6s)"
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "testsrc2=duration=6:size=320x180:rate=24" \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=6" \
+    -c:v libx264 -preset veryfast -g 48 -pix_fmt yuv420p -b:v 200k \
+    -c:a eac3 -ac 6 -b:a 1344k -shortest \
+    "$FIXTURES_DIR/eac3-short-frames.mkv"
 
 # A/53 in-picture captions (#131, #259): US broadcast sources carry CEA-608 inside the
 # video as user_data_registered_itu_t_t35 SEI, and no encoder emits those from a synthetic

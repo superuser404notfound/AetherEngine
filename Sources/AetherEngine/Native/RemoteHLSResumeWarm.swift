@@ -36,6 +36,11 @@ enum RemoteHLSResumeWarm {
         let url: URL
     }
 
+    /// A start on a segment boundary can come out a hair before it (138 less a timeline origin of 0.0001, or
+    /// durations that sum to 138.00000001). AVPlayer asks for the later segment there, and asking for the
+    /// earlier one made Jellyfin restart its transcode (AE#1463). `RemoteHLSTimestampAnchor` uses it too.
+    static let boundaryTolerance = 0.01
+
     /// The segment AVPlayer's mount seek will ask for, or nil when asking for it first gains nothing.
     ///
     /// - A start at the head needs no warm: the init request already starts the job at segment 0.
@@ -45,7 +50,7 @@ enum RemoteHLSResumeWarm {
     ///   skips would start a second job on the server instead of saving one.
     ///
     /// The mount seek is exact (`toleranceBefore: .zero`), so the segment is the one whose span holds
-    /// the position, start inclusive.
+    /// the position, start inclusive, and a start just short of a boundary counts as on it.
     static func target(startPosition: Double?,
                        playlist: HLSMediaPlaylist,
                        playlistURL: URL,
@@ -55,7 +60,7 @@ enum RemoteHLSResumeWarm {
         var segmentStart = 0.0
         for (index, segment) in playlist.segments.enumerated() {
             let segmentEnd = segmentStart + segment.duration
-            if startPosition < segmentEnd {
+            if startPosition + boundaryTolerance < segmentEnd {
                 guard index > 0, segment.byteRange == nil,
                       let url = HLSPlaylistParser.resolve(uri: segment.uri, against: playlistURL)
                 else { return nil }

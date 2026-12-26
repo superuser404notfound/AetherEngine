@@ -932,7 +932,7 @@ Stream-copy exceptions:
 - **HE-AAC / HE-AACv2** stream-copy when the source carries an AudioSpecificConfig (any movie container), and bridge only without one (live ADTS / MPEG-TS, where a synthesized ASC would mis-signal SBR).
 - **LATM/LOAS-framed AAC** (DVB broadcast framing) always bridges.
 - **AAC whose AudioSpecificConfig says `channelConfiguration` 0** bridges (AE#1047). That value means the channel layout sits in a Program Config Element (PCE), which FFmpeg's AAC encoder writes for any layout without a standard number, such as 6.0. CoreMedia refuses the record and the item fails with `-11829` / `-12848`. Relabelling it with a standard number opens the item but plays silence, because the PCE's element order no longer matches. libavcodec reads the PCE, so the bridge plays it.
-- **E-AC-3 with short syncframes** bridges (AE#1465). A normal syncframe holds six audio blocks (1,536 samples), a short one holds one, two or three. fMP4 puts six blocks into one sample, so a short-frame track gets several syncframes per sample, and in an HLS stream Apple's decoder refuses that: the item fails with `-11855`. (AVPlayer plays the same track from an audio-only MP4, so that route is unchanged.) Every E-AC-3 track above 1,024 kbps at 48 kHz is built this way. The engine reads the first syncframe to find out. The bridge decodes the track, so Atmos objects in it are lost unless they are rendered.
+- **E-AC-3 with short syncframes** bridges (AE#1465). A normal syncframe holds six audio blocks (1,536 samples), a short one holds one, two or three. fMP4 puts six blocks into one sample, so a short-frame track gets several syncframes per sample, and in an HLS stream Apple's decoder refuses that: the item fails with `-11855`. (AVPlayer plays the same track from an audio-only MP4, so that route is unchanged.) A track above 1,024 kbps at 48 kHz is always built this way, unless it is split into a core and a dependent substream as on Blu-ray. The engine reads the first syncframe to find out. The bridge decodes the track, so Atmos objects in it are lost.
 - **FLAC whose `STREAMINFO` `min_blocksize` is below 192** bridges too (AE#764). CoreMedia drops a track that declares less, and hangs on frames smaller than the field claims, so such a stream cannot be copied. The bridge is bit-perfect for FLAC.
 - **FLAC in a layout CoreMedia would misplace** goes out as 24-bit PCM in its own layout, in either bridge mode (AE#1120). See [Layouts FLAC cannot label](#layouts-flac-cannot-label).
 - **Audio-only FLAC.** The same `min_blocksize` field sends an audio-only FLAC to the FFmpeg host instead of AVPlayer. So does any audio-only FLAC in the raw `flac` container, whose seeks CoreMedia misplaces (AE#946).
@@ -1305,7 +1305,7 @@ With `LoadOptions.nativeAudioTrackMenu` on, a stock `AVPlayerViewController` lis
 
 ### Dolby Atmos
 
-EAC3+JOC packets are stream-copied through the muxer untouched, on every output route.
+EAC3+JOC packets are stream-copied through the muxer untouched, on every output route. The one exception is a track with [short syncframes](#audio), which Apple's decoder refuses as a copy.
 
 AVPlayer reads the segment and recognises JOC (Joint Object Coding, the Atmos layer of E-AC-3) from the `dec3` box's ETSI TS 103 420 extension: `flag_ec3_extension_type_a = 1` followed by `complexity_index_type_a`, the object count. The height channels that a dependent substream adds are named by that substream's `chan_loc` bits. AVPlayer then lets the downstream renderer decide:
 

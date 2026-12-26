@@ -334,9 +334,9 @@ extension HLSVideoEngine {
                 }
             }
         } else if preferBridge && sourceIsAtmos && !shapes {
-            // EAC3+JOC always stream-copies; a pre-bridge decision is a codec-table bug.
+            // EAC3+JOC stream-copies unless its syncframes are short (AE#1465).
             EngineLog.emit(
-                "[HLSVideoEngine] WARNING: Atmos source pre-routed to FLAC bridge without stream-copy attempt, Atmos lost. Investigate the codec compatibility table.",
+                "[HLSVideoEngine] WARNING: Atmos source goes to the bridge without a stream-copy attempt, Atmos lost. Expected only for short E-AC-3 syncframes (AE#1465).",
                 category: .session
             )
         }
