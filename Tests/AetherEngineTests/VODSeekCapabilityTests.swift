@@ -43,6 +43,24 @@ struct VODSeekCapabilityTests {
         #expect(!engine.canSeek)
     }
 
+    @Test("without a duration canSeek follows the item's range on the remote HLS route only")
+    func canSeekWithoutADuration() throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        let host = NativeAVPlayerHost()
+        engine.nativeHost = host
+        engine.isSessionReady = true
+        engine.videoRoute = .remoteBypass
+        engine.duration = 0
+        engine.state = .playing
+        #expect(!engine.canSeek, "no range yet")
+        host.setSeekableRangeForTesting(start: 0, end: 60)
+        #expect(engine.canSeek)
+        engine.isSourceSeekable = true
+        engine.videoRoute = .loopback
+        #expect(!engine.canSeek)
+    }
+
     @Test("Native seek completion requires success and an actual landing")
     func completionValidation() {
         #expect(!NativeAVPlayerHost.seekCompletionReachedTarget(finished: true, actual: 14.99, target: 271.7))
