@@ -1340,11 +1340,12 @@ Where a seek lands:
 
 `setVarispeed(_:)` plays the sound faster or slower and lets the pitch follow, the way a turntable does (AE#1461). It multiplies with `setRate`, which keeps the pitch. 1 is off, and the factor is clamped to `varispeedRange`, 0.25 to 4.
 
-- **When to use which.** `setRate` is for a speed someone picks. Every change of it silences the renderer for 30 to 100 ms, so it cannot follow a hand. Varispeed resamples the sound ahead of the renderer and can change any number of times without a gap. Only the first change away from 1 costs about 100 ms of silence, because the renderer's queue has to go. Passing 1 on the way costs nothing; after a second at 1 the next change is a first one again.
+- **When to use which.** `setRate` is for a speed someone picks. Every change of it silences the renderer for 30 to 100 ms, so it cannot follow a hand. Varispeed resamples the sound ahead of the renderer and can change any number of times without a gap. Only the first change away from 1 costs silence, because the renderer's queue has to go: about 100 ms on a Mac, and the output latency of the route on top elsewhere (not measured on a device yet). Passing 1 on the way costs nothing; after a second at 1 the next change is a first one again.
 - **Delay.** A change is heard about 100 ms later, plus the output latency of the route.
 - **Where it applies.** `supportsVarispeed` is true for an audio-only session the engine decodes to PCM itself. It is false for video, for the audio-only files AVPlayer plays, and for object audio or bitstreams. There the factor is kept but nothing changes. Query it after load.
-- **Position.** `currentTime` follows the sound, so at 0.5 it moves half as fast.
-- **Lifetime.** The same as the rate's: it holds across pause, seek and the session's own rebuilds, and returns to 1 with a different source or `stop()`.
+- **Position.** `currentTime` follows the sound, so at 0.5 it moves half as fast. After a seek or in a network stall it stands still until there is sound again.
+- **High frequencies.** There is no low-pass filter in front of the resampler. Above 1, content above half the sample rate divided by the factor folds back: at 4 and 48 kHz that is everything above 6 kHz.
+- **Lifetime.** The same as the rate's: it holds across pause, seek and the session's own rebuilds, and returns to 1 when a different source is loaded or with `stop()`. A gapless join to a preloaded next item keeps it.
 - The Now Playing card shows the `setRate` speed only. A position that drifts from it is published again.
 
 ### Audio delay

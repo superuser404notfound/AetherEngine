@@ -10966,7 +10966,7 @@ public final class AetherEngine: ObservableObject {
     ///
     /// Made for a speed that moves all the time. `setRate` pauses the renderer's queue for every change, which
     /// is 30 to 100 ms of silence each; this one resamples ahead of the renderer, so after the first change from 1,
-    /// about 100 ms of silence, the speed can change any number of times without a gap, 1 included.
+    /// about 100 ms of silence plus the route's latency, the speed can change any number of times without a gap, 1 included.
     public func setVarispeed(_ factor: Float) {
         guard factor.isFinite else { return }
         desiredVarispeed = min(max(factor, Self.varispeedRange.lowerBound), Self.varispeedRange.upperBound)

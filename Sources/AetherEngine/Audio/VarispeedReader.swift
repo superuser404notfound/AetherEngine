@@ -41,7 +41,10 @@ struct VarispeedReader {
 
     mutating func append(_ buffer: CMSampleBuffer) {
         guard let format = Self.pcmFormat(of: buffer) else { return }
-        pieces.append(Piece(buffer: buffer, start: CMSampleBufferGetPresentationTimeStamp(buffer).seconds,
+        // Without a time of its own it goes on where the last one ended. As a NaN it would stop `drop` for good.
+        let stamp = CMSampleBufferGetPresentationTimeStamp(buffer)
+        guard let begin = stamp.isNumeric ? stamp.seconds : pieces.last?.end else { return }
+        pieces.append(Piece(buffer: buffer, start: begin,
                             frames: CMSampleBufferGetNumSamples(buffer), format: format))
         start(at: first)
     }

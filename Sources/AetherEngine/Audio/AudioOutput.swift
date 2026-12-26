@@ -1032,7 +1032,7 @@ final class AudioOutput: @unchecked Sendable {
     }
 
     /// Reads the sound at `factor` times its speed, pitch included, on top of the clock's own rate, which
-    /// keeps the pitch. The first change throws the renderer's queue away, about 100 ms of silence; the ones
+    /// keeps the pitch. The first change throws the renderer's queue away, about 100 ms of silence on a Mac; the ones
     /// after it, and the way back to 1, have no gap. After `varispeedSettle` at 1 the next one is a first again.
     func setVarispeed(_ factor: Double) {
         lock.lock()
@@ -1041,6 +1041,8 @@ final class AudioOutput: @unchecked Sendable {
         varispeed = factor
         guard varispeedStage == .bypassed || varispeedStage == .straight else { return }
         varispeedStage = .engaging
+        // Before the queue goes: a play in the meantime would wait for an empty renderer for good.
+        synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
         #if DEBUG
         varispeedEngagements += 1
         #endif
@@ -1048,6 +1050,11 @@ final class AudioOutput: @unchecked Sendable {
         // A seek may flush in between; what it queued by then is thrown away here and read again.
         varispeedQueue.async { [weak self] in
             guard let self else { return }
+            lock.lock()
+            // A flush that came first has thrown the queue away already and chosen the stage.
+            let engages = varispeedStage == .engaging
+            lock.unlock()
+            guard engages else { return }
             renderer.flush()
             lock.lock()
             defer { lock.unlock() }
@@ -1114,21 +1121,25 @@ final class AudioOutput: @unchecked Sendable {
             varispeedTimer = nil
             synchronizer.delaysRateChangeUntilHasSufficientMediaData = true
         }
+        let latency = outputLatency() ?? 0
         let horizon = varispeedStage == .straight ? CMTime.positiveInfinity
-            : CMTimeAdd(now, CMTime(seconds: rate * (Self.varispeedLead + (outputLatency() ?? 0)), preferredTimescale: 90_000))
+            : CMTimeAdd(now, CMTime(seconds: rate * (Self.varispeedLead + latency), preferredTimescale: 90_000))
         while rate > 0 || varispeedNext != nil, let position = varispeedReader?.position {
             var next = varispeedNext ?? .negativeInfinity
             if next < now {
                 // Late, or the first chunk: it goes in just ahead of a running clock, and the source waits for
-                // it. Further ahead only when the sound itself starts later.
-                let wait = max(rate * 0.02, varispeedNext == nil ? position - timeline.unbent(now).seconds : 0)
+                // it. The route takes sound its latency ahead, so what is stamped sooner would be lost. Further
+                // ahead only when the sound itself starts later.
+                let wait = max(rate * (0.02 + latency), varispeedNext == nil ? position - timeline.unbent(now).seconds : 0)
                 next = CMTimeAdd(now, CMTime(seconds: wait, preferredTimescale: 90_000))
             }
             guard next < horizon,
                   let chunk = varispeedReader?.read(seconds: Self.varispeedChunk, factor: varispeed, at: next) else { return }
             timeline.bend(at: next.seconds, unbent: position, factor: varispeed, now: now.seconds)
             renderer.enqueue(chunk)
-            varispeedNext = CMTimeAdd(next, CMSampleBufferGetDuration(chunk))
+            let duration = CMSampleBufferGetDuration(chunk)
+            timeline.holdPublishedTime(at: position + duration.seconds * varispeed)
+            varispeedNext = CMTimeAdd(next, duration)
             varispeedNormal = varispeed == 1 ? varispeedNormal + Self.varispeedChunk : 0
         }
     }
@@ -1233,7 +1244,11 @@ final class AudioOutput: @unchecked Sendable {
         let rate = playbackEnabled ? rate : 0
         _clockCommandRevision &+= 1
         // Unbent, the axis the reader is on: a stalled clock is restarted without a flush, bends and all.
-        varispeedReader?.start(at: timeline.unbent(timeline.rendererTime(forSource: time)).seconds)
+        if varispeedReader != nil {
+            let start = timeline.unbent(timeline.rendererTime(forSource: time)).seconds
+            varispeedReader?.start(at: start)
+            if varispeedStage == .following, varispeedNext == nil { timeline.holdPublishedTime(at: start) }
+        }
         EngineLog.emit("[AudioOutput] seekClock to=\(String(format: "%.3f", time.seconds)) rate=\(rate)", category: .swPlayback)
         endPreroll()
         switch rate > 0 ? preroll : nil {

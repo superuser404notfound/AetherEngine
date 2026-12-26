@@ -229,6 +229,63 @@ struct VarispeedTests {
         #expect(output.varispeedHeldSeconds > 10 && output.varispeedHeldSeconds < 10.1)
     }
 
+    @Test("A buffer without a time goes on where the last one ended, and does not keep the rest from being let go")
+    func bufferWithoutATime() throws {
+        let buffers = try toneBuffers(seconds: 10)
+        func untimed(_ buffer: CMSampleBuffer) throws -> CMSampleBuffer {
+            var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 48_000),
+                                            presentationTimeStamp: .invalid, decodeTimeStamp: .invalid)
+            var copy: CMSampleBuffer?
+            CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: buffer, sampleTimingEntryCount: 1,
+                                                  sampleTimingArray: &timing, sampleBufferOut: &copy)
+            return try #require(copy)
+        }
+        var reader = VarispeedReader()
+        for (index, buffer) in buffers.enumerated() {
+            reader.append(index == 0 || index == 5 ? try untimed(buffer) : buffer)
+        }
+        reader.move(to: 9)
+        reader.drop(before: 9)
+        #expect(reader.heldSeconds < 1.1)
+    }
+
+    @Test("A play right after the change does not wait for the queue that was just thrown away",
+          .timeLimit(.minutes(3)))
+    func playRightAfterTheChange() async throws {
+        let output = AudioOutput()
+        defer { output.stop() }
+        output.volume = 0
+        output.allowVarispeed()
+        for buffer in try toneBuffers(seconds: 60) { output.enqueue(sampleBuffer: buffer) }
+        output.seekClock(to: .zero, rate: 0)
+        output.setVarispeed(0.5)
+        #expect(!output.synchronizer.delaysRateChangeUntilHasSufficientMediaData)
+        output.setRate(1)
+        try await waitFor { output.currentTimeSeconds > 0.5 }
+    }
+
+    @Test("With no sound yet the published time stays at the target, and the first sound leaves the route its latency",
+          .timeLimit(.minutes(3)))
+    func timeWaitsForTheSound() async throws {
+        let output = AudioOutput(outputLatency: { 1 })
+        defer { output.stop() }
+        output.volume = 0
+        output.allowVarispeed()
+        output.setVarispeed(2)
+        output.flush()
+        output.seekClock(to: CMTime(value: 30, timescale: 1), rate: 1)
+        try await waitFor { output.synchronizer.currentTime().seconds > 31 }
+        #expect(output.currentTimeSeconds == 30)
+        let empty = output.synchronizer.currentTime().seconds
+        for buffer in try toneBuffers(seconds: 60, from: 28 * 48_000) { output.enqueue(sampleBuffer: buffer) }
+        // Queued a second ahead, so until then the time still stands.
+        let (published, renderer) = (output.currentTimeSeconds, output.synchronizer.currentTime().seconds)
+        if renderer < empty + 1 { #expect(published == 30) }
+        try await waitFor { output.varispeedPlaying == 2 }
+        #expect(output.synchronizer.currentTime().seconds >= empty + 1)
+        try await waitUntil(output, runsAt: 2)
+    }
+
     @Test("The read head starts at the target of a seek, wherever the first buffers lie")
     func startsAtTheTarget() throws {
         var reader = VarispeedReader()
