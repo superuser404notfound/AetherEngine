@@ -50,7 +50,7 @@ struct ForwardPacketReadTests {
         let source = Self.source { _ in nil }
         defer { source.close() }
         let waits = ProbeTestBox(true)
-        let read = Task.detached { try source.read(keepsWaiting: { waits.value }) }
+        let read = ProbeTestJob { try source.read(keepsWaiting: { waits.value }) }
         try await waitFor { source.consumerWaitStateForTesting.waiting > 0 }
 
         // Act
@@ -58,7 +58,8 @@ struct ForwardPacketReadTests {
         source.wakeConsumer()
 
         // Assert
-        await #expect(throws: SoftwarePacketReadAhead.ReadError.idle) { _ = try await read.value }
+        let result = try await read.outcome()
+        #expect(throws: SoftwarePacketReadAhead.ReadError.idle) { _ = try result.get() }
     }
 
     /// A packet already in the queue is handed over whatever the pick says: a lost one breaks the picture.
