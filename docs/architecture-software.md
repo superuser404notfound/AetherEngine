@@ -717,7 +717,7 @@ The native stream-copy path's live recovery (reconnect overlap, the replay bound
 
 ### Pictures before the first keyframe
 
-A live source is joined wherever it is. In an open group of pictures, the pictures displayed just before the first keyframe refer to the group in front of it, which a late joiner never received. libavcodec leaves them out by itself, except for MPEG-2 coded as single fields: there it draws them as grey blocks and does not mark them as damaged. A live MPEG-2 session therefore shows nothing older than the first keyframe the decoder is fed, after each open and each flush (`skipsPicturesBeforeFirstKeyframe`). A seek target behind that keyframe still decides. Files start at their own first picture and are not affected.
+A live source is joined wherever it is. In an open group of pictures, the pictures displayed just before the first keyframe refer to the group in front of it, which a late joiner never received. libavcodec leaves them out by itself, except for MPEG-2 coded as single fields: there it draws them as grey blocks and does not mark them as damaged. A live MPEG-2 session therefore shows nothing older than the first keyframe the decoder is fed, after each open and each flush (`skipsPicturesBeforeFirstKeyframe`). The rule goes by time alone, so a closed group loses its leading pictures too, a few frames at most. A seek target behind that keyframe still decides. Files start at their own first picture and are not affected.
 
 ### Timestamp jumps (the discontinuity fold)
 
