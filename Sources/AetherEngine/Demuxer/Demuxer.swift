@@ -554,7 +554,7 @@ public final class Demuxer: @unchecked Sendable {
     private let markedClosedDuringReadLock = OSAllocatedUnfairLock<Bool>(initialState: false)
     var markedClosedDuringReadForTesting: Bool { markedClosedDuringReadLock.withLock { $0 } }
     #endif
-    private var openProfile: DemuxerOpenProfile = .playback
+    private(set) var openProfile: DemuxerOpenProfile = .playback
 
     /// Audit NAT-7: the stream pointers `stream(at:)` hands out, copied out of `formatContext`
     /// under `accessLock`. MPEG-TS adds streams inside `av_read_frame`, which reallocates the

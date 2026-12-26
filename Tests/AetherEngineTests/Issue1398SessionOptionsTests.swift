@@ -75,11 +75,11 @@ struct Issue1398SessionOptionsTests {
         let engine = try await loaded()
         defer { engine.stop() }
         var proposed = engine.loadedOptions
-        proposed.deinterlaceMode = .off
+        proposed.deinterlaceMode = .software
         engine.applySessionOptionCorrection(proposed)
         let options = try #require(engine.sessionOptions)
         #expect(!options.isApplied)
-        #expect(options.requested.deinterlaceMode == .off)
+        #expect(options.requested.deinterlaceMode == .software)
         #expect(options.applied?.deinterlaceMode == .auto)
     }
 

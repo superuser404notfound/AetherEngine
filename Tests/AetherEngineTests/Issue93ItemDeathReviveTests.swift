@@ -190,7 +190,7 @@ struct ItemDeathRecoveryTransportTests {
         let fn = try #require(text.range(of: "func fallBackToMediaPlaylist("))
         let end = try #require(text[fn.upperBound...].range(of: "\n    }\n"))
         let body = String(text[fn.lowerBound..<end.upperBound])
-        #expect(body.contains("if host.transportIntentIsPlaying { host.play() }"))
+        #expect(body.contains("if host.playsAfterSwap { host.play() }"))
         #expect(!body.contains("\n        host.play()\n"))
     }
 }

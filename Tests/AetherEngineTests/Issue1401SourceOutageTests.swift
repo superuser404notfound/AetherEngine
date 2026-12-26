@@ -7,17 +7,21 @@ import Testing
 @Suite("Software on demand: a source outage pauses the film", .timeLimit(.minutes(3)))
 struct Issue1401SourceOutageTests {
 
-    /// Serves the file, but every read inside `held` waits until `release()`.
+    /// Serves the file, but from `startOutage()` on every read inside `held` waits until `release()`.
     private final class OutageReader: IOReader, @unchecked Sendable {
         private let data: Data
         private let held: Range<Int>
         private let condition = NSCondition()
         private var position = 0
-        private var released = false
+        private var released = true
 
         init(data: Data, held: Range<Int>) {
             self.data = data
             self.held = held
+        }
+
+        func startOutage() {
+            condition.withLock { released = false }
         }
 
         func release() {
@@ -52,21 +56,36 @@ struct Issue1401SourceOutageTests {
         func cancel() { release() }
     }
 
+    /// The 32 s clip with 1 MB of null packets after its first eighth, and where the film goes on behind them.
+    /// They keep the rest out of FFmpeg's 256 KB buffer, so the outage reaches the reads.
+    private static func padded(_ clip: Data) -> (Data, Int) {
+        let cut = clip.count / 8 / 188 * 188
+        let null = Data([0x47, 0x1F, 0xFF, 0x10]) + Data(repeating: 0xFF, count: 184)
+        var out = Data(clip.prefix(cut))
+        for _ in 0..<5600 { out.append(null) }
+        let resumes = out.count
+        out.append(clip.dropFirst(cut))
+        return (out, resumes)
+    }
+
     @MainActor
     @Test("the clock stops with the sound, a play() does not start it early, and the film goes on where it stopped")
     func outagePausesAndResumes() async throws {
-        let data = try #require(TwoAudioTrackFixture.data)
-        // The fixture runs 6 s. The cues at its end stay readable.
-        let reader = OutageReader(data: data, held: data.count * 6 / 10..<data.count - 1000)
+        let (source, resumes) = Self.padded(try LongGOPTransportStreamFixture.data())
+        let reader = OutageReader(data: source, held: resumes..<source.count)
         defer { reader.release() }
         let engine = try AetherEngine()
         defer { engine.stop() }
-        try await engine.load(source: .custom(reader, formatHint: "matroska"),
-                              options: LoadOptions(preferredDecodePath: .software))
+        // The open looks at the end for the duration, so the outage starts after it.
+        engine.softwareHostLoadedForTesting = { _ in reader.startOutage() }
+        var options = LoadOptions(preferredDecodePath: .software)
+        options.maxAnalyzeDuration = 1_000_000
+        try await engine.load(source: .custom(reader, formatHint: "mpegts"),
+                              options: options)
         try await waitFor { engine.isBuffering || engine.errorInfo != nil }
         #expect(engine.errorInfo == nil)
         let stopped = engine.currentTime
-        #expect(stopped > 1 && stopped < 5)
+        #expect(stopped > 1 && stopped < 8)
 
         engine.play()
         try await Task.sleep(for: .seconds(1))
