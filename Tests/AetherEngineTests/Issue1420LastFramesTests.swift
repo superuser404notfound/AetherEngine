@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import AetherEngine
@@ -34,8 +35,12 @@ struct Issue1420LastFramesTests {
         let data = OneSecondGOPFixture.data
         try await engine.load(source: .custom(ProbeRecordingReader(data: data), formatHint: "mp4"),
                               startPosition: 8, options: LoadOptions(preferredDecodePath: .software))
+        // Read at the moment of the end: a later timer tick would hide a position that is still old there.
+        var positionAtEnd: Double?
+        let watch = engine.$state.sink { if $0 == .ended, positionAtEnd == nil { positionAtEnd = engine.currentTime } }
+        defer { watch.cancel() }
         try await waitFor { engine.state == .ended || engine.errorInfo != nil }
         #expect(engine.errorInfo == nil)
-        #expect(engine.currentTime >= 11.7)
+        #expect(try #require(positionAtEnd) >= 11.75)
     }
 }

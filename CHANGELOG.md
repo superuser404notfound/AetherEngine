@@ -153,6 +153,9 @@ the public-API contract.
 - **The software path shows the last frames of a file (AE#1420, reported by @bulai0408).** Without an audio track the end
   was reported while frames were still queued. A 10 s clip stopped at 9.04 s, a 2 s clip right after its start.
 
+- **`currentTime` is exact when the software path reports `.ended`.** It is published every 0.25 s, so a host that read it
+  at the end could get a position up to a quarter of a second old.
+
 - **Video below 8 fps no longer lags behind its sound on the software path (AE#1418, reported by @bulai0408).** The
   decoder's threads held back more seconds of picture than the engine reads ahead.
 

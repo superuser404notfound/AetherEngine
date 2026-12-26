@@ -310,6 +310,7 @@ libavcodec decodes software video on several frame threads, one per core and at 
 
 - **Low frame rates get fewer threads (AE#1418).** Below 8 fps the count is twice the frame rate, so the held frames stay within two seconds. At 1 fps, 16 threads held 15 s of picture. The loop reads only 4 s ahead, so the picture came late and stayed behind the sound.
 - **The end waits for the last frames (AE#1420).** At the end of an on-demand source the decoder hands over what its threads still hold. The end is reported once the clock has reached the last of those frames. A clock that does not move for 2 s ends the wait, and so do 5 s of media, in case a timestamp is broken.
+- **The position is published once more at the end.** `currentTime` otherwise follows a 0.25 s timer, and a host reading it at `.ended` would get a time from before the last frame.
 
 ### Audio channel layout and timestamps
 

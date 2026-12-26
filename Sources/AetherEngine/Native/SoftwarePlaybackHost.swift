@@ -2653,6 +2653,11 @@ final class SoftwarePlaybackHost {
     private func finishAtEndOfMedia() {
         endOfMediaOwedOnPlay = nil
         parkClockAtEndOfMedia()
+        // The timer publishes every 0.25 s, so a host reading the position at `.ended` would get one from
+        // before the last frame.
+        if clockArmed, !seekInFlight, failure == nil, let aOut = audioOutput {
+            publishPosition(clockSeconds: aOut.currentTimeSeconds)
+        }
         didReachEnd = true
         isPlaying = false
     }
@@ -6028,29 +6033,32 @@ final class SoftwarePlaybackHost {
                 // AE#724: until the first sample arms it, the synchronizer still reads 0, and a paused
                 // resume would publish that over the anchor load() set.
                 if !self.isLive, !self.clockArmed { return }
-                if raw.isFinite, raw >= 0 {
-                    self.vodPacketReadAhead?.updatePlayhead(raw)
-                    self.directLiveReadAhead?.packets.updatePlayhead(raw)
-                    // Raw clock = source/subtitle axis; published alongside the mapped position (#107).
-                    self.sourceClockSeconds = raw
-                    // Live: subtract sessionStartPts to convert to "seconds since first frame"; VOD
-                    // subtracts the anchor's session zero (0 for zero-based sources, #107).
-                    if self.isLive {
-                        let start: Double = {
-                            self.liveEdgeLock.lock(); defer { self.liveEdgeLock.unlock() }
-                            return self.sessionStartPts.isFinite ? self.sessionStartPts : 0
-                        }()
-                        self.currentTime = max(0, raw - start)
-                    } else {
-                        let zero = self.clockSessionZero
-                        self.currentTime = zero > 0 ? max(0, raw - zero) : raw
-                    }
-                }
+                self.publishPosition(clockSeconds: raw)
                 // Feed the live edge; publishLiveWindow in the engine reads currentTime for the playhead.
                 if self.isLive, let edge = self.liveEdgeSessionTime {
                     self.onLiveEdge?(edge)
                 }
             }
+    }
+
+    private func publishPosition(clockSeconds raw: Double) {
+        guard raw.isFinite, raw >= 0 else { return }
+        vodPacketReadAhead?.updatePlayhead(raw)
+        directLiveReadAhead?.packets.updatePlayhead(raw)
+        // Raw clock = source/subtitle axis; published alongside the mapped position (#107).
+        sourceClockSeconds = raw
+        // Live: subtract sessionStartPts to convert to "seconds since first frame"; VOD
+        // subtracts the anchor's session zero (0 for zero-based sources, #107).
+        if isLive {
+            let start: Double = {
+                liveEdgeLock.lock(); defer { liveEdgeLock.unlock() }
+                return sessionStartPts.isFinite ? sessionStartPts : 0
+            }()
+            currentTime = max(0, raw - start)
+        } else {
+            let zero = clockSessionZero
+            currentTime = zero > 0 ? max(0, raw - zero) : raw
+        }
     }
 
     /// AE#1249: a running recording's duration grows with every playlist refresh, so the seek clamp and
