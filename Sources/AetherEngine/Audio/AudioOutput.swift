@@ -495,10 +495,7 @@ final class AudioOutput: @unchecked Sendable {
         // landed while paused anchors at rate 0 and never asks the gate, so the play that follows
         // would otherwise start it with nothing queued.
         if rate > 0, synchronizer.rate == 0, videoPrerollSatisfied?(currentTime.seconds) != nil {
-            lock.lock()
-            let from = timeline.sourceTime(forRenderer: clockTimeLocked())
-            lock.unlock()
-            seekClock(to: from, rate: rate, ifRevision: revision)
+            seekClock(to: resumeTime, rate: rate, ifRevision: revision)
             return
         }
         lock.lock()
@@ -1027,6 +1024,14 @@ final class AudioOutput: @unchecked Sendable {
 
     var currentTime: CMTime {
         timeline.sourceTime(forRenderer: synchronizer.currentTime())
+    }
+
+    /// The source time a start that keeps the position anchors at. `currentTime` can still name the
+    /// position before a seek for a moment after it, see `clockTimeLocked()`.
+    var resumeTime: CMTime {
+        lock.lock()
+        defer { lock.unlock() }
+        return timeline.sourceTime(forRenderer: clockTimeLocked())
     }
 
     /// AE#395: the master clock on the source axis, for an overlay paced against it (#311). The

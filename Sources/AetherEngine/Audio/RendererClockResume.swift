@@ -44,13 +44,16 @@ enum RendererClockResume {
     @MainActor
     static func restartStalledClock(audioOutput: AudioOutput?, rate: Float, logPrefix: String) {
         guard let aOut = audioOutput else { return }
+        // A second play() right after the first can land here too, while the synchronizer still reads
+        // rate 0 and the time before a seek.
+        let from = aOut.resumeTime
         EngineLog.emit(
             "\(logPrefix) AE#549: the clock stopped without a pause of ours; restarting at "
-            + "\(String(format: "%.3f", aOut.currentTimeSeconds))s rate=\(rate) "
+            + "\(String(format: "%.3f", from.seconds))s rate=\(rate) "
             + "(was \(aOut.rate), renderer self-flushes=\(aOut.automaticFlushCount))",
             category: .swPlayback
         )
-        aOut.seekClock(to: aOut.currentTime, rate: rate)
+        aOut.seekClock(to: from, rate: rate)
     }
 
     /// AE#374 / #694: park the master clock at end of media, logging the parked position.

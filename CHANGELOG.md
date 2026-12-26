@@ -35,10 +35,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
-- **A seek while paused is no longer undone by the next pause.** On the software path, a `pause()` right after such a seek
+- **A seek while paused is no longer undone by the next pause or play (#1474, by @playovahq).** On the software path, a `pause()` right after such a seek
   read the clock before it had taken the new position over, and wrote the old one back: `seek(to:)` reported its landing,
   and `play()` went on from where the film had stood before. Measured on an iPhone SE (2nd generation). See
-  [architecture-software.md](docs/architecture-software.md). Covered by `Issue549RendererClockResumeTests`.
+  [architecture-software.md](docs/architecture-software.md#clock-and-transport). Covered by `Issue549RendererClockResumeTests`.
 - **23.976 and 24 fps MKVs run evenly on the software path (AE#1466, suggested by @DrHurt).** Matroska rounds its
   timestamps to milliseconds, so frames came 41 and 42 ms apart. They are now shown at their exact times, like on the
   native path. See [architecture-software.md › Even frame times](docs/architecture-software.md#even-frame-times).

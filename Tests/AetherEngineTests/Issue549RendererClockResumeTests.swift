@@ -94,6 +94,18 @@ struct Issue549RendererClockResumeTests {
         #expect(output.clockAnchorSecondsForTesting == 3)
     }
 
+    @Test("restarting a clock that still reads stopped keeps the seek's position")
+    @MainActor
+    func stalledRestartRightAfterASeek() {
+        let output = AudioOutput()
+        defer { output.stop() }
+        output.clockReadForTesting = { Self.time(11.069) }
+        output.setPlaybackEnabled(true)
+        output.seekClock(to: Self.time(3), rate: 0)
+        RendererClockResume.restartStalledClock(audioOutput: output, rate: 1, logPrefix: "[test]")
+        #expect(output.clockAnchorSecondsForTesting == 3)
+    }
+
     @Test("a bitstream pause that joins one under way drops the anchor of the play in between")
     func joiningBitstreamPauseDropsTheAnchor() {
         let output = AudioOutput()
