@@ -254,6 +254,91 @@ struct VarispeedTests {
         #expect(output.varispeedEngagements == 1)
     }
 
+    /// Where on the renderers' clock each buffer handed to the renderer starts and ends.
+    private final class Handed: @unchecked Sendable {
+        private let lock = NSLock()
+        private var spans: [(start: Double, end: Double)] = []
+
+        init(_ output: AudioOutput) {
+            output.rendererObserverForTesting = { [weak self] buffer in
+                let start = CMSampleBufferGetPresentationTimeStamp(buffer)
+                self?.add((start.seconds, CMTimeAdd(start, CMSampleBufferGetDuration(buffer)).seconds))
+            }
+        }
+
+        private func add(_ span: (Double, Double)) {
+            lock.lock()
+            defer { lock.unlock() }
+            spans.append(span)
+        }
+
+        var all: [(start: Double, end: Double)] {
+            lock.lock()
+            defer { lock.unlock() }
+            return spans
+        }
+    }
+
+    @Test("Once a speed was set, the renderer gets each moment of the clock once: never the decoded sound beside the resampled",
+          .timeLimit(.minutes(3)))
+    func nothingIsQueuedTwice() async throws {
+        let output = AudioOutput()
+        defer { output.stop() }
+        output.volume = 0
+        output.allowVarispeed()
+        output.varispeedSettle = 0.2
+        let buffers = try toneBuffers(seconds: 20)
+        for buffer in buffers.prefix(400) { output.enqueue(sampleBuffer: buffer) }
+        output.seekClock(to: .zero, rate: 1)
+        output.setVarispeed(0.5)
+        try await waitFor { output.varispeedPlaying == 0.5 }
+        // The decoder goes on delivering while the speed is off normal, and after it has settled there again.
+        let handed = Handed(output)
+        for buffer in buffers[400 ..< 500] { output.enqueue(sampleBuffer: buffer) }
+        try await waitFor { handed.all.count > 50 }
+        output.setVarispeed(1)
+        try await waitFor { (handed.all.last?.end ?? 0) > output.synchronizer.currentTime().seconds + 2 }
+        for buffer in buffers[500...] { output.enqueue(sampleBuffer: buffer) }
+        try await waitForAllOfIt(buffers, in: handed, of: output)
+        let spans = handed.all
+        #expect(zip(spans, spans.dropFirst()).allSatisfy { $1.start > $0.end - 0.0005 })
+    }
+
+    @Test("Settled at normal speed, the sound still held goes out a pass at a time: the lock is the main thread's too",
+          .timeLimit(.minutes(3)))
+    func settlingLetsGoOfTheLock() async throws {
+        let output = AudioOutput()
+        defer { output.stop() }
+        output.volume = 0
+        output.allowVarispeed()
+        output.varispeedSettle = 0
+        let handed = Handed(output)
+        let buffers = try toneBuffers(seconds: 60)
+        for buffer in buffers { output.enqueue(sampleBuffer: buffer) }
+        output.seekClock(to: .zero, rate: 1)
+        output.setVarispeed(0.5)
+        try await waitFor { output.varispeedPlaying == 0.5 }
+        output.setVarispeed(1)
+        try await waitFor { (handed.all.last?.end ?? 0) > output.synchronizer.currentTime().seconds + 1 }
+        // Paused with most of it still held, and nothing more to come from the decoder: a play takes it up again.
+        output.pause()
+        #expect(!output.varispeedTimerRuns)
+        output.setRate(1)
+        try await waitForAllOfIt(buffers, in: handed, of: output)
+        #expect(output.varispeedLongestPass <= AudioOutput.varispeedPass)
+        try await waitFor { !output.varispeedTimerRuns }
+    }
+
+    /// Until the renderer has the last of `buffers`, and at the place on its clock where the output says it plays.
+    private func waitForAllOfIt(_ buffers: [CMSampleBuffer], in handed: Handed, of output: AudioOutput) async throws {
+        let last = try #require(buffers.last)
+        let end = CMTimeAdd(CMSampleBufferGetPresentationTimeStamp(last), CMSampleBufferGetDuration(last)).seconds
+        try await waitFor {
+            let now = output.synchronizer.currentTime().seconds
+            return abs((handed.all.last?.end ?? 0) - now - output.seconds(untilSource: end)) < 0.05
+        }
+    }
+
     /// Until a second of the renderers' clock is `speed` seconds of the source, to a twentieth. Against that clock,
     /// not the wall's, and until: on a loaded machine a second with a late chunk in it is less.
     private func waitUntil(_ output: AudioOutput, runsAt speed: Double) async throws {
