@@ -104,6 +104,9 @@ the public-API contract.
 
 ### Fixed
 
+- **A seek on a slow link no longer fetches the target twice (AE#1457, reported and measured by @maximecmb).** After 8 s
+  the engine restarted a producer that was still reading the target's own segment, and the seek landed about 8 s later.
+
 - **News tickers no longer tear on interlaced video (AE#1413, found and first solved by @AttiK22).** bwdif took the
   inside of a moving letter for a still picture. The GPU deinterlacers now also look at the samples beside it.
 

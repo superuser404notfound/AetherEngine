@@ -6394,6 +6394,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return prov.activeMarchCovers(segmentIndexForPlaylistTime(seconds))
     }
 
+    /// AE#1457: whether the running producer opened at the segment covering playlist time `seconds` and is
+    /// still writing it. A restart there would ask the source for the same bytes again.
+    func producerIsWritingSegment(atPlaylistTime seconds: Double) -> Bool {
+        let index = segmentIndexForPlaylistTime(seconds)
+        return currentProducerBaseIndex == index && !currentProducerFinished
+            && subsystemSnapshot().cache?.peekURL(index: index) == nil
+    }
+
     /// #941: whether the pump being replaced had already read up to `restartIndex`: it opened at or
     /// before it and has cut every segment in front of it. A pump writes its segments in order from
     /// where it opened, so those two facts make the stretch contiguous.

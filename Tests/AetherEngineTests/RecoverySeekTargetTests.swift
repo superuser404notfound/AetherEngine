@@ -53,6 +53,23 @@ struct RecoverySeekTargetTests {
         #expect(AetherEngine.isPendingSeekStale(progressWhilePending: 3.5))
     }
 
+    @Test("AE#1457: a producer still writing the target's segment is waited for, not restarted")
+    func targetSegmentStillArriving() {
+        func extends(used: Int, beyond: Bool, arriving: Bool) -> Bool {
+            AetherEngine.shouldExtendSeekDeadlineForProgress(
+                targetIslandSeconds: 0.02, previousIslandSeconds: 0.02, extensionsUsed: used, maxExtensions: 4,
+                islandFloor: 1, targetBeyondProducerCoverage: beyond, targetSegmentArriving: arriving)
+        }
+        #expect(extends(used: 0, beyond: false, arriving: true))
+        #expect(!extends(used: 0, beyond: false, arriving: false))
+        #expect(!extends(used: 4, beyond: false, arriving: true))
+        #expect(!extends(used: 0, beyond: true, arriving: true))
+        #expect(!AetherEngine.shouldReanchorProducerAfterSeekDeadline(
+            isStarved: true, targetBeyondProducerCoverage: false, targetSegmentArriving: true))
+        #expect(AetherEngine.shouldReanchorProducerAfterSeekDeadline(
+            isStarved: true, targetBeyondProducerCoverage: true, targetSegmentArriving: true))
+    }
+
     @Test("deadline recovery restarts a starved producer or one that cannot reach the target")
     func deadlineRestartDecision() {
         #expect(AetherEngine.shouldReanchorProducerAfterSeekDeadline(

@@ -8882,6 +8882,9 @@ public final class AetherEngine: ObservableObject {
             // rather than merely present: a producer that served 4 s and then died reads identically to
             // one still filling, and presence alone would buy it the whole extension budget.
             var lastTargetIslandSeconds: Double?
+            // AE#1457: source bytes at the start of the window just waited. A producer that began at the
+            // target's keyframe shows no island until it has almost reached the target; its bytes do grow.
+            var sourceBytesAtWindowStart = nativeVideoSession?.demuxerBytesFetched ?? 0
             // Recovery fallthrough state (backward-into-unbuffered / true wedge / budget exhausted):
             // once the producer is re-anchored at the target we hold the clock there and wait on the
             // re-issued seek for a bounded number of windows rather than reverting to the old position.
@@ -9038,13 +9041,18 @@ public final class AetherEngine: ObservableObject {
                 let bufferSnapshot = await host.seekBufferSnapshot(
                     target: clockTarget, excludeAtOrAbove: seekIsForward ? nil : avpReal)
                 let targetIsland = bufferSnapshot.targetIsland
+                let sourceBytes = nativeVideoSession?.demuxerBytesFetched ?? 0
+                let targetSegmentArriving = sourceBytes > sourceBytesAtWindowStart
+                    && nativeVideoSession?.producerIsWritingSegment(atPlaylistTime: clockTarget) == true
+                sourceBytesAtWindowStart = sourceBytes
                 if Self.shouldExtendSeekDeadlineForProgress(
                     targetIslandSeconds: targetIsland,
                     previousIslandSeconds: lastTargetIslandSeconds,
                     extensionsUsed: deadlineExtensionsUsed,
                     maxExtensions: Self.nativeSeekMaxDeadlineExtensions,
                     islandFloor: Self.nativeSeekProgressIslandFloorSeconds,
-                    targetBeyondProducerCoverage: targetBeyondCoverage
+                    targetBeyondProducerCoverage: targetBeyondCoverage,
+                    targetSegmentArriving: targetSegmentArriving
                 ) {
                     deadlineExtensionsUsed += 1
                     lastTargetIslandSeconds = targetIsland
@@ -9060,7 +9068,8 @@ public final class AetherEngine: ObservableObject {
                         "[AetherEngine] seek slow but producer serving target "
                         + "(island=\(String(format: "%.2f", targetIsland))s at target, "
                         + "rendered=\(String(format: "%.2f", avpReal))s "
-                        + "buffered=\(String(format: "%.2f", bufferSnapshot.bufferedEnd))s); extending budget "
+                        + "buffered=\(String(format: "%.2f", bufferSnapshot.bufferedEnd))s"
+                        + (targetSegmentArriving ? ", its segment still arriving" : "") + "); extending budget "
                         + "\(deadlineExtensionsUsed)/\(Self.nativeSeekMaxDeadlineExtensions)",
                         category: .engine
                     )
@@ -9103,7 +9112,8 @@ public final class AetherEngine: ObservableObject {
                         frozenPosition: avpReal, pendingSeekTarget: clockTarget,
                         currentRendered: avpReal)
                     let didReanchor = Self.shouldReanchorProducerAfterSeekDeadline(
-                        isStarved: wasStarved, targetBeyondProducerCoverage: targetBeyondCoverage)
+                        isStarved: wasStarved, targetBeyondProducerCoverage: targetBeyondCoverage,
+                        targetSegmentArriving: targetSegmentArriving)
                     if didReanchor {
                         reanchorProducerToPlaylistTime(recoveryAnchor)
                         // The playhead will jump when the restarted producer lets the pending seek land.
@@ -9288,10 +9298,12 @@ public final class AetherEngine: ObservableObject {
 
     /// #129 kept a progressing producer at the seek deadline (restarting discards useful fill);
     /// AE#141 narrows that: preservation only pays when the march can reach the pending target.
+    /// AE#1457: AVPlayer reads starved while the producer is still writing the target's own segment
+    /// (`targetSegmentArriving`), and a restart would only fetch the same bytes again.
     nonisolated static func shouldReanchorProducerAfterSeekDeadline(
-        isStarved: Bool, targetBeyondProducerCoverage: Bool
+        isStarved: Bool, targetBeyondProducerCoverage: Bool, targetSegmentArriving: Bool = false
     ) -> Bool {
-        isStarved || targetBeyondProducerCoverage
+        targetBeyondProducerCoverage || (isStarved && !targetSegmentArriving)
     }
 
     /// Pure decision: on a seek-deadline expiry, should the engine grant another (shorter) extension
@@ -9309,6 +9321,10 @@ public final class AetherEngine: ObservableObject {
     ///   rides serve timeouts into item death if left to "land late", so it must never be granted an
     ///   extension no matter how healthy the buffer looks.
     ///
+    /// The first two are not asked while the target's own segment is still arriving from the source
+    /// (`targetSegmentArriving`, AE#1457): nothing counts as island before the producer has almost
+    /// reached the target.
+    ///
     /// Plus the budget check. This keeps a slow-but-working forward seek (DV/SMB) from being converted
     /// into a permanent wedge by a recovery that would discard the in-flight download, without letting a
     /// dead or unreachable one sit for the whole budget.
@@ -9319,10 +9335,12 @@ public final class AetherEngine: ObservableObject {
         maxExtensions: Int,
         islandFloor: Double,
         targetBeyondProducerCoverage: Bool,
+        targetSegmentArriving: Bool = false,
         growthEpsilon: Double = 0.25
     ) -> Bool {
         guard extensionsUsed < maxExtensions else { return false }
         guard !targetBeyondProducerCoverage else { return false }
+        if targetSegmentArriving { return true }
         guard targetIslandSeconds >= islandFloor else { return false }
         guard let previous = previousIslandSeconds else { return true }
         return targetIslandSeconds > previous + growthEpsilon

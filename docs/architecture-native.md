@@ -449,6 +449,7 @@ After the deadline:
 
 - The original AVPlayer seek stays alive as the recovery intent (`pendingRecoverySeekClockTarget`).
 - The producer is re-anchored at the target only when it is really starved. A healthy but slow producer keeps its progress.
+- A producer that opened at the target's own segment and is still writing it is waited for as long as source bytes keep arriving, up to four more windows of 4 s (AE#1457). It starts at the segment's keyframe, so AVPlayer shows nothing at the target until it has almost got there, and a restart would fetch the same bytes again.
 - The scrub clock is held while the intent is pending, so recovery nudges cannot bounce it (#37).
 - A late landing sets the clock from the rendered frame, re-anchors subtitles once, and reconciles transport state afterwards. Both orders of the landing/deadline race on the MainActor are handled.
 
