@@ -3698,7 +3698,7 @@ extension AetherEngine {
                 }
                 self.isLoadingSubtitles = true
                 EngineLog.emit(
-                    "[AetherEngine] AE#984: injected rendition \"\(name)\" waits for its sidecar before "
+                    "[AetherEngine] AE#984: injected rendition \"\(name)\" waits for its sidecar and the origin's timestamps before "
                     + "AVPlayer sees it", category: .engine)
                 let began = Date()
                 let outcome = await Self.awaitInjectedRenditionSettled(
@@ -3716,7 +3716,7 @@ extension AetherEngine {
                     return
                 }
                 EngineLog.emit(
-                    "[AetherEngine] AE#984: sidecar for injected rendition \"\(name)\" ready after \(waitedSeconds)s",
+                    "[AetherEngine] AE#984: injected rendition \"\(name)\" ready after \(waitedSeconds)s",
                     category: .engine)
             }
             let refused = provider.flatMap { p in ordinal.map { p.renditionWasRefused(ordinal: $0) } } ?? false

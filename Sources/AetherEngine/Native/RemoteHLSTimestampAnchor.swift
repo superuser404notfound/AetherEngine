@@ -81,6 +81,9 @@ enum RemoteHLSTimestampAnchor {
     /// the player anyway, where asking for any other one (the first, say, on a resumed load) can make
     /// such an origin restart its transcode there.
     ///
+    /// Nil for a master with several variants: the engine cannot know which one AVPlayer picks, and asking a
+    /// transcoder for another would start the wrong job (as in `RemoteHLSResumeWarm.target`).
+    ///
     /// Nil when the playlist gives no single trustworthy segment: a byte-range playlist (the URI then
     /// names the whole file, not the segment), an encrypted segment, or a URI with a variable this
     /// cannot resolve.
@@ -88,8 +91,8 @@ enum RemoteHLSTimestampAnchor {
     /// Under a `LoadOptions.timelineOrigin` the player's playlist starts that much later than the
     /// origin's own, and `startPosition` and the cues are on the player's.
     static func target(mediaPlaylistBody: String, media: HLSMediaPlaylist, at url: URL,
-                       startPosition: Double?, timelineOrigin: Double = 0) -> Target? {
-        guard !media.segments.isEmpty, !media.hasUnsupportedEncryption,
+                       startPosition: Double?, timelineOrigin: Double = 0, variantCount: Int = 1) -> Target? {
+        guard variantCount == 1, !media.segments.isEmpty, !media.hasUnsupportedEncryption,
               !mediaPlaylistBody.contains("#EXT-X-BYTERANGE") else { return nil }
         let position = max(0, (startPosition ?? 0) - timelineOrigin)
         var index = 0
@@ -107,7 +110,7 @@ enum RemoteHLSTimestampAnchor {
         // The parser keeps neither EXT-X-DEFINE nor the EXT-X-MAP URI, so both come off the same lines
         // it reads, in the same order (a URI line is every non-tag line).
         let lines = mediaPlaylistBody
-            .split(separator: "\n", omittingEmptySubsequences: true)
+            .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -164,9 +167,11 @@ enum RemoteHLSTimestampAnchor {
     /// `userAgent` is the player's: Jellyfin names a transcode after it, so a read under any other agent
     /// would start a second one (`RemoteHLSResumeWarm`).
     static func probe(_ target: Target, credentials: CredentialScope, userAgent: String?,
-                      budget: TimeInterval = probeBudgetSeconds) async -> Double? {
+                      budget: TimeInterval = probeBudgetSeconds,
+                      requestTimeout: TimeInterval? = nil) async -> Double? {
         let deadline = Date().addingTimeInterval(budget)
-        let session = makeSession(timeout: budget)
+        let slot = String(format: "%.3f", target.segmentStart)
+        let session = makeSession(timeout: requestTimeout ?? budget)
         defer { session.invalidateAndCancel() }
 
         @Sendable func head(_ url: URL, _ maximumBytes: Int) async throws -> Data {
@@ -187,19 +192,19 @@ enum RemoteHLSTimestampAnchor {
             guard let anchor = anchorSeconds(segmentHead: segment, initSegment: initSegment,
                                              segmentStart: target.segmentStart) else {
                 EngineLog.emit(
-                    "[AetherEngine] AE#1463: no media timestamp in the head of \(target.segmentURL.lastPathComponent), "
+                    "[AetherEngine] AE#1463: no media timestamp in the head of the segment at \(slot) s, "
                     + "subtitle renditions keep cue time 0 at timestamp 0", category: .engine)
                 return nil
             }
             EngineLog.emit(
                 "[AetherEngine] AE#1463: origin media sits \(String(format: "%.3f", anchor)) s from its playlist "
-                + "timeline (\(target.segmentURL.lastPathComponent) at \(String(format: "%.3f", target.segmentStart)) s)",
+                + "timeline (segment at \(slot) s)",
                 category: .engine)
             return renditionAnchor(measured: anchor)
         } catch {
             if !Task.isCancelled {
                 EngineLog.emit(
-                    "[AetherEngine] AE#1463: timestamp probe of \(target.segmentURL.lastPathComponent) failed (\(error)), "
+                    "[AetherEngine] AE#1463: timestamp probe of the segment at \(slot) s failed (\(EngineLog.summary(of: error))), "
                     + "subtitle renditions keep cue time 0 at timestamp 0", category: .engine)
             }
             return nil

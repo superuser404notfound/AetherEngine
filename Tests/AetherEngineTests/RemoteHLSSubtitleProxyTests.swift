@@ -224,6 +224,12 @@ struct RemoteHLSSubtitleProxyTests {
             def __init__(self, *args, **kwargs):
                 super().__init__(*args, directory=r"\(origin.dir.path)", **kwargs)
 
+            def do_GET(self):
+                if self.headers.get("Range"):
+                    with open("agents.log", "a") as log:
+                        log.write(self.headers.get("User-Agent", "-") + "\\n")
+                super().do_GET()
+
             def log_message(self, *args):
                 pass
 
@@ -245,10 +251,13 @@ struct RemoteHLSSubtitleProxyTests {
         provider.releaseHeldFills()
         await provider.awaitFill()
         // The player's first request starts the probe.
-        let (masterStatus, _) = try await Self.get("/\(prepared.server.pathToken)/master.m3u8",
-                                                   port: prepared.server.port)
-        #expect(masterStatus == 200)
+        var request = URLRequest(url: prepared.masterURL)
+        request.setValue("AppleCoreMedia/test", forHTTPHeaderField: "User-Agent")
+        let (_, response) = try await URLSession.shared.data(for: request)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
         await provider.awaitTimestampProbe()
+        let agents = try String(contentsOf: launched.workDir.appendingPathComponent("agents.log"), encoding: .utf8)
+        #expect(agents == "AppleCoreMedia/test\n", "one read, under the player's agent")
         let (status, body) = try await Self.get("/\(prepared.server.pathToken)/subs_0_0.vtt",
                                                 port: prepared.server.port)
         #expect(status == 200)
@@ -348,6 +357,12 @@ struct RemoteHLSSubtitleProxyTests {
         #expect(resumed?.segmentURL.absoluteString == "https://origin.test/hls/seg_00001.m4s?token=abc")
         #expect(resumed?.initURL?.absoluteString == "https://origin.test/hls/init.mp4?token=abc")
         #expect(resumed?.segmentStart == 6)
+        let windowsLines = RemoteHLSTimestampAnchor.target(
+            mediaPlaylistBody: body.replacingOccurrences(of: "\n", with: "\r\n"), media: media, at: url,
+            startPosition: 7.5)
+        #expect(windowsLines == resumed)
+        #expect(RemoteHLSTimestampAnchor.target(mediaPlaylistBody: body, media: media, at: url,
+                                                startPosition: 7.5, variantCount: 2) == nil)
         let fromStart = RemoteHLSTimestampAnchor.target(mediaPlaylistBody: body, media: media, at: url,
                                                         startPosition: nil)
         #expect(fromStart?.segmentURL.lastPathComponent == "seg_00000.m4s")
@@ -391,12 +406,10 @@ struct RemoteHLSSubtitleProxyTests {
     }
 
     #if os(macOS)
-    /// An fMP4 probe makes two sequential reads. The budget covers both: a URL session's timeouts are per
-    /// task, so without it a late segment and an init segment that never comes would add up.
+    /// The requests may take a minute each here, so only the probe's own deadline can end it early.
     @Test("The probe budget bounds both fMP4 reads together", .timeLimit(.minutes(3)))
     func probeBudgetCoversBothReads() async throws {
-        let budget: TimeInterval = 4
-        let segmentDelay = 2.5
+        let budget: TimeInterval = 8
         let script = """
         import http.server, time
 
@@ -410,9 +423,8 @@ struct RemoteHLSSubtitleProxyTests {
                 with open("requests.log", "a") as log:
                     log.write(self.path + "\\n")
                 if self.path.startswith("/init.mp4"):
-                    time.sleep(60)
+                    time.sleep(120)
                     return
-                time.sleep(\(segmentDelay))
                 body = b"\\x00\\x00\\x00\\x10stypmsdh\\x00\\x00\\x00\\x00"
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
@@ -436,11 +448,12 @@ struct RemoteHLSSubtitleProxyTests {
         let started = Date()
         let anchor = await RemoteHLSTimestampAnchor.probe(target,
                                                           credentials: CredentialScope(headers: [:], anchor: target.segmentURL),
-                                                          userAgent: nil, budget: budget)
+                                                          userAgent: nil, budget: budget,
+                                                          requestTimeout: 60)
         let elapsed = Date().timeIntervalSince(started)
 
         #expect(anchor == nil)
-        // The init segment takes 60 s. Loose, a busy machine is slow to come back.
+        // Loose, a busy machine is slow to come back; the request itself would run for 60 s.
         #expect(elapsed < 40, "probe took \(elapsed) s against a \(budget) s budget")
         let log = try String(contentsOf: launched.workDir.appendingPathComponent("requests.log"), encoding: .utf8)
         #expect(log.split(separator: "\n") == ["/seg_00000.m4s", "/init.mp4"])

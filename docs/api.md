@@ -1432,6 +1432,7 @@ Failures:
 **How the engine corrects it.** The engine injects WebVTT renditions (#316) for `LoadOptions.externalSubtitles`. They are placed by media timestamp, so each line reaches AVPlayer's legible output at its cue start plus that lead. The engine watches its own renditions with a non-suppressing legible output, and matches each presented line back to the cue it wrote. It then publishes `sourceTime` as item time minus the measured lead. Log line: `AE#616: item time leads the presented frame by ...`.
 
 - It re-measures on every line. Between a seek and the next line it keeps the previous value.
+- On an MPEG-TS transcode whose timestamps start later than its playlist, the lead is measured against cues moved by that offset ([Timing of the bypass renditions](formats.md#timing-of-the-bypass-renditions)). If such a server also restarts at an earlier keyframe, `sourceTime` still leads by that gap (AE#763).
 - `clock.sourceTimeFollowsPicture` is false from the time jump until that line, so a host can hold its overlay instead of detecting seeks itself.
 - Without an injected rendition selected, nothing is measured: `sourceTime` is item time and `sourceTimeFollowsPicture` stays false.
 - `currentTime`, `seek(to:)` and the scrubber stay on item time throughout, so a seek round-trips.

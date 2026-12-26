@@ -281,7 +281,8 @@ enum RemoteHLSStandIn {
         // never sees the player's agent, only that of the relay's session, which the probe's shares.
         if purpose.contains(.sidecars), let target = RemoteHLSTimestampAnchor.target(
             mediaPlaylistBody: program.body, media: program.playlist, at: program.url,
-            startPosition: startPosition, timelineOrigin: timelineOrigin ?? 0) {
+            startPosition: startPosition, timelineOrigin: timelineOrigin ?? 0,
+            variantCount: program.variantCount) {
             provider.setTimestampProbe {
                 await RemoteHLSTimestampAnchor.probe(target, credentials: credentials,
                                                      userAgent: needsRelay ? nil : $0)

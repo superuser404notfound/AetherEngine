@@ -253,8 +253,9 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
             // means something else selected it (AVKit's own menu). Its sidecar goes next.
             store.noteRefusedWhilePending()
             EngineLog.emit(
-                "[AetherEngine] AE#984: subtitle rendition ord=\(ordinal) requested before its sidecar is "
-                + "decoded and the origin's timestamps are read; answering 404 so AVPlayer asks again, and fetching it next", category: .hlsServer)
+                "[AetherEngine] AE#984: subtitle rendition ord=\(ordinal) requested before it is ready "
+                + "(\(store.isFinished ? "the origin's timestamps are still being read" : "its sidecar is next")); "
+                + "answering 404 so AVPlayer asks again", category: .hlsServer)
             return nil
         }
         let cues = store.allCues()
