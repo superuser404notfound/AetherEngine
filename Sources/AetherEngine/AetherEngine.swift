@@ -6063,7 +6063,11 @@ public final class AetherEngine: ObservableObject {
         // on its own (reload at position, audio-track switch, AirPlay LAN swap, background return)
         // reopen the same source and keep it; a different item starts at 1.0, so a host whose speed
         // control resets per item cannot end up showing 1.0 over a session still running at 1.5.
-        if !Self.rateSurvivesLoad(of: source, loadedURL: loadedURL) { desiredRate = nil; bitstreamYieldedToSpeed = false }
+        if !Self.rateSurvivesLoad(of: source, loadedURL: loadedURL) {
+            desiredRate = nil
+            desiredVarispeed = 1
+            bitstreamYieldedToSpeed = false
+        }
         // AE#1221: a master whose ingest reroute could not play the stream keeps the native mount.
         if case .url(let candidate) = source, options.nativeRemoteHLS, options.isLive,
            options.nativeRemoteHLSIngestFallback, ingestRerouteFailures.remembers(candidate, now: Date()) {
@@ -9629,6 +9633,7 @@ public final class AetherEngine: ObservableObject {
         // #436: the speed belongs to the item, so it leaves with it. Same lifetime as the staged
         // Now-Playing card above, and for the same reason: a reload keeps it through the seam.
         desiredRate = nil
+        desiredVarispeed = 1
         bitstreamYieldedToSpeed = false
         // Clear loadedURL on public stop() so reloadAtCurrentPosition can't resurrect the URL after dismissal
         // and selectSubtitleTrack can't spawn a side demuxer against a stopped session.
@@ -10944,6 +10949,28 @@ public final class AetherEngine: ObservableObject {
         activeTransportHost?.setRate(clamped)
         // A rate of zero parks the renderer path without a state change; the activator follows it.
         atmosOutputActivator?.refresh()
+    }
+
+    /// What `setVarispeed` takes.
+    public static let varispeedRange: ClosedRange<Float> = 0.25...4
+
+    /// The varispeed asked for. Same lifetime as `desiredRate`.
+    var desiredVarispeed: Float = 1
+
+    /// Whether `setVarispeed` changes this session's sound: an audio-only session the engine decodes to PCM
+    /// itself. False for video, for the AVPlayer audio path and for object audio or bitstreams. Query after load.
+    public var supportsVarispeed: Bool { audioHost?.supportsVarispeed ?? false }
+
+    /// Play faster or slower with the pitch following, the way a turntable does, on top of `setRate`, which
+    /// keeps the pitch: the two multiply. 1 is off. Clamped to `varispeedRange` (AE#1461).
+    ///
+    /// Made for a speed that moves all the time. `setRate` pauses the renderer's queue for every change, which
+    /// is 30 to 100 ms of silence each; this one resamples ahead of the renderer, so after the first change from 1,
+    /// about 100 ms of silence, the speed can change any number of times without a gap, 1 included.
+    public func setVarispeed(_ factor: Float) {
+        guard factor.isFinite else { return }
+        desiredVarispeed = min(max(factor, Self.varispeedRange.lowerBound), Self.varispeedRange.upperBound)
+        audioHost?.varispeed = desiredVarispeed
     }
 
     // MARK: - Audio / subtitle track selection

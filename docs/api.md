@@ -1289,6 +1289,7 @@ final class FMP4WebSocketReader: IOReader, FragmentedSegmentBoundarySource, @unc
 | `seek(toSourceTime:)` | Deprecated alias for `seek(to:)`. The clock is unified onto source PTS, so the two are the same call. |
 | `setRate(_:)` | Playback speed. See [Playback speed](#playback-speed). |
 | `maxSupportedRate` | 2.0 for video on the native path, 3.0 for video on the software path (AE#1433) and for audio-only. Query after load, and again when `playbackBackend` changes; returns 2.0 while idle. Size a speed picker against it. |
+| `setVarispeed(_:)`, `varispeedRange`, `supportsVarispeed` | A speed whose pitch follows, on top of `setRate`. Audio-only sessions. See [Varispeed](#varispeed). |
 | `audioDelaySeconds`, `setAudioDelay(_:)` | Lip-sync correction. See [Audio delay](#audio-delay). |
 | `volume` | Pass 0.0 to 1.0 (not clamped). A write before a session exists is remembered and applied at load. |
 | `selectTitle(id:)`, `selectTitle(playlist:)`, `selectChapter(id:)` | Disc titles and chapters. See the note below. |
@@ -1334,6 +1335,17 @@ Where a seek lands:
 - The speed holds across pause and resume, and across the rebuilds a session makes on its own (reload at position, audio-track switch, AirPlay LAN swap, background return).
 - It belongs to the item: loading a different source, or `stop()`, returns to 1.0.
 - Pitch-preserving on both decode routes: `audioTimePitchAlgorithm` is pinned to TimeDomain on the native player item and on the software path's audio renderer, so a speed control never has to be gated on which route a title took.
+
+### Varispeed
+
+`setVarispeed(_:)` plays the sound faster or slower and lets the pitch follow, the way a turntable does (AE#1461). It multiplies with `setRate`, which keeps the pitch. 1 is off, and the factor is clamped to `varispeedRange`, 0.25 to 4.
+
+- **When to use which.** `setRate` is for a speed someone picks. Every change of it silences the renderer for 30 to 100 ms, so it cannot follow a hand. Varispeed resamples the sound ahead of the renderer and can change any number of times without a gap. Only the first change away from 1 costs about 100 ms of silence, because the renderer's queue has to go. Passing 1 on the way costs nothing; after a second at 1 the next change is a first one again.
+- **Delay.** A change is heard about 100 ms later, plus the output latency of the route.
+- **Where it applies.** `supportsVarispeed` is true for an audio-only session the engine decodes to PCM itself. It is false for video, for the audio-only files AVPlayer plays, and for object audio or bitstreams. There the factor is kept but nothing changes. Query it after load.
+- **Position.** `currentTime` follows the sound, so at 0.5 it moves half as fast.
+- **Lifetime.** The same as the rate's: it holds across pause, seek and the session's own rebuilds, and returns to 1 with a different source or `stop()`.
+- The Now Playing card shows the `setRate` speed only. A position that drifts from it is published again.
 
 ### Audio delay
 

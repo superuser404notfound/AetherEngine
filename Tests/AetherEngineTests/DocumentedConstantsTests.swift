@@ -942,6 +942,14 @@ final class DocumentedConstantsTests: XCTestCase {
                       "setRate's own documentation must keep saying which paths correct pitch")
     }
 
+    func testVarispeedNumbersAreDocumented() throws {
+        let docs = try documentation()
+        XCTAssertEqual(AetherEngine.varispeedRange, 0.25 ... 4)
+        assertDocumented("clamped to `varispeedRange`, 0.25 to 4", docs)
+        XCTAssertEqual(AudioOutput.varispeedLead, 0.1)
+        assertDocumented("A change is heard about 100 ms later", docs)
+    }
+
     // MARK: - The version the engine reports about itself (AetherPlayer#7)
 
     /// `AetherEngine.version` is the number a host puts in its About panel and in the header of the
