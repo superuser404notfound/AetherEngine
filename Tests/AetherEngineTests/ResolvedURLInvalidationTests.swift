@@ -424,6 +424,7 @@ struct ResolvedURLInvalidationTests {
         let tailStart = totalSize - Int64(AVIOReader.tailPrefetchBytes)
         let healAt = try #require(cdn.requestLog.map(\.start).first { $0 > 0 && $0 < tailStart })
         #expect(healAt <= cutAfter - Int64(AVIOReader.rangeCheckBytes))
+        #expect(healAt > cutAfter / 2, "the reader threw away most of what it had: \(cdn.requestLog)")
         // The refused attempt against the pin plus the healed one, both at the cut offset.
         let attemptsAtTheCut = cdn.requestLog.filter { $0.start == healAt }.count
         #expect(attemptsAtTheCut == 2,

@@ -268,7 +268,7 @@ final class Issue684PumpJoinSpentTests: XCTestCase {
 
         origin.release("a2.ts")
         waitUntil("the join to be spent") { reader.joinIsSpent }
-        // The join is spent once the reader handed the segment out; the drain adds it a moment later.
+        // Spent means committed to the reader; the drain may still have to read it.
         waitUntil("the drain to have the last segment") { audio.bytes == three }
         XCTAssertEqual(audio.bytes, three)
     }
