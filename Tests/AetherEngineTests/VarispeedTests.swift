@@ -178,11 +178,43 @@ struct VarispeedTests {
 
         output.setVarispeed(2)
         output.flush()
-        for buffer in try toneBuffers(seconds: 60, from: 30 * 48_000) { output.enqueue(sampleBuffer: buffer) }
         output.seekClock(to: CMTime(value: 30, timescale: 1), rate: 1)
+        for buffer in try toneBuffers(seconds: 60, from: 28 * 48_000) { output.enqueue(sampleBuffer: buffer) }
         try await waitFor { output.varispeedPlaying == 2 }
+        #expect(output.currentTimeSeconds >= 30, "the target, not where the demuxer landed")
         try await waitUntil(output, runsAt: 2)
-        #expect(output.currentTimeSeconds > 30)
+
+        // A quarter of a second of the source is half a second of the clock at half speed.
+        output.setVarispeed(0.5)
+        try await waitFor { output.varispeedPlaying == 0.5 }
+        output.pause()
+        let now = output.currentTimeSeconds
+        #expect(abs(output.seconds(untilSource: now + 0.25) - 0.5) < 0.01)
+        #expect(!output.varispeedTimerRuns, "a paused clock takes no sound")
+        output.setRate(1)
+        #expect(output.varispeedTimerRuns)
+    }
+
+    @Test("Unused, it holds on to what has not played and nothing else", .timeLimit(.minutes(3)))
+    func unusedItLetsGoOfWhatPlayed() async throws {
+        let output = AudioOutput()
+        defer { output.stop() }
+        output.volume = 0
+        output.allowVarispeed()
+        let buffers = try toneBuffers(seconds: 60)
+        for buffer in buffers.dropLast() { output.enqueue(sampleBuffer: buffer) }
+        output.seekClock(to: CMTime(value: 50, timescale: 1), rate: 0)
+        try await waitFor { output.currentTimeSeconds == 50 }
+        output.enqueue(sampleBuffer: buffers[buffers.count - 1])
+        #expect(output.varispeedHeldSeconds > 10 && output.varispeedHeldSeconds < 10.1)
+    }
+
+    @Test("The read head starts at the target of a seek, wherever the first buffers lie")
+    func startsAtTheTarget() throws {
+        var reader = VarispeedReader()
+        reader.start(at: 1.005)
+        for buffer in try toneBuffers(seconds: 2) { reader.append(buffer) }
+        #expect(try abs(#require(reader.position) - 1.005) < 0.0001)
     }
 
     @Test("A speed that passes 1 on its way keeps the queue: throwing it away is the silence",

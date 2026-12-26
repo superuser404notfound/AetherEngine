@@ -27,6 +27,8 @@ struct VarispeedReader {
     /// The piece the read head stands in, and where in it, in frames.
     private var index = 0
     private var frame = 0.0
+    /// Nothing before this is read: where the clock was put. A demuxer lands before the target of a seek.
+    private var first = -Double.infinity
 
     /// Interleaved 32-bit float, what `AudioDecoder` writes.
     private static func pcmFormat(of buffer: CMSampleBuffer) -> AudioStreamBasicDescription? {
@@ -41,7 +43,18 @@ struct VarispeedReader {
         guard let format = Self.pcmFormat(of: buffer) else { return }
         pieces.append(Piece(buffer: buffer, start: CMSampleBufferGetPresentationTimeStamp(buffer).seconds,
                             frames: CMSampleBufferGetNumSamples(buffer), format: format))
+        start(at: first)
     }
+
+    /// Reads from `seconds` on, also of what is appended later.
+    mutating func start(at seconds: Double) {
+        first = seconds
+        if let position, position < seconds { move(to: seconds) }
+    }
+
+    #if DEBUG
+    var heldSeconds: Double { pieces.reduce(0) { $0 + $1.end - $1.start } }
+    #endif
 
     /// Lets go of what ended before `seconds`, except the piece the interpolation still looks back into.
     mutating func drop(before seconds: Double) {

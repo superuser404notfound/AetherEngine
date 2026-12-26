@@ -106,6 +106,7 @@ final class AudioOutput: @unchecked Sendable {
         } else {
             synchronizer.setRate(rate, time: time)
         }
+        if varispeedStage == .following { runVarispeedTimerLocked() }
     }
 
     /// AE#395: the renderer's own view of its queue, for the diagnostic line: `status/sufficient/error`.
@@ -830,7 +831,11 @@ final class AudioOutput: @unchecked Sendable {
         #endif
         if varispeedReader != nil {
             varispeedReader?.append(delivered)
-            varispeedReader?.drop(before: timeline.unbent(synchronizer.currentTime()).seconds)
+            let now = timeline.unbent(synchronizer.currentTime()).seconds
+            // The renderer plays its own queue, so nothing else moves the read head on, and only what is
+            // behind it can be dropped.
+            if varispeedStage == .bypassed { varispeedReader?.move(to: now) }
+            varispeedReader?.drop(before: now)
             rendererSkipped = varispeedStage != .bypassed
             pumpVarispeedLocked()
         }
@@ -983,6 +988,13 @@ final class AudioOutput: @unchecked Sendable {
         return t.isFinite ? t : 0
     }
 
+    /// Seconds of the renderers' clock until the sound at `source` has played: with varispeed not the same as
+    /// seconds of the source.
+    func seconds(untilSource source: Double) -> Double {
+        let end = timeline.rendererTime(forSource: RendererTimeline.cmTime(source))
+        return CMTimeSubtract(end, synchronizer.currentTime()).seconds
+    }
+
     // MARK: - Varispeed
 
     /// How the queued sound reaches the renderer. `.bypassed`: as it was enqueued. `.engaging`: not at all,
@@ -1008,7 +1020,7 @@ final class AudioOutput: @unchecked Sendable {
     static let varispeedLead = 0.1
     static let varispeedChunk = 0.01
     /// Leaving `.straight` costs the silence of a first change, and a speed that follows a hand passes 1 all
-    /// the time, so it is over only after this many seconds of sound at 1, or paused at 1. Tests set it.
+    /// the time, so it is over only after this many seconds of sound at 1. Tests set it.
     var varispeedSettle = 1.0
 
     /// Keeps the queued sound readable for `setVarispeed`. PCM only, and only for an output without video:
@@ -1048,6 +1060,16 @@ final class AudioOutput: @unchecked Sendable {
     #if DEBUG
     /// How often the renderer's queue was thrown away for a change of speed.
     private(set) var varispeedEngagements = 0
+    var varispeedHeldSeconds: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return varispeedReader?.heldSeconds ?? 0
+    }
+    var varispeedTimerRuns: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return varispeedTimer != nil
+    }
 
     /// The varispeed of the sound playing now.
     var varispeedPlaying: Double {
@@ -1061,6 +1083,14 @@ final class AudioOutput: @unchecked Sendable {
         varispeedNormal = 0
         // The renderer never holds enough to call it sufficient, so a play would wait for good.
         synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
+        runVarispeedTimerLocked()
+    }
+
+    /// Runs while the clock does: a paused one takes no sound.
+    private func runVarispeedTimerLocked() {
+        varispeedTimer?.cancel()
+        varispeedTimer = nil
+        guard commandedRate > 0 else { return }
         let timer = DispatchSource.makeTimerSource(queue: varispeedQueue)
         timer.schedule(deadline: .now(), repeating: Self.varispeedChunk / 2, leeway: .milliseconds(1))
         timer.setEventHandler { [weak self] in
@@ -1070,7 +1100,6 @@ final class AudioOutput: @unchecked Sendable {
             lock.unlock()
         }
         timer.resume()
-        varispeedTimer?.cancel()
         varispeedTimer = timer
     }
 
@@ -1079,7 +1108,7 @@ final class AudioOutput: @unchecked Sendable {
         guard varispeedStage == .following || varispeedStage == .straight else { return }
         let now = synchronizer.currentTime()
         let rate = Double(commandedRate)
-        if varispeedStage == .following, varispeed == 1, varispeedNormal >= varispeedSettle || rate == 0 {
+        if varispeedStage == .following, varispeed == 1, varispeedNormal >= varispeedSettle, rate > 0 {
             varispeedStage = .straight
             varispeedTimer?.cancel()
             varispeedTimer = nil
@@ -1087,7 +1116,7 @@ final class AudioOutput: @unchecked Sendable {
         }
         let horizon = varispeedStage == .straight ? CMTime.positiveInfinity
             : CMTimeAdd(now, CMTime(seconds: rate * (Self.varispeedLead + (outputLatency() ?? 0)), preferredTimescale: 90_000))
-        while let position = varispeedReader?.position {
+        while rate > 0 || varispeedNext != nil, let position = varispeedReader?.position {
             var next = varispeedNext ?? .negativeInfinity
             if next < now {
                 // Late, or the first chunk: it goes in just ahead of a running clock, and the source waits for
@@ -1203,6 +1232,7 @@ final class AudioOutput: @unchecked Sendable {
         if let revision, revision != _clockCommandRevision { return }
         let rate = playbackEnabled ? rate : 0
         _clockCommandRevision &+= 1
+        varispeedReader?.start(at: timeline.rendererTime(forSource: time).seconds)
         EngineLog.emit("[AudioOutput] seekClock to=\(String(format: "%.3f", time.seconds)) rate=\(rate)", category: .swPlayback)
         endPreroll()
         switch rate > 0 ? preroll : nil {

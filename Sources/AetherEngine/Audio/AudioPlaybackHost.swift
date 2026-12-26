@@ -733,7 +733,7 @@ final class AudioPlaybackHost {
                 // Wait for the clock to play through before signaling end, else host advances seconds early.
                 // A paused session with a next item staged does not end here, it joins on play.
                 let joinWaitsForPlay = !isPlaying() && (chain.hasPending || chain.isCommitted)
-                if !joinWaitsForPlay, (audioOutput?.currentTimeSeconds ?? mark.end) >= mark.end - 0.25 { break }
+                if !joinWaitsForPlay, (audioOutput?.seconds(untilSource: mark.end) ?? 0) <= 0.25 { break }
                 autoreleasepool {
                     Thread.sleep(forTimeInterval: 0.1)
                 }
@@ -909,7 +909,7 @@ final class AudioPlaybackHost {
         didParkClockAtEnd = true
         guard clockArmed, let aOut = audioOutput else { return }
         let tail = SoftwareEndOfMediaClock.tailPlayoutSeconds(
-            clockSeconds: aOut.currentTimeSeconds,
+            clockSeconds: lastEnqueuedEnd - aOut.seconds(untilSource: lastEnqueuedEnd),
             lastAudioPts: lastEnqueuedEnd
         )
         guard tail > 0 else { return parkClockNow(notAfter: lastEnqueuedEnd) }
