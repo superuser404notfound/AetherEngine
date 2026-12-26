@@ -510,7 +510,7 @@ struct LiveLoopbackRecoveryTests {
             engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
                 || (engine.isBuffering && host.renderedTime > 5)
         }
-        let viaOutage = engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
+        let outageSeen = engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
         let held = host.renderedTime
         let seekGenBefore = engine.currentSeekGeneration
         let duration = try #require(engine.liveTargetDurationSeconds)
@@ -520,10 +520,13 @@ struct LiveLoopbackRecoveryTests {
         // On the stall leg the landing waits until the catch-up is decided, as in catchUpDecided.
         try await waitFor {
             host.timeControlStatus == .playing && !host.seekInFlight && host.renderedTime > held + duration
-                && (viaOutage || engine.pendingLiveCatchUp == nil
+                && (outageSeen || host.itemGeneration != item || engine.pendingLiveCatchUp == nil
                     && (engine.currentSeekGeneration != seekGenBefore
                         || host.renderedTime - held > duration * LiveReloadPolicy.stallCatchUpHardLimitTargetDurations))
         }
+        // The outage close runs on the engine's clock, so the swap can still come after the stall was seen:
+        // on a loaded runner the backlog reached the window too late (AE#1325). The path is known here.
+        let viaOutage = outageSeen || host.itemGeneration != item
         let landed = host.avPlayer.currentTime().seconds
         let landedAt = ContinuousClock.now
         let edgeAtLanding = try #require(engine.nativeVideoSession?.residentCeilingOutputSeconds())
@@ -539,7 +542,7 @@ struct LiveLoopbackRecoveryTests {
         let jumps = engine.currentSeekGeneration - seekGenBefore
         let pendingAfter = engine.pendingLiveCatchUp != nil || engine.liveCatchUpAfterOutageSwap != nil
         let summary = Comment(rawValue:
-            "http viaOutage=\(viaOutage) held=\(String(format: "%.2f", held)) "
+            "http viaOutage=\(viaOutage) seenAtStall=\(outageSeen) held=\(String(format: "%.2f", held)) "
             + "edge=\(String(format: "%.2f", edgeAtLanding)) itemEdge=\(String(format: "%.2f", itemEdgeAtLanding)) "
             + "expected=\(String(format: "%.2f", expected)) landed=\(String(format: "%.2f", landed)) "
             + "settled=\(String(format: "%.2f", settled)) jumps=\(jumps) pendingAfter=\(pendingAfter)")
