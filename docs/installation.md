@@ -146,7 +146,7 @@ The engine gets FFmpeg from [FFmpegBuild-SPM](https://github.com/superuser404not
 .product(name: "AetherLibavformat", package: "FFmpegBuild-SPM")
 ```
 
-Module names and version numbers stay the same. Both packages declare the same targets, so with FFmpegBuild still in the graph SwiftPM stops with an error about similar targets.
+The switch comes with a major version (8.0.0), so `from: "7.x"` does not pull it in by itself. Module names and version numbers stay the same. Both packages declare the same targets, so with FFmpegBuild still in the graph SwiftPM stops with an error about similar targets.
 
 ## FFmpeg in the same app
 

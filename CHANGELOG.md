@@ -10,6 +10,8 @@ the public-API contract.
 
 ## [Unreleased]
 
+The next release is a major (8.0.0), because an app that lists FFmpegBuild itself has to change that line.
+
 ### Changed
 
 - **FFmpeg comes from FFmpegBuild-SPM (FFmpegBuild#20, reported by @altaywtf).** A fresh clone of FFmpegBuild carries
