@@ -3900,7 +3900,7 @@ Serves an I-frame rendition next to the master, so a stock `AVPlayerViewControll
 | `.host` | A host that writes its own criteria before `load()`, or none, so the panel stays in the output format chosen in tvOS Settings (a Dynamic Range "System" setting). See the note below. |
 
 - **`.engine`.** A primary engine load credits elapsed load time since its synchronous criteria write against the 200 ms brief play-gate grace, while still running an immediate entry poll before starting playback.
-- **`.engine` after a failed probe.** When the first open of a VOD URL fails, the engine opens it once more. It writes no criteria until that second open has read the format and frame rate (AE#1460). If the second open fails too, the panel keeps its mode and the load throws.
+- **`.engine` after a failed probe.** When the first open of a VOD URL fails, the engine opens it once more. On the native route it writes no criteria until that second open has read the format and frame rate (AE#1460). If the second open fails too, the load throws and the panel stays in the mode it had, which can be the previous title's HDR mode until `stop()` or the next load. On the software route, and when the URL turns out to be an HLS playlist, it only clears what the previous title left behind.
 - **`.host`.** The engine never writes, and clears only criteria it left applied itself. It uses the full 200 ms brief play-gate budget instead of AVKit's one second, reads the panel as on its own path, and still waits out a switch it sees running.
 - `.avKit` and `.host` win over `suppressDisplayCriteria`. A `.secondary` engine never writes.
 

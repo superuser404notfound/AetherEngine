@@ -2063,6 +2063,8 @@ public final class AetherEngine: ObservableObject {
     var nativeAudioActivationForTesting: (@MainActor () -> Void)?
     /// AE#800: runs inside the play gate after its own wait, standing in for a panel that takes its
     /// time to switch. The display criteria cannot be driven on macOS.
+    /// Told of every criteria write a load makes, on every platform (AE#1460).
+    var displayCriteriaWriteForTesting: (@MainActor (VideoFormat, Double?) -> Void)?
     var playGateHoldForTesting: (@MainActor () async -> Void)?
     /// AE#628: lets a test drive the drain tick with a real decoder but no playback session.
     var subtitleDrainDecoderFactoryForTesting: ((Int32) -> EmbeddedSubtitleDecoder?)?
@@ -7014,6 +7016,7 @@ public final class AetherEngine: ObservableObject {
         var pictureKnown = probeOpened
         func writeDisplayCriteria(besideLoad: Bool, ownsProbe: Bool) async throws {
             let codecTag: FourCharCode? = detectedDVProfile ? 0x64766831 : nil
+            displayCriteriaWriteForTesting?(effectiveFormat, snappedRate)
             switch displayCriteria.apply(
                 format: effectiveFormat,
                 frameRate: snappedRate,
@@ -7054,6 +7057,7 @@ public final class AetherEngine: ObservableObject {
             detectedFormat = video.format
             detectedRate = video.frameRate
             detectedDVBaseLayerPresentable = video.dvBaseLayerPresentable
+            sessionDVHandling = options.dolbyVisionHandling.resolved(forDolbyVisionProfile: video.dvProfile)
             presentsDolbyVisionBaseLayer = sessionDVHandling == .baseLayerOnly && video.dvBaseLayerPresentable
             detectedDVProfile = video.format == .dolbyVision && !presentsDolbyVisionBaseLayer
             effectiveFormat = Self.rebuildClampedVideoFormat(
@@ -7938,6 +7942,9 @@ public final class AetherEngine: ObservableObject {
                     elType: elType,
                     audioOutputWaitsForPlayGate: true
                 )
+                // AE#1460: this route never learns the picture before it plays, so a mode the previous title
+                // left behind goes back to the default. The play gate below waits for that switch.
+                if criteriaAwaitReopen { resetDisplayCriteriaRespectingOthers() }
                 playbackBackend = .software
                 lastRequiresDeinterlaceWarmup = requiresDeinterlaceWarmup
                 lastInverseTelecine = inverseTelecine
@@ -8073,7 +8080,8 @@ public final class AetherEngine: ObservableObject {
                     keepDvh1TagWithoutDV: options.keepDvh1TagWithoutDV,
                     forceDolbyVisionOnNonDVDisplay: options.forceDolbyVisionOnNonDVDisplay,
                     forcedDolbyVisionYieldsToHDR10Plus: forcedDVYieldsToHDR10Plus,
-                    dolbyVisionHandling: sessionDVHandling,
+                    // Unresolved after a failed probe: the session resolves it when its own open has the profile.
+                    dolbyVisionHandling: probeOpened ? sessionDVHandling : options.dolbyVisionHandling,
                     dolbyVisionRPUProfile: detectedDVRPUProfile,
                     measuredFrameRate: measuredFrameRate,
                     matchContentEnabled: options.matchContentEnabled,
@@ -8214,6 +8222,9 @@ public final class AetherEngine: ObservableObject {
             if RemoteHLSMediaSelection.shouldReroute(failure: error, isCustomSource: isCustomSource),
                case .url(let hlsURL) = source,
                loadGeneration == gen {
+                // AE#1460: the bypass writes criteria for HDR only, so an SDR stream would play in the mode
+                // the previous title left behind.
+                if criteriaAwaitReopen { resetDisplayCriteriaRespectingOthers() }
                 if case .taken(let probe) = try await rerouteOntoMPEGTSIngest(
                     playlistURL: hlsURL,
                     options: loadedOptions,

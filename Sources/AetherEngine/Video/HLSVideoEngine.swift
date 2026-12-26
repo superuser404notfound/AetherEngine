@@ -76,7 +76,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// From `LoadOptions.dolbyVisionHandling`; default `.automatic`. `.baseLayerOnly` sends a Dolby
     /// Vision source with a presentable base layer down the plain hvc1 / av01 route on every display
     /// (`VideoRoutingPolicy.presentsDolbyVisionBaseLayer`), ahead of every DV branch including AE#455.
-    let dolbyVisionHandling: DolbyVisionHandling
+    /// Resolved against the source by the load, or by `prepare()` when it opened the source itself.
+    private(set) var dolbyVisionHandling: DolbyVisionHandling
 
     /// From `LoadOptions.stereoPresentation`: how a 3D source is presented (`StereoVideoSignal.resolve`).
     let stereoPresentation: StereoPresentation
@@ -2084,7 +2085,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
         guard videoIndex >= 0, let videoStream = dem.stream(at: videoIndex) else {
             throw HLSVideoEngineError.noVideoStream
         }
-        if opensItself { reopenedVideo = ReopenedVideo(stream: videoStream) }
+        if opensItself {
+            let video = ReopenedVideo(stream: videoStream)
+            reopenedVideo = video
+            dolbyVisionHandling = dolbyVisionHandling.resolved(forDolbyVisionProfile: video.dvProfile)
+        }
         let sourceCodecpar = videoStream.pointee.codecpar!
         // The transcode route: from here on `codecpar` is the stream the encoder produces, which is
         // what the codec route, the playlists and the muxer describe. The source's own parameters
