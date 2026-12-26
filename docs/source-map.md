@@ -123,6 +123,7 @@ Notes:
 | `AudioClockAnchor.swift` | Software path: sample-count PTS anchor so consecutive buffers line up exactly; re-anchors on >100 ms drift (AVSampleBufferAudioRenderer crackle, #89). |
 | `AudioDecoder.swift` | Software path: libavcodec → PCM → `CMSampleBuffer`, with channel-layout tagging that names the resampler's own order (#401). |
 | `AudioDecoderOptions.swift` | How every audible FFmpeg audio decoder opens: AC-3 and E-AC-3 without the stream's dynamic range compression (`drc_scale` 0), as Apple's decoder plays them. |
+| `DolbyDialnorm.swift` | Sets the dialogue level of AC-3 and E-AC-3 frames to -31 before they go to the receiver, and corrects their checksum. |
 | `AudioOutput.swift` | Software path: `AVSampleBufferAudioRenderer` + synchronizer (master clock). |
 | `AudioPlaybackHost.swift` | Audio-only path: FFmpeg demux and decode into `AVSampleBufferAudioRenderer` for codecs off the whitelist. Its producer comes from `SoftwareAudioProducerFactory`, so TrueHD Atmos and DTS:X render into a bed here too (AE#781). |
 | `AudioPlaybackHost+Join.swift` | AE#1288: the demux loop's join into the next item at end of file. Opens a network item, primes its decoder, checks the output format, commits and shifts its timestamps behind the last queued sample. |

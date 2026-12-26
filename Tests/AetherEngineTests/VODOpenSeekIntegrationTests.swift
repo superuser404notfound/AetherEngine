@@ -53,6 +53,9 @@ struct VODOpenSeekIntegrationTests {
             #expect(landed)
             try await waitFor { engine.currentTime > target + 1 }
             #expect(player.currentItem?.error == nil)
+            let shown = player.currentTime().seconds
+            #expect(engine.nativeHost?.sourceHasMorePictures([shown - 0.8, shown - 0.5, shown - 0.2]) == true,
+                    "AE#1346: the pictures around the playhead are known after a seek")
         }
         engine.pause()
         await engine.seek(to: 6)
@@ -102,13 +105,15 @@ struct VODOpenSeekIntegrationTests {
         try await waitFor { engine.state == .playing && engine.currentTime > 0.5 }
         let host = try #require(engine.nativeHost)
         let player = try #require(engine.currentAVPlayer)
+        #expect(host.sourceHasMorePictures([0, 0.24, 0.48]), "25 fps")
+        #expect(!host.sourceHasMorePictures([0, 0.04, 0.08]) && !host.sourceHasMorePictures([500, 500.4]))
         engine.setRate(1.25)
         try await waitFor { player.rate == 1.25 && player.timeControlStatus == .playing }
         var states: [PlaybackState] = []
         let observer = engine.$state.dropFirst().sink { states.append($0) }
         defer { observer.cancel() }
 
-        host.onVideoPresentationRecovery?(.nudge, engine.currentTime, true)
+        _ = host.onVideoPresentationRecovery?(.nudge, engine.currentTime, true)
         #expect(player.rate == 0 && host.isRestartingTransport)
         try await waitFor { !host.isRestartingTransport && player.timeControlStatus == .playing }
         let resumed = engine.currentTime

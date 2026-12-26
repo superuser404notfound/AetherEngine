@@ -10,6 +10,8 @@ the public-API contract.
 
 ## [Unreleased]
 
+The next release is a major (8.0.0), because an app that lists FFmpegBuild itself has to change that line.
+
 ### Added
 
 - **`setVarispeed(_:)` plays faster or slower with the pitch following, like a turntable (AE#1461).** `setRate` keeps the
@@ -17,6 +19,36 @@ the public-API contract.
   Varispeed multiplies with it and can change many times a second without a gap. `supportsVarispeed` says whether the
   session can do it: audio-only sessions the engine decodes to PCM. See
   [api.md › Varispeed](docs/api.md#varispeed).
+
+- **Dolby bitstreams can go out without the receiver turning them down (asked for by FunnyBoy on Discord).** A Dolby
+  Digital or Dolby Digital Plus track names its dialogue level, and a receiver lowers it by up to 30 dB for that. With
+  `LoadOptions.audioBitstreamIgnoresDialnorm` the level goes out as -31, which lowers nothing. Off by default, and not
+  tried on a receiver yet. See [formats.md › Dialogue level](docs/formats.md#dialogue-level-dialnorm-of-dolby-bitstreams).
+
+### Changed
+
+- **FFmpeg comes from FFmpegBuild-SPM (FFmpegBuild#20, reported by @altaywtf).** A fresh clone of FFmpegBuild carries
+  every binary ever released, about 890 MB. The new package downloads the ZIPs of one release, about 90 MB, with the
+  same frameworks. **If your app lists FFmpegBuild itself, change that line to
+  `https://github.com/superuser404notfound/FFmpegBuild-SPM` and its `package:` name in the same step.** With both in the
+  graph SwiftPM refuses to resolve. Apps that only list AetherEngine have nothing to do. See
+  [installation.md › The FFmpeg package](docs/installation.md#the-ffmpeg-package).
+
+### Fixed
+
+- **A source that fails to open no longer makes the TV switch modes (AE#1460, reported by @CHANTXU64).** After a
+  failed first open the engine asked for SDR at 24 Hz before trying again, so the screen went black for a film that never
+  started. It now waits until the second open has read the real format and frame rate, and asks for nothing when that
+  one fails too. A film that opens on the second try gets its own mode, HDR included. Not tried on an Apple TV yet.
+- **`nativeVideoFrameRecovery` really sees a keyframe-only picture (AE#1346, found by @chicring).**
+  AVPlayer reports a frame rate of 0 for the engine's own playlist, and without a rate the check added in 7.87.0 never
+  ran. It now falls back to the rate the engine probed. It also judges the picture after going back from 2x to normal
+  speed, after a seek that comes in the first seconds, and in a session that resumes in the middle and shows only
+  keyframes from the start. The first repair comes 2 s sooner. @chicring measured on an iPhone 17 Pro that the
+  half-second hold brings the picture back.
+- **A slow seek reads the same on a Mac as on an Apple TV (AE#1459, reported and measured by @maximecmb).** At the seek
+  deadline macOS measured the buffer from the target and compared it with the old picture. A forward seek then never
+  read as starved and a backward one always did. Both are now measured from the picture on screen.
 
 ## [7.87.0] - 2026-12-26
 

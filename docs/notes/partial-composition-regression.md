@@ -30,7 +30,7 @@ Run on an Apple Silicon / Xcode development host with `ffmpeg` (built with libx2
 bash Scripts/test-h264-partial-composition-controls.sh
 ```
 
-**FFmpeg checkout.** The runtime compiler uses the exact `FFmpegBuild` revision in `Package.resolved`. After normal package resolution it defaults to `.build/checkouts/FFmpegBuild`. If needed, set `AETHER_FFMPEG_CHECKOUT` to an existing checkout at that exact revision. The script does not resolve or update dependencies itself.
+**FFmpeg binaries.** The runtime compiler uses the exact `FFmpegBuild-SPM` revision in `Package.resolved`. After normal package resolution it reads the frameworks from `.build/artifacts/ffmpegbuild-spm`. If your build folder is somewhere else (`--scratch-path`), set `AETHER_SWIFTPM_BUILD` to it. The script does not resolve or update dependencies itself.
 
 **Fixtures.** All are generated solid colour plus tone, not an excerpt of any private film. The generators clear only `ctts` offset fields, without changing box lengths, DTS, compressed packets or audio.
 

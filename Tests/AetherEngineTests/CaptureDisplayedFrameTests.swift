@@ -1,3 +1,4 @@
+import os
 import Testing
 import Foundation
 import CoreMedia
@@ -159,19 +160,23 @@ struct CaptureDisplayedFrameTests {
                 != kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
     }
 
-    nonisolated static func blockedRead() { Thread.sleep(forTimeInterval: 3) }
+    nonisolated static func blockedRead(until released: DispatchSemaphore) { _ = released.wait(timeout: .now() + 120) }
 
     @Test("a decode that overruns its budget gives up, even one that ignores cancellation")
     func decodeBudget() async throws {
         let extractor = FrameExtractor(url: URL(fileURLWithPath: "/nonexistent-ae1318.mp4"))
-        let started = ContinuousClock.now
+        let released = DispatchSemaphore(value: 0)
+        let readEnded = OSAllocatedUnfairLock(initialState: false)
         let image = await AetherEngine.boundedDecode(on: extractor, budgetSeconds: 0.05) { _ in
             // A blocked read: it neither checks nor answers cancellation.
-            Self.blockedRead()
+            Self.blockedRead(until: released)
+            readEnded.withLock { $0 = true }
             return nil
         }
         #expect(image == nil)
-        #expect(ContinuousClock.now - started < .seconds(2))
+        // Back while the read still blocks, however long a busy machine took to get here.
+        #expect(!readEnded.withLock { $0 })
+        released.signal()
     }
 
     nonisolated static let profile81URL = URL(fileURLWithPath: #filePath)

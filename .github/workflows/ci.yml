@@ -114,7 +114,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -133,11 +135,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # SwiftPM's shared clone cache. Fetching FFmpegBuild alone took ~45 s per job; a cached clone
-      # only fetches what changed. A miss or a failed restore costs nothing but that fetch.
+      # SwiftPM's shared caches, the clones and the FFmpeg ZIPs. A cached clone only fetches what
+      # changed. A miss or a failed restore costs nothing but that fetch.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -179,7 +183,7 @@ jobs:
       # pass over the suite on every push was one more draw for an unrelated flake (2 of 6 flaky reds
       # in 2026-11-04..06 were in it) and 5.5 min on the slowest job.
 
-      # Standalone swiftc builds. They link FFmpegBuild out of `.build/checkouts`, so they ride in the
+      # Standalone swiftc builds. They link FFmpeg out of `.build/artifacts`, so they ride in the
       # job that resolved it. Each script compiles a hand-picked file list, so a new reference in a
       # file under test breaks it: add the real file to the list, never a stub (a build with shims
       # compiles a different file).
@@ -223,7 +227,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -282,7 +288,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -322,7 +330,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -358,7 +368,9 @@ jobs:
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 

@@ -46,12 +46,12 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     private var silentFramesLeft = 0
     private lazy var silentFramesAtStart = Int(AudioOutput.burstResumeSilence * Double(outputSampleRate))
 
-    init(stream: UnsafeMutablePointer<AVStream>, codec: SpdifMuxer.Codec) throws {
+    init(stream: UnsafeMutablePointer<AVStream>, codec: SpdifMuxer.Codec, ignoresDialnorm: Bool = false) throws {
         let par = stream.pointee.codecpar!
         let rate = Int(par.pointee.sample_rate)
         guard Self.carries(codec, sourceSampleRate: rate) else { throw AudioDecoderError.noCodecParameters }
         self.codec = codec
-        self.muxer = try SpdifMuxer(codec: codec, codecpar: par)
+        self.muxer = try SpdifMuxer(codec: codec, codecpar: par, ignoresDialnorm: ignoresDialnorm)
         self.outputSampleRate = muxer.outputSampleRate
         self.sourceSampleRate = rate
         self.awaitsMajorSync = codec == .trueHD

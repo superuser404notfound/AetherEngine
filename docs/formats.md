@@ -1623,6 +1623,22 @@ A track that overflows often never leaves the core at 10 s, most likely because 
 
 The choice goes by the profile FFmpeg reads while probing. FFmpeg knows only two of DTS:X's markers, so a DTS:X track it calls plain DTS-HD MA still goes to the receiver. A DTS-HD MA track without X that overflows in loud scenes does too.
 
+#### Dialogue level (dialnorm) of Dolby bitstreams
+
+`LoadOptions.audioBitstreamIgnoresDialnorm` (off by default) stops the receiver from turning Dolby Digital and Dolby Digital Plus tracks down.
+
+Each frame of such a track names the level its dialogue was mixed at, from -1 to -31 dB. A decoder that follows it lowers the track until dialogue sits at -31, so a track marked -27 plays 4 dB quieter. With the option the engine writes -31 into every frame before it wraps it, and corrects the frame's checksum. The sound itself is not touched (`DolbyDialnorm`).
+
+- **Bitstream only.** Decoded tracks need no option. Neither FFmpeg's decoder as the engine opens it nor Apple's applied the level in a measurement with AC-3 (-20 and -31 came out equally loud).
+- **AC-3 and E-AC-3 only.** TrueHD and DTS go out unchanged.
+- **Atmos may get lost.** The object data of a DD+ Atmos track can carry a check of its own that covers the old level, and that one cannot be redone. A receiver that tests it may play the track without Atmos. Nobody has tried it on a receiver with this engine yet.
+- **Loudness differs more between tracks.** Evening that out is what the level is for.
+- The log names the level of the first frame: `[Passthrough] E-AC-3 dialnorm -27 goes out as -31`.
+
+The idea came from [CroqueMr's Kodi change](https://github.com/CroqueMr/xbmc/pull/246), which FunnyBoy pointed out. The code follows ATSC A/52.
+
+#### TrueHD, DTS-HD and what receivers do
+
 **Why TrueHD is not in `BitstreamCodec.compressed`.** Its transport is a Dolby MAT frame of fixed size, 24.5 Mbit/s whatever the track's own rate, which needs eight PCM channels at 192 kHz reaching the receiver bit for bit. tvOS grants as many PCM channels as the HDMI sink reports. Behind a TV on eARC that was 6 (Sonos Arc), and on the Beam the 8 granted channels arrived as "Multichannel PCM 5.1, no audio", although the Beam itself decodes TrueHD from other sources. Plain eight-channel PCM (a tone on each channel) arrived at the Beam as "Multichannel PCM 5.1" too, and at 192 kHz as "5.1, no audio", so the mixdown happens behind the Apple TV, in the TV or the soundbar. Many TVs do that whatever their passthrough setting, since the setting applies to a stream the source marks as compressed and an app can only send PCM. Some TVs pass the eight channels untouched, though (see "TVs between the Apple TV and the sink" below).
 
 **TrueHD and DTS-HD whole (`.trueHD`, `.dtsHD`).** Built for an AV receiver connected to the Apple TV directly. Two testers measured it there (AE#1302). Before the engine used Remote IO, TrueHD did not get through (what sinks do now is in the table under "What testers reported so far"):

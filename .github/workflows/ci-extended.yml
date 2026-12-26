@@ -62,19 +62,23 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
       - name: swift build --build-tests
         run: swift build --build-tests ${{ matrix.traits && '--enable-all-traits' || '' }}
 
-      # On one thread the whole suite takes 7 to 11 min on a runner (2026-12-10: 7 min, 2026-12-11: still
-      # finishing tests at 10 min, twice), so the hang deadline sits above that, under the job's 45.
+      # The two tiers take 8 min together on the Mac; on a runner the undivided suite took 7 to 11. The hang
+      # deadline sits above that, under the job's 45.
+      # In the two tiers of the per-push gate: with the whole suite at once the playback tests waited for
+      # the one thread until their 3 minute limit ran out, 45 issues on 2026-12-26 (AE#1325).
       - name: swift test (one-thread cooperative pool)
         env:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
-        run: Scripts/ci-hang-watchdog.sh 20 swift test --skip-build --disable-xctest ${{ matrix.traits && '--enable-all-traits' || '' }}
+        run: Scripts/ci-hang-watchdog.sh 25 Scripts/ci-test-tiers.sh --disable-xctest ${{ matrix.traits && '--enable-all-traits' || '' }}
 
   # Three passes of the suite in its two tiers with the default traits (the per-push integration job
   # builds with every optional component), and a comment on the flake tracking issue (#1325) listing
@@ -103,7 +107,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -159,7 +165,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -201,7 +209,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
@@ -296,7 +306,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: runner.environment != 'self-hosted'
         with:
-          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/repositories
+            ~/Library/Caches/org.swift.swiftpm/artifacts
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 

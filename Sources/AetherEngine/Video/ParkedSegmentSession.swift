@@ -45,6 +45,8 @@ final class ParkedSegmentSession: @unchecked Sendable {
     /// there was missing (measured: none between the resume point and the pump's start). In RAM
     /// while parked; text tracks are kilobytes, bitmap tracks stay under the store's own caps.
     let subtitles: SubtitlePacketStore
+    /// Which pictures the parked segments hold, for the same reason (AE#1346).
+    let videoPictureTimes: VideoPictureTimes
     /// The same for closed captions, which no packet store holds (AE#1380).
     let closedCaptions: ClosedCaptionHarvest?
     /// Set when the parked session's cue prewarm ran into its cap and its plan fell back to the
@@ -70,6 +72,7 @@ final class ParkedSegmentSession: @unchecked Sendable {
     init(key: Key, plan: [HLSVideoEngine.Segment], segments: SegmentCache.ParkedSegments,
          epochAxis: EpochAxisTable, playlistShiftSeconds: Double,
          lateAudioStarts: [HLSSegmentProducer.LateAudioStart] = [], subtitles: SubtitlePacketStore,
+         videoPictureTimes: VideoPictureTimes = VideoPictureTimes(),
          closedCaptions: ClosedCaptionHarvest? = nil,
          unindexedSource: UnindexedSource? = nil, markerFD: Int32) {
         self.key = key
@@ -79,6 +82,7 @@ final class ParkedSegmentSession: @unchecked Sendable {
         self.playlistShiftSeconds = playlistShiftSeconds
         self.lateAudioStarts = lateAudioStarts
         self.subtitles = subtitles
+        self.videoPictureTimes = videoPictureTimes
         self.closedCaptions = closedCaptions
         self.unindexedSource = unindexedSource
         self.markerFD = markerFD

@@ -14,9 +14,12 @@ struct VideoPresentationProgress {
 
     mutating func rearm() { attempts = 0; suspectClock = nil; suspectAt = nil }
 
+    /// The action `observe` returned last could not be carried out.
+    mutating func withdraw() { attempts = Swift.max(0, attempts - 1) }
+
     mutating func observe(clock: Double, now: Double, eligible: Bool,
                           missingVideo: Bool, frameDuration: Double?,
-                          hasHealthyVideo: Bool = true) -> Action? {
+                          hasHealthyVideo: Bool = true, nudgesSooner: Bool = false) -> Action? {
         defer { lastClock = clock; lastObservation = now }
         guard eligible, clock.isFinite, now.isFinite else {
             suspectClock = nil; suspectAt = nil; healthyAt = nil
@@ -37,7 +40,9 @@ struct VideoPresentationProgress {
         healthyAt = nil
         if suspectAt == nil { suspectAt = now; suspectClock = clock }
         let duration = frameDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
-        let threshold = Swift.max(3, 6 * duration)
+        // `nudgesSooner`: the caller has watched for a while already and the first step is a cheap one.
+        // The second is for a decoder that only needs a moment to catch up after a seek.
+        let threshold = nudgesSooner && attempts == 0 ? 1 : Swift.max(3, 6 * duration)
         guard attempts < 2, now - (suspectAt ?? now) >= threshold,
               clock - (suspectClock ?? clock) >= threshold * 0.8 else { return nil }
         attempts += 1
@@ -118,41 +123,97 @@ struct VideoCadenceProgress {
     /// Closely spaced pictures in a row that show the output is running normally.
     static let steadyRun = 20
     private var steady = 0
-    private var lone = 0
-    /// The source has shown a normal cadence, so there is one to lose.
-    private var hasBeenSteady = false
-    /// Normal since the last seek or pause. Few pictures after that are the source's own (a slide in a
+    /// The last pictures that each came alone, with the one before them in front.
+    private var lone: [Double] = []
+    /// Normal since the last interrupt. Few pictures after that are the source's own (a slide in a
     /// screen recording), not the state a seek leaves behind.
     private var steadySinceInterrupt = false
     private var last: (frame: Double, at: Double)?
 
-    var isSparse: Bool { hasBeenSteady && !steadySinceInterrupt && lone >= Self.sparseRun }
+    /// The item times of the lone pictures, once there are enough of them. Whether that is a defect depends on
+    /// what the source has between them (`VideoPictureTimes`). The output cannot tell: a session that starts in
+    /// the middle can be down to its keyframes from the first picture on.
+    var sparsePictures: [Double]? {
+        !steadySinceInterrupt && lone.count > Self.sparseRun ? lone : nil
+    }
 
-    /// A seek, pause or detached output. What the source has shown so far still counts.
-    mutating func interrupt() { steady = 0; lone = 0; last = nil; steadySinceInterrupt = false }
+    /// A seek, pause, return to normal speed or detached output.
+    mutating func interrupt() { steady = 0; lone = []; last = nil; steadySinceInterrupt = false }
 
     /// Only for a picture that was not there at the previous sample, taken at `previousSampleAt`.
     mutating func observe(frame: Double, now: Double, previousSampleAt: Double?, frameDuration: Double?) {
         // Without a known rate, few pictures may simply be what the source has.
         guard frame.isFinite, now.isFinite,
               let frameDuration, frameDuration.isFinite, frameDuration > 0 else {
-            steady = 0; lone = 0; last = nil
+            steady = 0; lone = []; last = nil
             return
         }
         defer { last = (frame, now) }
         guard let last else { return }
-        guard frame > last.frame, now > last.at else { steady = 0; lone = 0; return }
+        guard frame > last.frame, now > last.at else { steady = 0; lone = []; return }
         let threshold = Swift.max(0.2, 5 * frameDuration) - 0.001
         guard frame - last.frame >= threshold, now - last.at >= threshold else {
-            lone = 0; steady += 1
-            if steady >= Self.steadyRun { hasBeenSteady = true; steadySinceInterrupt = true }
+            lone = []; steady += 1
+            if steady >= Self.steadyRun { steadySinceInterrupt = true }
             return
         }
         steady = 0
         // A busy main thread samples late and jumps over pictures that were there. Only a look shortly
         // before, which found nothing new, shows that this one came alone.
-        guard let previousSampleAt, now - previousSampleAt <= threshold / 2 else { lone = 0; return }
-        lone += 1
+        guard let previousSampleAt, now - previousSampleAt <= threshold / 2 else { lone = []; return }
+        if lone.isEmpty { lone = [last.frame] }
+        lone.append(frame)
+        if lone.count > Self.sparseRun + 1 { lone.removeFirst() }
+    }
+}
+
+/// AE#1346: when the source has a picture, in steps of 10 ms. Kept for the whole session,
+/// because a seek plays from segments an earlier producer wrote. Three hours take about 17,000 entries.
+final class VideoPictureTimes: @unchecked Sendable {
+    /// So many pictures between two shown ones, and they did not come alone in the source.
+    static let skippedPictures = 3
+    private static let limit = 100_000
+    private let lock = NSLock()
+    /// 64 steps each.
+    private var blocks: [Int: UInt64] = [:]
+
+    func insert(_ seconds: Double) {
+        guard let step = Self.step(seconds) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        // A live channel that runs for days. What is left behind is at least eight hours back.
+        if blocks.count >= Self.limit {
+            let oldest = (step >> 6) - Self.limit / 2
+            blocks = blocks.filter { $0.key >= oldest }
+        }
+        blocks[step >> 6, default: 0] |= 1 << UInt64(step & 63)
+    }
+
+    /// Whether the source has pictures in every gap between the shown ones. A stretch nobody has written says no.
+    func hasMore(between shown: [Double]) -> Bool {
+        guard shown.count > 1 else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        return zip(shown, shown.dropFirst()).allSatisfy { from, to in
+            guard let from = Self.step(from), let to = Self.step(to), to - from > 4, to - from < 6000 else { return false }
+            // Two steps off each end, so that rounding does not count the shown pictures themselves.
+            let found = (from + 2...to - 2).lazy.filter { self.blocks[$0 >> 6, default: 0] & (1 << UInt64($0 & 63)) != 0 }
+            return found.prefix(Self.skippedPictures).count == Self.skippedPictures
+        }
+    }
+
+    func adoptContents(of other: VideoPictureTimes) {
+        other.lock.lock()
+        let adopted = other.blocks
+        other.lock.unlock()
+        lock.lock()
+        blocks.merge(adopted) { $0 | $1 }
+        lock.unlock()
+    }
+
+    private static func step(_ seconds: Double) -> Int? {
+        guard seconds.isFinite, abs(seconds) < 1e12 else { return nil }
+        return Int((seconds * 100).rounded())
     }
 }
 

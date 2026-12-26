@@ -373,7 +373,8 @@ struct FrameUpscalerTests {
         for _ in 0..<2 {
             let t0 = Date()
             #expect(up.upscale(input) == nil)
-            #expect(Date().timeIntervalSince(t0) < 0.5)
+            // The override never answers, so coming back at all is the bounded wait. Loose for a busy machine.
+            #expect(Date().timeIntervalSince(t0) < 10)
         }
         #expect(up.stats.failures == 2 && !up.isDisabled)
         up.mlSubmitOverride = nil

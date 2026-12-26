@@ -59,7 +59,8 @@ struct SoftwareAudioProducerFactory {
                                + "decoding", category: .swPlayback)
             } else {
                 do {
-                    let producer = try SoftwareBitstreamPassthrough(stream: stream, codec: codec)
+                    let producer = try SoftwareBitstreamPassthrough(
+                        stream: stream, codec: codec, ignoresDialnorm: bitstreamPassthrough.ignoresDialnorm)
                     EngineLog.emit("\(logPrefix) audio: \(codec) goes to the receiver as IEC 61937 at "
                                    + "\(producer.outputSampleRate) Hz", category: .swPlayback)
                     return (producer, .bitstream(sampleRate: producer.outputSampleRate))

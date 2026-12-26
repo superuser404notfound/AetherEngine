@@ -235,6 +235,7 @@ struct ItemSwapStillTests {
         let host = try #require(engine.nativeHost)
         try await waitFor { host.isVideoReadyForDisplay }
         engine.pause()
+        engine.heldPictureFrameWaitSeconds = AetherEngine.heldPictureDolbyVisionBudgetSeconds
         await engine.holdPictureAcrossItemSwap()
         #expect(view.isHoldingStill)
         engine.stop()
@@ -251,6 +252,7 @@ struct ItemSwapStillTests {
         let file = try await Self.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
         let engine = try AetherEngine()
+        engine.heldPictureFrameWaitSeconds = AetherEngine.heldPictureDolbyVisionBudgetSeconds
         defer { engine.stop() }
         let still = AetherStillView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
         engine.bindStillView(still)
@@ -528,6 +530,7 @@ struct ItemSwapStillTests {
         let host = try #require(engine.nativeHost)
         try await waitFor { host.isVideoReadyForDisplay }
         engine.pause()
+        engine.heldPictureFrameWaitSeconds = AetherEngine.heldPictureDolbyVisionBudgetSeconds
         await engine.holdPictureAcrossItemSwap()
         #expect(engine.heldPictureLastSkip == nil)
         #expect(engine.heldPictureLastRoute == "native output")

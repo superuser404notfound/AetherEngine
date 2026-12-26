@@ -76,7 +76,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// From `LoadOptions.dolbyVisionHandling`; default `.automatic`. `.baseLayerOnly` sends a Dolby
     /// Vision source with a presentable base layer down the plain hvc1 / av01 route on every display
     /// (`VideoRoutingPolicy.presentsDolbyVisionBaseLayer`), ahead of every DV branch including AE#455.
-    let dolbyVisionHandling: DolbyVisionHandling
+    /// Resolved against the source by the load, or by `prepare()` when it opened the source itself.
+    private(set) var dolbyVisionHandling: DolbyVisionHandling
 
     /// From `LoadOptions.stereoPresentation`: how a 3D source is presented (`StereoVideoSignal.resolve`).
     let stereoPresentation: StereoPresentation
@@ -730,6 +731,32 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// Written during start(), consumed after that operation has joined. Does not poll the
     /// mutable demuxer from the main actor while playback is reading or tearing down.
     private(set) var openedSourceIsSeekable = false
+
+    /// What the display criteria need to know about the picture (AE#1460).
+    struct ReopenedVideo: Sendable, Equatable {
+        let format: VideoFormat
+        let frameRate: Double?
+        let baseTransfer: AVColorTransferCharacteristic
+        let dvProfile: Int?
+        let dvBLCompatID: Int?
+        let dvBaseLayerPresentable: Bool
+
+        init(stream: UnsafeMutablePointer<AVStream>) {
+            let codecpar = stream.pointee.codecpar.pointee
+            let dvConfig = AetherEngine.dvConfig(stream: stream)
+            format = AetherEngine.detectVideoFormat(stream: stream)
+            frameRate = AetherEngine.detectFrameRate(stream: stream)
+            baseTransfer = codecpar.color_trc
+            dvProfile = dvConfig?.profile
+            dvBLCompatID = dvConfig?.blCompatID
+            dvBaseLayerPresentable = VideoRoutingPolicy.dolbyVisionBaseLayerIsPresentable(
+                codecID: codecpar.codec_id, dvProfile: dvConfig?.profile, dvBlCompatID: dvConfig?.blCompatID,
+                colorTransfer: codecpar.color_trc, colorMatrix: codecpar.color_space)
+        }
+    }
+
+    /// Set by `prepare()` when the session opened the source itself because the load's probe had failed.
+    private(set) var reopenedVideo: ReopenedVideo?
 
     /// Result of the stream-copy / FLAC-bridge / video-only cascade. Possible values:
     /// `"Stream-copy (EAC3+JOC Atmos)"`, `"Stream-copy (<CODEC>)"`, `"<CODEC> → FLAC bridge"`.
@@ -2035,6 +2062,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
         // 1. Open the source; reuse the pre-opened demuxer when available (saves ~1-3 s on slow CDN).
         let dem: Demuxer
+        let opensItself = preopenedDemuxer == nil
         if let preopened = preopenedDemuxer {
             dem = preopened
             preopenedDemuxer = nil
@@ -2056,6 +2084,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let videoIndex = dem.videoStreamIndex
         guard videoIndex >= 0, let videoStream = dem.stream(at: videoIndex) else {
             throw HLSVideoEngineError.noVideoStream
+        }
+        if opensItself {
+            let video = ReopenedVideo(stream: videoStream)
+            reopenedVideo = video
+            dolbyVisionHandling = dolbyVisionHandling.resolved(forDolbyVisionProfile: video.dvProfile)
         }
         let sourceCodecpar = videoStream.pointee.codecpar!
         // The transcode route: from here on `codecpar` is the stream the encoder produces, which is
@@ -3813,6 +3846,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let seg = segmentPlan[frontier]
         return max(0, (seg.startSeconds + seg.durationSeconds) - playlistSeconds)
     }
+
+    /// The pictures in every segment of this session (AE#1346), by source time, for live by output time.
+    let videoPictureTimes = VideoPictureTimes()
+
     /// Producer restarts in this SESSION, across every producer it has had. A single producer restarts
     /// at most once (it is built for one aim and replaced for the next), so before AE#443 this read as
     /// a 0/1 flag on the current instance, and on live it read 0 always: the live paths replace the
@@ -4841,6 +4878,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // below. The side readers read one gate for the whole session, so a restart must not leave
         // a gap where nobody claims the link.
         prod.sideReaderLinkGate = sideReaderLinkGate
+        prod.videoPictureTimes = videoPictureTimes
         // AE#1257: a restarted or reopened producer starts an empty ring; the source may resume
         // elsewhere, and a carried ring would put a hole into a recording from the past.
         if isLiveSession, recordingLookbackSeconds > 0 {
@@ -6728,6 +6766,7 @@ extension HLSVideoEngine {
         let playlistShiftSeconds: Double
         let lateAudioStarts: [HLSSegmentProducer.LateAudioStart]
         let subtitles: SubtitlePacketStore
+        let videoPictureTimes: VideoPictureTimes
         /// Asked at the parking itself, after the pump read its last packet.
         let closedCaptions: (@Sendable () -> ClosedCaptionHarvest?)?
         let unindexedSource: ParkedSegmentSession.UnindexedSource?
@@ -6749,6 +6788,7 @@ extension HLSVideoEngine {
                                playlistShiftSeconds: playlistShiftSeconds,
                                lateAudioStarts: lateStarts,
                                subtitles: subtitlePacketStore,
+                               videoPictureTimes: videoPictureTimes,
                                closedCaptions: closedCaptionHarvestForParking,
                                unindexedSource: unindexedSource,
                                store: parkingStore,
@@ -6770,7 +6810,8 @@ extension HLSVideoEngine {
             key: snapshot.key, plan: snapshot.plan, segments: segments,
             epochAxis: snapshot.epochAxis, playlistShiftSeconds: snapshot.playlistShiftSeconds,
             lateAudioStarts: snapshot.lateAudioStarts,
-            subtitles: snapshot.subtitles, closedCaptions: snapshot.closedCaptions?(),
+            subtitles: snapshot.subtitles, videoPictureTimes: snapshot.videoPictureTimes,
+            closedCaptions: snapshot.closedCaptions?(),
             unindexedSource: snapshot.unindexedSource,
             markerFD: directory.markerFD),
             ifNoLookSince: snapshot.storeLook)
@@ -6821,6 +6862,7 @@ extension HLSVideoEngine {
         anchorShiftLock.unlock()
         setPlaylistShiftSeconds(parked.playlistShiftSeconds)
         subtitlePacketStore.adoptContents(of: parked.subtitles)
+        videoPictureTimes.adoptContents(of: parked.videoPictureTimes)
         if let captions = parked.closedCaptions { onParkedClosedCaptions?(captions) }
         initialProducerBaseIndex = frontier
         adoptedParkedSegments = true

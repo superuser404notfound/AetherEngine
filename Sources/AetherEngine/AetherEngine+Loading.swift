@@ -504,11 +504,19 @@ extension AetherEngine {
             guard let self, let host, self.nativeHost === host else { return false }
             return self.resumeAfterExternalSeekPastEnd(host: host, itemSeconds: itemSeconds)
         }
+        host.sourceHasMorePictures = { [weak self, weak host] shown in
+            guard let self, let host, self.nativeHost === host else { return false }
+            let recorded = shown.map { item in
+                item + (self.isLive ? self.liveItemAxisOffsetSeconds
+                    : self.presentationAxis.shiftSeconds(atItemSeconds: item) ?? self.playlistShiftSeconds)
+            }
+            return self.nativeVideoSession?.videoPictureTimes.hasMore(between: recorded) ?? false
+        }
         host.onVideoPresentationRecovery = { [weak self, weak host] action, position, sparse in
             guard let self, let host, self.nativeHost === host,
                   self.state == .playing, !self.pictureInPictureActive,
                   self.pendingRecoverySeekClockTarget == nil,
-                  !self.liveItemPlacementPending else { return }
+                  !self.liveItemPlacementPending else { return false }
             switch action {
             case .nudge where sparse:
                 // AE#1346: a seek is what brings this on, a pause and play is what ended it on the device.
@@ -519,10 +527,11 @@ extension AetherEngine {
                 self.reengageStalledConsumer(position: position, trigger: "video presentation")
             case .reload:
                 // A live native URL with no retained session cannot promise this placement.
-                guard !self.isLive || self.nativeVideoSession != nil else { return }
+                guard !self.isLive || self.nativeVideoSession != nil else { return false }
                 self.reloadStalledConsumerItem(position: position,
                     preserveLivePosition: self.isLive ? self.currentTime : nil)
             }
+            return true
         }
         return host
     }
@@ -1119,7 +1128,7 @@ extension AetherEngine {
         keepsMediaPlaylistRoute: Bool = false,
         autostarts: Bool,
         generation: UInt64,
-        resolvePanelRouting: (() async throws -> Bool)? = nil,
+        resolvePanelRouting: ((HLSVideoEngine.ReopenedVideo?) async throws -> Bool)? = nil,
         panelPresentsHDR: Bool = false
     ) async throws {
         // Sodalite#256: AVKit owns the channel preference from here, so a renderer's value goes back first.
@@ -1692,7 +1701,7 @@ extension AetherEngine {
             }.value
             let routesAsHDRPanel: Bool
             do {
-                routesAsHDRPanel = try await resolvePanelRouting()
+                routesAsHDRPanel = try await resolvePanelRouting(session.reopenedVideo)
                 if Self.sessionPanelPresentsHDR(hostAsserts: loadedOptions.panelIsInHDRMode,
                                                 criteriaReadout: sessionPanelHDRReadout) {
                     session.notePanelPresentsHDR(true)
@@ -2379,6 +2388,7 @@ extension AetherEngine {
                       audioIsAtmosStreamCopy: nativeVideoSession?.audioIsAtmosStreamCopy == true,
                       nativeVideoFrameDiagnostics: loadedOptions.nativeVideoFrameDiagnostics,
                       nativeVideoFrameRecovery: loadedOptions.nativeVideoFrameRecovery,
+                      probedVideoFrameRate: sourceVideoFrameRate,
                       liveRebufferResumeSeconds: loadedOptions.liveRebufferResumeSeconds,
                       vodStartsPromptly: loadedOptions.vodStartsPromptly))
         forceNativeLegibleDeselectedUntilHostSelects()
@@ -2542,6 +2552,7 @@ extension AetherEngine {
         return BitstreamPassthroughPolicy(codecs: loadedOptions.audioBitstreamPassthroughCodecs,
                                           dtsHDOverHighBitRate: BitstreamPassthroughPolicy.dtsHDOverHighBitRateRequested(by: loadedOptions),
                                           decodesDTSX: loadedOptions.audioBitstreamDecodesDTSX,
+                                          ignoresDialnorm: loadedOptions.audioBitstreamIgnoresDialnorm,
                                           namesMediaClock: namesMediaClock,
                                           allowsEightChannels: namesMediaClock,
                                           checkedTransports: bitstreamCheckedTransports)

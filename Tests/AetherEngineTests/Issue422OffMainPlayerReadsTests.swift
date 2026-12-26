@@ -51,6 +51,20 @@ struct Issue422OffMainPlayerReadsTests {
         #expect(Self.end([(100.0, 150.5), (300.0, 330.0)], now: 149.9) == 150.5)
     }
 
+    @Test("the old picture's buffer decides starved, whatever the target has (AE#1459)")
+    func starvedIsReadFromTheRenderedPosition() {
+        func starved(_ ranges: [(Double, Double)], rendered: Double) -> Bool {
+            seekIsWedged(renderedTime: rendered, bufferedEnd: Self.end(ranges, now: rendered))
+        }
+        // Forward 25.45 to 102.2 and back 105.45 to 22.2, with and without the old buffer.
+        for rendered in [25.45, 105.45] {
+            #expect(starved([], rendered: rendered))
+            #expect(!starved([(rendered - 5, rendered + 20)], rendered: rendered))
+        }
+        #expect(starved([(100.0, 104.0)], rendered: 25.45))
+        #expect(starved([(20.0, 24.0)], rendered: 105.45))
+    }
+
     @Test("a range starting within a second of the playhead still counts as contiguous")
     func toleranceAtTheHead() {
         // The gap between the rendered frame and the range's reported start is normal.

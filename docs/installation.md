@@ -133,6 +133,21 @@ List the traits on the package dependency:
 
 **Building the engine itself** with traits: `swift build --traits TrueHDObjectAudio,DTSXObjectAudio,DualLayerDolbyVision,DolbyVisionFelCurves,DolbyVisionStillReshaping,BitstreamMediaClock` (or `--enable-all-traits`). CI builds and tests the all-traits configuration on every code change and the default one on `main`, and nightly builds the all-traits engine for tvOS and iOS through `Probes/AllTraits`.
 
+## The FFmpeg package
+
+The engine gets FFmpeg from [FFmpegBuild-SPM](https://github.com/superuser404notfound/FFmpegBuild-SPM), which downloads the ZIPs of one [FFmpegBuild](https://github.com/superuser404notfound/FFmpegBuild) release, about 90 MB. Up to 7.87.0 it used FFmpegBuild itself. That repository holds the same frameworks plus every older binary in its history, about 890 MB in a fresh clone.
+
+**If your app lists FFmpegBuild itself,** for example to import `AetherLibavformat`, change it together with the engine:
+
+```swift
+.package(url: "https://github.com/superuser404notfound/FFmpegBuild-SPM", from: "4.4.0")
+
+// Target:
+.product(name: "AetherLibavformat", package: "FFmpegBuild-SPM")
+```
+
+The switch comes with a major version (8.0.0), so `from: "7.x"` does not pull it in by itself. Module names and version numbers stay the same. Both packages declare the same targets, so with FFmpegBuild still in the graph SwiftPM stops with an error about similar targets.
+
 ## FFmpeg in the same app
 
 Read this if your app links any other FFmpeg, directly or through another player (libVLC, KSPlayer, mpv, FFmpegKit). The engine has to bind to its own FFmpeg. The linker decides which FFmpeg it gets, not the package graph.

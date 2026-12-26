@@ -654,10 +654,16 @@ extension AetherEngine {
         /// fight AVKit's own write. `DisplayCriteriaController.reset()` stays didApply-gated, so this is
         /// a no-op for hosts that never route criteria through the engine.
         case clearStale
+        /// AE#1460: the probe failed, so nothing is known about the picture. The write waits for the native
+        /// session's own open, and a load that fails there asks the panel for nothing.
+        case awaitReopen
     }
 
-    nonisolated static func loadDisplayCriteriaAction(engineWritesCriteria: Bool, audioOnlyPath: Bool) -> LoadDisplayCriteriaAction {
-        (!engineWritesCriteria || audioOnlyPath) ? .clearStale : .applyFresh
+    nonisolated static func loadDisplayCriteriaAction(
+        engineWritesCriteria: Bool, audioOnlyPath: Bool, sourceKnown: Bool = true
+    ) -> LoadDisplayCriteriaAction {
+        guard engineWritesCriteria, !audioOnlyPath else { return .clearStale }
+        return sourceKnown ? .applyFresh : .awaitReopen
     }
 
     /// AE#348: whether the pre-flight gate after an HDR/DV write runs beside the load rather than in front
