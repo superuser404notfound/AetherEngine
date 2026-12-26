@@ -6,7 +6,7 @@ import Foundation
 /// its pitch following, the way a turntable reads a groove.
 ///
 /// It resamples instead of leaving the speed to the renderer. A renderer answers every rate change by
-/// pausing its audio queue and starting it again, 35 to 75 ms of silence each, whichever time-pitch
+/// pausing its audio queue and starting it again, 30 to 100 ms of silence each, whichever time-pitch
 /// algorithm it runs, so a speed that follows a hand 30 times a second is silent for as long as the hand moves.
 struct VarispeedReader {
 

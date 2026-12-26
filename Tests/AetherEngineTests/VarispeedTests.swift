@@ -152,6 +152,7 @@ struct VarispeedTests {
         defer { output.stop() }
         output.volume = 0
         output.allowVarispeed()
+        output.varispeedSettle = 0
         for buffer in try toneBuffers(seconds: 60) { output.enqueue(sampleBuffer: buffer) }
         output.seekClock(to: .zero, rate: 1)
         try await waitFor { output.currentTimeSeconds > 0.2 }
@@ -182,6 +183,23 @@ struct VarispeedTests {
         try await waitFor { output.varispeedPlaying == 2 }
         try await waitUntil(output, runsAt: 2)
         #expect(output.currentTimeSeconds > 30)
+    }
+
+    @Test("A speed that passes 1 on its way keeps the queue: throwing it away is the silence",
+          .timeLimit(.minutes(3)))
+    func passingNormalSpeedKeepsTheQueue() async throws {
+        let output = AudioOutput()
+        defer { output.stop() }
+        output.volume = 0
+        output.allowVarispeed()
+        output.varispeedSettle = 1000
+        for buffer in try toneBuffers(seconds: 60) { output.enqueue(sampleBuffer: buffer) }
+        output.seekClock(to: .zero, rate: 1)
+        for factor in [0.5, 1, 2, 1, 0.25] {
+            output.setVarispeed(factor)
+            try await waitFor { output.varispeedPlaying == factor }
+        }
+        #expect(output.varispeedEngagements == 1)
     }
 
     /// Until a second of the renderers' clock is `speed` seconds of the source, to a twentieth. Against that clock,
