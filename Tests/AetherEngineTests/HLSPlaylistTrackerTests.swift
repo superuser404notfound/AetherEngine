@@ -200,9 +200,9 @@ final class HLSPlaylistTrackerTests: XCTestCase {
         XCTAssertFalse(HLSPlaylistTracker.stallIsTerminal(
             stallCount: 7, limit: 6, refreshInterval: 1, segmentDurations: mixed, targetDuration: 7))
         XCTAssertFalse(HLSPlaylistTracker.stallIsTerminal(
-            stallCount: 19, limit: 6, refreshInterval: 1, segmentDurations: mixed, targetDuration: 7))
-        XCTAssertTrue(HLSPlaylistTracker.stallIsTerminal(
             stallCount: 20, limit: 6, refreshInterval: 1, segmentDurations: mixed, targetDuration: 7))
+        XCTAssertTrue(HLSPlaylistTracker.stallIsTerminal(
+            stallCount: 21, limit: 6, refreshInterval: 1, segmentDurations: mixed, targetDuration: 7))
     }
 
     func testSegmentsOfOneLengthKeepThePlainStallCount() {

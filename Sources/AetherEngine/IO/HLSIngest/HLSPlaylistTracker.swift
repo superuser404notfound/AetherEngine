@@ -53,7 +53,8 @@ struct HLSPlaylistTracker {
         guard stallCount > limit else { return false }
         let longest = min(segmentDurations.max() ?? targetDuration, targetDuration)
         let patient = max(refreshInterval, min(6, longest / 2))
-        return Double(stallCount) * refreshInterval > Double(limit) * patient
+        // The first empty refresh follows the last batch at once, so N of them stand for N - 1 intervals.
+        return Double(stallCount - 1) * refreshInterval >= Double(limit) * patient
     }
 
     /// A window this shallow is joined whole; deeper than this, the oldest listed segment is left

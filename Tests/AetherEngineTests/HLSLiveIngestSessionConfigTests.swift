@@ -187,12 +187,13 @@ struct HLSLiveIngestSessionConfigTests {
     @Test("a short last segment does not end the feed while a long one is being written")
     func shortLastSegmentKeepsTheFeed() async throws {
         let segments = (0..<3).map(Self.makeTSSegment)
-        let origin = try #require(LoopbackHLSOrigin(segments: segments, livePlaylist: { request in
+        let playlist: @Sendable (Int) -> String = { request in
             let listed = ["#EXTINF:6.5,", "seg0.ts", "#EXTINF:1.6,", "seg1.ts"]
-                + (request > 4 ? ["#EXTINF:6.5,", "seg2.ts"] : [])
+                + (request > 4 ? ["#EXTINF:6.5,", "seg2.ts", "#EXT-X-ENDLIST"] : [])
             return (["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:7", "#EXT-X-MEDIA-SEQUENCE:0"] + listed)
                 .joined(separator: "\n") + "\n"
-        }))
+        }
+        let origin = try #require(LoopbackHLSOrigin(segments: segments, livePlaylist: playlist))
         defer { origin.stop() }
         let reader = HLSLiveIngestReader.$deadlinesForTesting.withValue(.init(stalledRefreshes: 1)) {
             HLSLiveIngestReader(playlistURL: origin.url("/live.m3u8"))
