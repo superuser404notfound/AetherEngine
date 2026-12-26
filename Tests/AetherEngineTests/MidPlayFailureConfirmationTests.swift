@@ -329,24 +329,48 @@ private final class DyingSession {
     private var playlistURL: URL { get throws { try #require(URL(string: "\(origin.baseURL)/index.m3u8")) } }
 
     func loadRemote() async throws {
-        _ = try await engine.load(url: try playlistURL, options: LoadOptions(nativeRemoteHLS: true))
+        let url = try playlistURL
+        try await step("load") { _ = try await engine.load(url: url, options: LoadOptions(nativeRemoteHLS: true)) }
     }
 
     private func waitUntilPlayed() async throws {
-        try await waitFor { [engine] in engine.nativeHost?.hasEverPlayed == true && !phases.isEmpty }
+        try await step("first play") {
+            try await waitFor { [engine] in engine.nativeHost?.hasEverPlayed == true && !phases.isEmpty }
+        }
     }
 
     /// The item failed, AVPlayer stopped, and the engine has seen both.
     func waitUntilItemDied() async throws {
-        try await waitFor { [engine] in
-            engine.nativeHost?.failureConfirmation == .running && engine.nativeHost?.timeControlStatus == .paused
+        try await step("item death") {
+            try await waitFor { [engine] in
+                engine.nativeHost?.failureConfirmation == .running && engine.nativeHost?.timeControlStatus == .paused
+            }
         }
     }
 
     /// The seek lands or gives up on its own time, before or after the failure is surfaced.
     func waitUntilFailedAndSeekEnded() async throws {
-        try await waitFor { [engine] in phases.contains(where: \.isError) && !engine.isSeeking }
+        try await step("failure surfaced and seek ended") {
+            try await waitFor { [engine] in phases.contains(where: \.isError) && !engine.isSeeking }
+        }
         #expect(engine.playbackPhase.isError, "\(phases)")
+    }
+
+    /// Names the step the test's time limit cut off. One CI run sat out its three minutes in here (AE#1325)
+    /// and its log could not say where.
+    private func step(_ name: String, _ body: () async throws -> Void) async throws {
+        do { try await body() } catch {
+            let host = engine.nativeHost
+            let player = host?.avPlayer
+            Issue.record("""
+            stopped at "\(name)": \(error), phases \(phases), seeking \(engine.isSeeking), \
+            played \(host?.hasEverPlayed ?? false), confirmation \(host.map { "\($0.failureConfirmation)" } ?? "no host"), \
+            player status \(player?.timeControlStatus.rawValue ?? -1), \
+            waiting for \(player?.reasonForWaitingToPlay?.rawValue ?? "nothing"), \
+            item status \(player?.currentItem?.status.rawValue ?? -1), clock \(player?.currentTime().seconds ?? -1)
+            """)
+            throw error
+        }
     }
 
     var sawPaused: Bool { phases.contains(.paused) }
