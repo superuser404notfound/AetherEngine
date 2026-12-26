@@ -48,11 +48,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   about 15 s in on an Apple TV. E-AC-3 above 1,024 kbps is usually built like this. The engine now sees it
   on the first frame and converts the audio, and the picture stays on the native path. See
   [formats.md › Audio](docs/formats.md#audio).
-- **A live source loaded with `sequentialOrigin` is opened once.** The open started a streaming GET that nothing reads on
+- **A live source loaded with `sequentialOrigin` is opened once (#1467, by @playovahq).** The open started a streaming GET that nothing reads on
   live, and then the persistent connection that does. On a live origin the second connection joined later in the stream,
   so a container that states its layout only at the start (FLV, Matroska) lost its header and did not play. Covered by
   `Issue1100LiveSourceReuseTests`.
-- **A live MPEG-2 channel no longer starts with grey blocks.** The pictures shown before the first keyframe of an open group
+- **A live MPEG-2 channel no longer starts with grey blocks (#1468, by @playovahq).** The pictures shown before the first keyframe of an open group
   of pictures refer to pictures a late joiner never received. When the channel is coded as single fields, FFmpeg draws
   them anyway and does not mark them. A live MPEG-2 session now starts with that keyframe, after each open and each
   flush. Covered by `LiveStartLeadingPicturesTests`.

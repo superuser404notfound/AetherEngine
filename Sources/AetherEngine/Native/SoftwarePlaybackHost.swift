@@ -2096,7 +2096,6 @@ final class SoftwarePlaybackHost {
                 makeFallback: {
                     let decoder = SoftwareVideoDecoder()
                     decoder.deinterlaceConfig = self.deinterlaceConfig
-                    decoder.skipsPicturesBeforeFirstKeyframe = self.isLive
                     return decoder
                 },
                 stream: vStream,

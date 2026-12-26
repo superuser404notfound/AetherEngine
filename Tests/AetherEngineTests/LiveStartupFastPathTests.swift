@@ -405,7 +405,7 @@ struct LiveStartupFastPathTests {
         #expect(!AVIOReader.allowsMPEGTSPrefixFastPath(contentType: "text/vtt"))
     }
 
-    @Test("live sequentialOnly HTTP open detects MPEG-TS prefix on streamPrefix")
+    @Test("live sequentialOnly HTTP open detects the MPEG-TS prefix")
     func sequentialOnlyLiveMPEGTSOpenSetsPrefixFlag() throws {
         let threePackets = Data(TinyTransportStreamFixture.data.prefix(3 * 188))
         let origin = try #require(LivePrefixOrigin { _ in

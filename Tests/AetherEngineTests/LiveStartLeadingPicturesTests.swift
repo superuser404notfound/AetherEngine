@@ -8,7 +8,7 @@ import AetherLibavformat
 
 /// A live MPEG-2 channel coded as single fields and joined on a later keyframe showed three pictures of grey
 /// blocks: the pictures displayed before that keyframe refer to the group of pictures in front of it.
-@Suite("Pictures before the first keyframe of a live start")
+@Suite("Pictures before the first keyframe of a live start", .timeLimit(.minutes(3)))
 struct LiveStartLeadingPicturesTests {
 
     /// Written on the decoding thread, which is the test's own.
@@ -31,7 +31,7 @@ struct LiveStartLeadingPicturesTests {
         }
         while let packet = try demuxer.readPacket() { packets.append(packet) }
         let keyframes = packets.indices.filter { packets[$0].pointee.flags & 1 != 0 }
-        #expect(keyframes.count == 3)
+        try #require(keyframes.count == 3)
 
         let shown = Shown()
         let decoder = SoftwareVideoDecoder()
