@@ -3305,6 +3305,14 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                 return totalRead > 0 ? Int32(totalRead) : FFmpegErr.eof
             }
 
+            // Ahead of every branch below that connects again, whatever ended this connection.
+            if liveBodyIsMP4, connEnded || activeTransfer == nil, !windowCanServe {
+                let offset = position
+                winCond.unlock()
+                endLiveMP4Feed(at: offset, reason: "ended")
+                return totalRead > 0 ? Int32(totalRead) : FFmpegErr.eio
+            }
+
             // #220: `connEndedByBackpressure` is excluded on purpose. This reconnects at the
             // READ position, which resets winStart and drops the window, so a backpressure
             // end would re-fetch up to winHighWater of already-resident bytes on every
@@ -3688,10 +3696,6 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
 
             // Connection ended before EOF; reconnect at frontier. Honour Retry-After when rate-limited.
             winCond.unlock()
-            if liveBodyIsMP4 {
-                endLiveMP4Feed(at: frontier, reason: "ended")
-                return totalRead > 0 ? Int32(totalRead) : FFmpegErr.eio
-            }
             // A side reader on a one-request origin that the store cannot serve here reads
             // no further. A seek starts a new generation, which plans again.
             if gaveUpStoreOnly {
