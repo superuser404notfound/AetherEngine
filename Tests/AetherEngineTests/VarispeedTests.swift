@@ -203,7 +203,9 @@ struct VarispeedTests {
         output.allowVarispeed()
         let buffers = try toneBuffers(seconds: 60)
         for buffer in buffers.dropLast() { output.enqueue(sampleBuffer: buffer) }
-        output.seekClock(to: CMTime(value: 50, timescale: 1), rate: 0)
+        output.seekClock(to: .zero, rate: 0)
+        // As if it had played for 50 s: a seek would put the read head there itself.
+        output.synchronizer.setRate(0, time: CMTime(value: 50, timescale: 1))
         try await waitFor { output.currentTimeSeconds == 50 }
         output.enqueue(sampleBuffer: buffers[buffers.count - 1])
         #expect(output.varispeedHeldSeconds > 10 && output.varispeedHeldSeconds < 10.1)
