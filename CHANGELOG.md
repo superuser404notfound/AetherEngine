@@ -43,7 +43,7 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **A live source loaded with `sequentialOrigin` is opened once.** The open started a streaming GET that nothing reads on
   live, and then the persistent connection that does. On a live origin the second connection joined later in the stream,
   so a container that states its layout only at the start (FLV, Matroska) lost its header and did not play. Covered by
-  `LiveSequentialOpensOnceTests`.
+  `Issue1100LiveSourceReuseTests`.
 - **A source that fails to open no longer makes the TV switch modes (AE#1460, reported by @CHANTXU64).** After a
   failed first open the engine asked for SDR at 24 Hz before trying again, so the screen went black for a film that never
   started. It now waits until the second open has read the real format and frame rate, and asks for nothing when that

@@ -1548,6 +1548,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// forward-only streaming mode (one unranged GET) and never issues a ranged request - no tail
     /// prefetch, no optimistic persistent open, no size probe, no detours. `fileSize` stays -1 by
     /// construction, which keeps `isStreaming` true and the pb non-seekable (#126 block below).
+    /// A live open is the exception: it reads through the persistent connection either way, opened once.
     let sequentialOnly: Bool
 
     /// Detour cache is VOD-only: live feeds have no meaningful random access and a
