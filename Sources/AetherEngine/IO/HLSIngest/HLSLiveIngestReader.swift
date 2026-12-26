@@ -840,7 +840,11 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 // is the join: its first segment is where the stream really starts.
                 let isJoin = !sniffedFirstSegment
                 let fresh = tracker.newSegments(in: media)
-                if tracker.stallCount > transport.deadlines.stalledRefreshes { throw HLSIngestError.ingestStalled }
+                if HLSPlaylistTracker.stallIsTerminal(
+                    stallCount: tracker.stallCount, limit: transport.deadlines.stalledRefreshes,
+                    refreshInterval: refreshInterval, segmentDurations: media.segments.map(\.duration),
+                    targetDuration: media.targetDuration
+                ) { throw HLSIngestError.ingestStalled }
                 if pacer != nil, !fresh.isEmpty, tracker.lastBatchRejoinedAtEdge {
                     pacer = nil
                     EngineLog.emit(

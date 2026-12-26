@@ -192,4 +192,26 @@ final class HLSPlaylistTrackerTests: XCTestCase {
         XCTAssertEqual(HLSPlaylistTracker.joinSegmentLimit(edgeOffset: 8, windowSegmentCount: 9), 8)
         XCTAssertEqual(HLSPlaylistTracker.joinSegmentLimit(edgeOffset: 8, windowSegmentCount: 20), 8)
     }
+
+    /// Segments of 6.5 s and 1.6 s in turn: behind the short one the list is polled every second, and the
+    /// long one takes more than seven polls to appear.
+    func testAShortLastSegmentDoesNotSpendTheStallLimitWhileALongOneIsWritten() {
+        let mixed = [6.5, 1.6, 6.5, 1.6]
+        XCTAssertFalse(HLSPlaylistTracker.stallIsTerminal(
+            stallCount: 7, limit: 6, refreshInterval: 1, segmentDurations: mixed, targetDuration: 7))
+        XCTAssertFalse(HLSPlaylistTracker.stallIsTerminal(
+            stallCount: 19, limit: 6, refreshInterval: 1, segmentDurations: mixed, targetDuration: 7))
+        XCTAssertTrue(HLSPlaylistTracker.stallIsTerminal(
+            stallCount: 20, limit: 6, refreshInterval: 1, segmentDurations: mixed, targetDuration: 7))
+    }
+
+    func testSegmentsOfOneLengthKeepThePlainStallCount() {
+        for (interval, duration, target) in [(1.0, 1.0, 1.0), (1.0, 2.0, 7.0), (3.0, 6.0, 6.0), (6.0, 20.0, 20.0)] {
+            let durations = [duration, duration, duration]
+            XCTAssertFalse(HLSPlaylistTracker.stallIsTerminal(
+                stallCount: 6, limit: 6, refreshInterval: interval, segmentDurations: durations, targetDuration: target))
+            XCTAssertTrue(HLSPlaylistTracker.stallIsTerminal(
+                stallCount: 7, limit: 6, refreshInterval: interval, segmentDurations: durations, targetDuration: target))
+        }
+    }
 }

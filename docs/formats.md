@@ -2749,6 +2749,8 @@ A live HLS upstream can be ingested directly via `HLSLiveIngestReader` (a public
 
   The last row is the viewer's own network more often than not. A satellite link handing over (airplane Wi-Fi) goes silent for 10 to 15 s and then carries on, and the 12 s budget used to end such a channel just before it resumed. A tune, any 5xx, and origin-side transport errors (such as `cannotConnectToHost` or TLS failures) keep 12 s, so a channel that is dead at tune still fails over fast. The cost sits mid-stream: an origin that stops answering without refusing (it times out) or a CDN host that stops resolving looks like a lost link, so it takes the 28 s too before the host's fallback gets a turn. A reader the live reopen builds starts over at 12 s. On the native path the stall ladder can retune before the 28 s run out ([Architecture › A stall while AVPlayer waits on the loopback](architecture-native.md#a-stall-while-avplayer-waits-on-the-loopback)).
 
+- **A playlist that stops growing.** The ingest ends with `ingestStalled` when several refreshes in a row bring no new segment. The refreshes are paced by the last segment, and the limit lasts as long as it would behind the longest listed one, so a short last segment does not end a feed whose next segment is long.
+
 #### fMP4 segments (`EXT-X-MAP`)
 
 A playlist with `EXT-X-MAP` carries fMP4 (CMAF) segments. The ingest hands the demuxer one byte stream: the init section (`ftyp` + `moov`), then every segment (`moof` + `mdat`). FFmpeg's `mp4` demuxer reads it.

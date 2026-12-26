@@ -42,6 +42,20 @@ struct HLSPlaylistTracker {
     /// refresh intervals, well inside the reader's stall budget.
     static let sequenceResetRejoinThreshold = 3
 
+    /// Whether `stallCount` refreshes without a new segment are upstream silence. The limit is worth
+    /// `limit` refreshes at half the LONGEST listed segment, and the refreshes are paced by the last one:
+    /// on an upstream whose lengths alternate (a keyframe every 6.5 s and 1.6 s), the poll behind a short
+    /// segment runs every second and spent the whole limit while the long one was still being written.
+    /// Segments of one length keep the plain count.
+    static func stallIsTerminal(
+        stallCount: Int, limit: Int, refreshInterval: Double, segmentDurations: [Double], targetDuration: Double
+    ) -> Bool {
+        guard stallCount > limit else { return false }
+        let longest = min(segmentDurations.max() ?? targetDuration, targetDuration)
+        let patient = max(refreshInterval, min(6, longest / 2))
+        return Double(stallCount) * refreshInterval > Double(limit) * patient
+    }
+
     /// A window this shallow is joined whole; deeper than this, the oldest listed segment is left
     /// where it is. It is the one closest to being dropped, and a join burst that reaches for it
     /// races the origin for a 404 on a server that removes rather than retires. The margin is free:
