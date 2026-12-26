@@ -2818,6 +2818,7 @@ extension AetherEngine {
         host.dolbyVisionHandling = sessionDolbyVisionHandling
         host.preferDualLayerDolbyVision = loadedOptions.preferDualLayerDolbyVision
         host.stripsHDR10Plus = loadedOptions.hdr10PlusHandling == .strip
+        host.measuredFrameRate = sourceMeasuredFrameRate
         host.upscalePlan = upscaleRebuild.plan
         host.upscaleSizePolicy = UpscaleSizePolicy(loadedOptions)
         let processingRebuild = VideoProcessingRouteDecision.forRebuild(

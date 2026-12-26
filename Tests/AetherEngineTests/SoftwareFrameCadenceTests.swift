@@ -74,4 +74,44 @@ struct SoftwareFrameCadenceTests {
         #expect(SoftwareFrameCadence(sourceTimeBase: Self.milliseconds, frameRate: AVRational(num: 25, den: 1)) == nil)
         #expect(SoftwareFrameCadence(sourceTimeBase: Self.milliseconds, frameRate: AVRational(num: 20, den: 1)) == nil)
     }
+
+    @Test("an AVI ticks in whole frames, which is no rounding", arguments: [
+        (AVRational(num: 33_367, den: 1_000_000), AVRational(num: 1_000_000, den: 33_367)),
+        (AVRational(num: 125, den: 2997), AVRational(num: 2997, den: 125)),
+        (AVRational(num: 100, den: 2997), AVRational(num: 2997, den: 100)),
+    ])
+    func avi(timeBase: AVRational, rate: AVRational) {
+        #expect(SoftwareFrameCadence(sourceTimeBase: timeBase, frameRate: rate) == nil)
+    }
+
+    @Test("fields the deinterlacer turned into frames come out evenly too")
+    func doubledFields() throws {
+        var cadence = try #require(SoftwareFrameCadence(
+            sourceTimeBase: Self.milliseconds, frameRate: AVRational(num: 30000, den: 1001)))
+        let shown = Self.stamps(AVRational(num: 60000, den: 1001), 0..<1000).map { cadence.place($0) }
+        #expect(Self.gaps(Array(shown.dropFirst(200))).allSatisfy { $0 == cadence.step })
+    }
+
+    @Test("two frames a millisecond apart keep two times")
+    func closePair() throws {
+        var cadence = try #require(SoftwareFrameCadence(sourceTimeBase: Self.milliseconds, frameRate: Self.film))
+        let shown = [0, 41, 42, 83].map { cadence.place(CMTime(value: $0, timescale: 1000)) }
+        #expect(Self.gaps(shown).allSatisfy { $0 > .zero })
+    }
+
+    @Test("the renderer stamps the sample with the even time, and with the source's when it has no cadence")
+    @MainActor
+    func rendererUsesIt() throws {
+        let renderer = SampleBufferRenderer()
+        let source = Self.stamps(Self.film, 0..<300)
+        func times() -> [(pts: CMTime, duration: CMTime)] {
+            zip(source, source.dropFirst()).map { renderer.sampleTiming(pts: $0, nextPTS: $1) }
+        }
+        #expect(times().map(\.pts) == Array(source.dropLast()))
+        let cadence = try #require(SoftwareFrameCadence(sourceTimeBase: Self.milliseconds, frameRate: Self.film))
+        renderer.setFrameCadence(cadence)
+        let even = times().dropFirst(200)
+        #expect(Self.gaps(even.map(\.pts)).allSatisfy { $0 == cadence.frame })
+        #expect(even.allSatisfy { $0.duration == cadence.frame })
+    }
 }

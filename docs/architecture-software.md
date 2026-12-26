@@ -18,7 +18,7 @@ Contents:
   - [How a session reaches this host](#how-a-session-reaches-this-host)
   - [Deinterlace timing log](#deinterlace-timing-log-ae1112)
   - [VP9 hardware decode](#vp9-hardware-decode) and [VideoToolbox output metadata](#videotoolbox-output-metadata)
-  - [Clock and transport](#clock-and-transport) and [rebuffering on the on-demand loop](#rebuffering-on-the-on-demand-loop)
+  - [Clock and transport](#clock-and-transport), [even frame times](#even-frame-times) and [rebuffering on the on-demand loop](#rebuffering-on-the-on-demand-loop)
   - [Audio channel layout and timestamps](#audio-channel-layout-and-timestamps)
   - [Live audio look-ahead and edge rebuffer](#live-audio-look-ahead-and-edge-rebuffer)
   - [Software renderer retirement](#software-renderer-retirement)
@@ -253,10 +253,10 @@ After arming, a rate correction runs on the main actor next to those transport c
 
 Matroska stores timestamps in whole milliseconds. A 23.976 fps film therefore steps 41 and 42 ms from frame to frame, and near a refresh boundary that rounding decides which refresh shows the frame. The native path solves this with its [frame grid](architecture-native.md#constant-rate-frame-grid). On this host `SoftwareFrameCadence` does it when the renderer builds the sample buffer (AE#1466).
 
-- It counts whole frames of the declared rate from an anchor frame. A frame up to one tick (1 ms) behind that rhythm is shown on it.
-- Any other frame keeps its own time and becomes the new anchor. So a section at another rate plays as before, and a track that drifts against the rate takes one step of up to 1 ms now and then.
+- It counts half frames of the stream's rate from an anchor frame, because the deinterlacer can turn one frame into two. A declared rate that is no standard one is replaced by the measured rate, as on the native path. A frame up to one tick (1 ms) behind that rhythm is shown on it.
+- Any other frame keeps its own time and becomes the new anchor. So in a section at another rate a frame moves by 1 ms at most, and a track that drifts against the rate takes a few steps of up to 1 ms now and then.
 - A frame only ever moves earlier. A paused clock stands on the source's timestamp, and a frame stamped after it would not be shown.
-- It runs under the grid's conditions: a time base of 0.1 ms or coarser and a standard frame rate the ticks cannot hold. MP4, MPEG-TS and 25 fps need nothing.
+- It runs under the grid's conditions: a time base of 0.1 ms or coarser and a standard frame rate the ticks cannot hold. MP4, MPEG-TS and progressive 25 fps need nothing. An AVI ticks in whole frames, so it is left alone.
 - Live and the dual-layer Dolby Vision route are left out. The latter promises the layer the lowest timestamp still to come, and a frame moved earlier would break that.
 
 Subtitles, seeks and the reported times keep the source's timestamps.

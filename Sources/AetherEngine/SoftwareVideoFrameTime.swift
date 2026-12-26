@@ -6,9 +6,9 @@ import CoreMedia
 ///
 /// Separate from `NativeVideoFrameTime` on purpose. That type answers a question this path does not
 /// have: the native path muxes what it demuxes, so a frame lives on two axes that differ, in a
-/// segment, under a producer epoch that a restart invalidates. Here the engine decodes and enqueues
-/// the source timestamp unchanged, so source and presentation coincide by construction and there are
-/// no segments to index. Reusing the wider type would have meant three fields carrying a value with
+/// segment, under a producer epoch that a restart invalidates. Here one axis serves both and there are
+/// no segments to index. The time is the source's; a constant-rate MKV is shown up to one container
+/// tick (1 ms) earlier, to even out the container's rounding (AE#1466). Reusing the wider type would have meant three fields carrying a value with
 /// no meaning on this path, and a consumer cannot tell a placeholder from a measurement.
 ///
 /// Frames arrive in **ascending presentation order**, unlike the native path's decode-order stream:

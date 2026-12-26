@@ -414,6 +414,8 @@ final class SoftwarePlaybackHost {
     // MARK: - Internals
 
     private let renderer: SampleBufferRenderer
+    /// Sodalite#236: the rate read off the packets when the declared one is no standard rate. Set before `load`.
+    var measuredFrameRate: AVRational?
     /// Swapped per codec at load(): SoftwareVideoDecoder for AV1 and unsupported hardware formats, HardwareVideoDecoder for HEVC/VP9. Protocol keeps the demux loop codec-agnostic.
     private var videoDecoder: any VideoDecodingPipeline
     private var audioDecoder: (any SoftwareAudioProducing)?
@@ -1996,10 +1998,10 @@ final class SoftwarePlaybackHost {
         let declaredRate = vStream.pointee.avg_frame_rate.num > 0
             ? vStream.pointee.avg_frame_rate : vStream.pointee.r_frame_rate
         let cadence = isLive || decodesDualLayer
-            ? nil : SoftwareFrameCadence(sourceTimeBase: vtb, frameRate: declaredRate)
+            ? nil : SoftwareFrameCadence(sourceTimeBase: vtb, frameRate: measuredFrameRate ?? declaredRate)
         renderer.setFrameCadence(cadence)
         if let cadence {
-            EngineLog.emit("[SWHost] frame times evened out to \(cadence.frame.value)/\(cadence.frame.timescale) s",
+            EngineLog.emit("[SWHost] frames on the rhythm of \(cadence.frame.value)/\(cadence.frame.timescale) s are shown at even times",
                            category: .swPlayback)
         }
 
