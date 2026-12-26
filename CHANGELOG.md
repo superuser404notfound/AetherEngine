@@ -40,6 +40,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   the subtitles the engine adds for `nativeRemoteHLS` did not say so. The engine now reads the first timestamp of the
   segment playback opens on and writes it into the subtitle file. See
   [formats.md › Timing](docs/formats.md#timing-of-the-bypass-renditions).
+- **A live MPEG-2 channel no longer starts with grey blocks.** The pictures shown before the first keyframe of an open group
+  of pictures refer to pictures a late joiner never received. When the channel is coded as single fields, FFmpeg draws
+  them anyway and does not mark them. A live MPEG-2 session now starts with that keyframe, after each open and each
+  flush. Covered by `LiveStartLeadingPicturesTests`.
 - **A source that fails to open no longer makes the TV switch modes (AE#1460, reported by @CHANTXU64).** After a
   failed first open the engine asked for SDR at 24 Hz before trying again, so the screen went black for a film that never
   started. It now waits until the second open has read the real format and frame rate, and asks for nothing when that

@@ -178,8 +178,29 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         skipLock.unlock()
     }
 
+    /// Set for live sessions. A live source is joined wherever it is, and the pictures shown before its first
+    /// keyframe can refer to a group of pictures that was never received (an open GOP). libavcodec leaves them
+    /// out by itself, except for MPEG-2 coded as single fields: there it draws them as grey blocks and does not
+    /// mark them as damaged, so they are told by their time.
+    var skipsPicturesBeforeFirstKeyframe = false
+    /// Guarded by `lock`. Armed by every open and every flush.
+    private var awaitsFirstKeyframe = true
+
     /// Protects codecContext across the demux thread (decode) and main thread (close/flush).
     private let lock = NSLock()
+
+    /// Called with `lock` held, before the packet is sent. A later threshold of a seek stays.
+    private func skipPicturesBefore(firstKeyframe packet: UnsafeMutablePointer<AVPacket>) {
+        guard skipsPicturesBeforeFirstKeyframe, awaitsFirstKeyframe,
+              codecContext?.pointee.codec_id == AV_CODEC_ID_MPEG2VIDEO,
+              packet.pointee.flags & AV_PKT_FLAG_KEY != 0 else { return }
+        awaitsFirstKeyframe = false
+        let start = SourceTimestampBounds.cmTime(ticks: packet.pointee.pts, timeBase: timeBase)
+        guard start.isValid else { return }
+        skipLock.lock()
+        if _skipUntilPTS.map({ CMTimeCompare($0, start) < 0 }) ?? true { _skipUntilPTS = start }
+        skipLock.unlock()
+    }
 
     /// Deinterlacer for interlaced MPEG-2/VC-1/MPEG-4 (DVD rips, SD broadcast); see DeinterlaceFilter class doc.
     /// Engaged lazily on first interlaced frame; every subsequent frame routes through it. Guarded by `lock`.
@@ -399,6 +420,9 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     func open(stream: UnsafeMutablePointer<AVStream>, onFrame: @escaping DecodedFrameHandler) throws {
         self.onFrame = onFrame
         deinterlacer.config = deinterlaceConfig
+        lock.lock()
+        awaitsFirstKeyframe = true
+        lock.unlock()
 
         guard let codecpar = stream.pointee.codecpar else {
             throw VideoDecoderError.noCodecParameters
@@ -686,6 +710,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         // happens first and the send never runs.
         if let epoch, epoch != _feedEpoch { lock.unlock(); return }
         guard let ctx = codecContext else { lock.unlock(); return }
+        skipPicturesBefore(firstKeyframe: packet)
         var sendStart = DispatchTime.now().uptimeNanoseconds
         var sendRet = avcodec_send_packet(ctx, packet)
         if deinterlacer.isActive { deinterlaceTiming.addDecode(ms: Self.elapsedMs(since: sendStart)) }
@@ -1094,6 +1119,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         deinterlaceTiming.noteDiscontinuity()
         rpuTable.removeAll()
         if let ctx = codecContext { avcodec_flush_buffers(ctx) }
+        awaitsFirstKeyframe = true
         let pipeline = conversionPipeline
         lock.unlock()
         // Waits for those frames to complete and be dropped, so none can reach the renderer after the host
