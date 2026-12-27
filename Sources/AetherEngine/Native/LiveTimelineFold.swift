@@ -45,6 +45,19 @@ struct LiveTimelineFold: Sendable {
         /// A short fold was undone because the gap was loss in `stream` alone. The decoders saw no jump here.
         var takenBack = false
         var deltaSeconds: Double { rawSeconds - previousSeconds }
+
+        /// Whether the decoders are flushed at this seam, given the time of the last damaged video packet
+        /// on the same raw timeline (`-.infinity` when there was none).
+        ///
+        /// Behind a jump of `thresholdSeconds` or more comes other media, which needs a clean decoder. A
+        /// short jump of the video is either the source's clock stepping under a picture that carries on,
+        /// or media that was lost. Flushing the first costs the pictures up to the next keyframe, for
+        /// nothing. The second leaves the demuxer's mark on the packet it was cut in.
+        func flushesDecoders(lastDamagedVideoSeconds: Double) -> Bool {
+            guard stream == .video, !takenBack else { return false }
+            return abs(deltaSeconds) >= LiveTimelineFold.thresholdSeconds
+                || previousSeconds - lastDamagedVideoSeconds < LiveTimelineFold.damageWindowSeconds
+        }
     }
 
     static let thresholdSeconds = 10.0
@@ -56,6 +69,9 @@ struct LiveTimelineFold: Sendable {
     /// on one raw clock again. Sound and picture of one program are interleaved well inside this, and it is
     /// well under `thresholdSeconds`, so the first stream across a jump never matches one still before it.
     static let sharedClockSeconds = 3.0
+    /// How long before a short jump a damaged video packet still says that media was lost there. The
+    /// demuxer marks the packet a loss cut into, which is read just ahead of the jump.
+    static let damageWindowSeconds = 1.0
     /// The shortest forward jump folded under `foldsShortForwardJumps`.
     static let shortForwardSeconds = 2.0
     /// The shortest backward step folded under `foldsShortForwardJumps`, the native path's own
