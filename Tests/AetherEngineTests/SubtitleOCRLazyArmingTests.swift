@@ -87,24 +87,37 @@ struct SubtitleOCRLazyArmingTests {
     // AE#955: a host that never asks left the receiver with its rendition pinned off.
     @Test("a wireless receiver raises the rendering request the host did not, and withdraws only its own")
     func airPlayImpliesRendering() {
-        #expect(AetherEngine.airPlayImpliedRenderingAction(wirelessActive: true, hostRequested: false, impliedByEngine: false) == true)
-        #expect(AetherEngine.airPlayImpliedRenderingAction(wirelessActive: true, hostRequested: true, impliedByEngine: false) == nil)
-        #expect(AetherEngine.airPlayImpliedRenderingAction(wirelessActive: false, hostRequested: true, impliedByEngine: true) == false)
-        // The host's own request outlives the receiver; it takes it down itself.
-        #expect(AetherEngine.airPlayImpliedRenderingAction(wirelessActive: false, hostRequested: true, impliedByEngine: false) == nil)
-        #expect(AetherEngine.airPlayImpliedRenderingAction(wirelessActive: false, hostRequested: false, impliedByEngine: false) == nil)
+        #expect(AetherEngine.airPlayImpliedRenderingAction(wirelessActive: true, impliedByEngine: false) == true)
+        #expect(AetherEngine.airPlayImpliedRenderingAction(wirelessActive: true, impliedByEngine: true) == nil)
+        #expect(AetherEngine.airPlayImpliedRenderingAction(wirelessActive: false, impliedByEngine: true) == false)
+        #expect(AetherEngine.airPlayImpliedRenderingAction(wirelessActive: false, impliedByEngine: false) == nil)
         // The remote-HLS bypass has no rendition of ours; a request there would deselect the origin's.
-        #expect(AetherEngine.airPlayImpliedRenderingAction(wirelessActive: true, servesOwnRenditions: false, hostRequested: false, impliedByEngine: false) == nil)
+        #expect(AetherEngine.airPlayImpliedRenderingAction(wirelessActive: true, servesOwnRenditions: false, impliedByEngine: false) == nil)
     }
 
     @MainActor
-    @Test("any host call takes the request over from the engine")
-    func hostCallOwnsTheRequest() throws {
+    @Test("the end of one display leaves the rendition to the others (AE#1485)", arguments: [true, false])
+    func requestsStandNextToEachOther(hostEndsFirst: Bool) throws {
         let engine = try engineWithBitmapTrack()
         defer { engine.cancelSubtitleOCRWorker() }
-        engine.nativeRenderingImpliedByAirPlay = true
+        engine.activeSubtitleTrackIndex = 3
+        engine.requestNativeSubtitleRendering(true, for: .airPlay)
         engine.setNativeSubtitleRendering(true)
-        #expect(!engine.nativeRenderingImpliedByAirPlay)
+        let selected = engine.nativeSubtitleReapplyOrdinal
+        #expect(selected != nil)
+        if hostEndsFirst {
+            engine.setNativeSubtitleRendering(false)
+        } else {
+            engine.requestNativeSubtitleRendering(false, for: .airPlay)
+        }
         #expect(engine.nativeSubtitleRenderingRequested)
+        #expect(engine.nativeSubtitleReapplyOrdinal == selected)
+        if hostEndsFirst {
+            engine.requestNativeSubtitleRendering(false, for: .airPlay)
+        } else {
+            engine.setNativeSubtitleRendering(false)
+        }
+        #expect(!engine.nativeSubtitleRenderingRequested)
+        #expect(engine.nativeSubtitleReapplyOrdinal == nil)
     }
 }

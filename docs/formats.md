@@ -2448,8 +2448,8 @@ A track whose container marks it hearing impaired gets `CHARACTERISTICS="public.
 The recommended host pattern for PiP / AirPlay:
 
 1. Observe `$nativeSubtitleRenditionAvailable` (wait for the first cues to be ready before activating).
-2. On entering PiP / AirPlay / external display: call `setNativeSubtitleRendering(true)` (or resolve the ordinal yourself via `setNativeSubtitleSelected(track:)`), and hide the host overlay. A wireless AirPlay receiver is covered even without that call: the engine raises the request itself when the host has not, since the overlay cannot reach a receiver, and withdraws its own request when the receiver lets go (AE#955). A host call takes over either way.
-3. On leaving: call `setNativeSubtitleRendering(false)` and re-enable the host overlay.
+2. On entering PiP / AirPlay / external display: call `setNativeSubtitleRendering(true)` (or resolve the ordinal yourself via `setNativeSubtitleSelected(track:)`), and hide the host overlay. A wireless AirPlay receiver (AE#955) and the window of a `PictureInPictureSession` (AE#1485) are covered even without that call, since the overlay cannot reach them. The engine raises a request of its own for each and withdraws it when that display ends.
+3. On leaving: call `setNativeSubtitleRendering(false)` and re-enable the host overlay. This withdraws only the host's request. A receiver that still shows the picture keeps its subtitles.
 
 This avoids double subtitles during inline playback (where the host overlay is already painting them), and makes sure the user sees subtitles the moment the stream is mirrored or sent to PiP.
 

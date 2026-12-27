@@ -1297,7 +1297,8 @@ A live fragmented MP4 behind a plain HTTP URL needs no reader of the host's. Loa
 | `isSourceSeekable` | `@Published Bool?` for this load: nil is unknown or AVFoundation-owned, false is forward-only, true is a seekable byte source. A forward-only VOD ignores a saved `startPosition` and mounts at 0. Back to nil during every load or rebuild, until the new source is open. |
 | `seek(toSourceTime:)` | Deprecated alias for `seek(to:)`. The clock is unified onto source PTS, so the two are the same call. |
 | `setRate(_:)` | Playback speed. See [Playback speed](#playback-speed). |
-| `maxSupportedRate` | 2.0 for video on the native path, 3.0 for video on the software path (AE#1433) and for audio-only. Query after load, and again when `playbackBackend` changes; returns 2.0 while idle. Size a speed picker against it. |
+| `$maxSupportedRate` | 2.0 for video on the native path, 3.0 for video on the software path (AE#1433) and for audio-only. 2.0 while idle. Published (AE#1483), it changes when the session changes its path. Size a speed picker against it. |
+| `$playbackRate` | The playback speed: what `setRate(_:)` asked for, clamped to `maxSupportedRate` (AE#1483). See [Playback speed](#playback-speed). |
 | `setVarispeed(_:)`, `varispeedRange`, `supportsVarispeed` | A speed whose pitch follows, on top of `setRate`. Audio-only sessions. See [Varispeed](#varispeed). |
 | `audioDelaySeconds`, `setAudioDelay(_:)` | Lip-sync correction. See [Audio delay](#audio-delay). |
 | `volume` | Pass 0.0 to 1.0 (not clamped). A write before a session exists is remembered and applied at load. |
@@ -1334,6 +1335,15 @@ Where a seek lands:
 ### Playback speed
 
 `setRate(_:)` is clamped to `maxSupportedRate`; `0` pauses. For 2.5x or 3x video load with `preferredDecodePath = .software`. The device then decodes three times as many frames, which a 1080p24 film allows and 2160p60 does not. Only the upper bound is clamped: reverse playback is not supported, so pass `0` or a positive rate.
+
+**`$playbackRate`** publishes the speed for a control that shows it (AE#1483).
+
+- `setRate(5)` reads back as the clamped value. A session that moves to a path with a lower limit lowers it.
+- A pause does not change it, so a menu keeps its tick. `setRate(0)` counts as a pause. For the transport, read `state`.
+- It returns to 1.0 on `stop()` and when a different source loads.
+- `setVarispeed(_:)` is separate and not part of it.
+
+What a non-zero rate does in each situation:
 
 - During an audio interruption on the software or audio-renderer path, a non-zero rate does not restart the audio the system paused. It is stored and applies when playback resumes.
 - While the session is paused, a non-zero rate does not resume it. It becomes the rate the next `play()` starts at, and `state` stays `.paused` (#730). The same holds for a paused mount (`autoplay = false`) that `load` returned at `.loading`, before readiness settles it `.paused` (AE#1187).
@@ -1600,6 +1610,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | `failureDisposition(of:event:)`, `ItemFailureDisposition`, `ItemFailureEvent` | Whether a failure of an item the host observes is the engine's to recover or the host's. See [A host that watches its own items](#a-host-that-watches-its-own-items). |
 | `$currentAVPlayer`, `$currentAVPlayerItem` | The live AVFoundation objects, re-emitted on every reload. Both nil on `.software`, which renders into its own layer. A host that only hands `currentAVPlayer` to an `AVPlayerViewController` gets audio over an empty video plane on that route (#298). |
 | `$airPlayPictureStaysLocal` | iOS: true while a wireless AirPlay receiver holds the audio route but the session runs on the software host. See [AirPlay and the software host](#airplay-and-the-software-host). |
+| `$airPlayActive` | iOS, macOS: true while a native loopback session plays to a wireless AirPlay receiver (AE#1484). It stays true across the short drop AVPlayer reports while an item is replaced, so it needs no debounce. Always false on the remote-HLS bypass, where the engine has nothing to switch for a receiver. |
 | `$airPlayPictureCanMoveToReceiver` | iOS: true while the picture stays local and `setAirPlayReceiverShowsVideo(true)` would move it to the receiver. |
 | `$airPlayRouteAwaitsLoad` | iOS: true while the session's route was decided for a receiver answer that no longer holds and only the host's next `load()` moves it (interlaced H.264, an upscaled title or a transcode-route source, on a custom source). |
 | `$airPlayPictureFollowsReceiver` | iOS: true while the picture stays local only because no video receiver was reported at this load; reporting one moves it, on a custom source at the host's next load. |
@@ -1946,7 +1957,8 @@ What each setting reads over HTTP, measured: [measurements.md › Subtitle offse
 `setNativeSubtitleRendering(_:)` is used for PiP, AirPlay and a wired external display.
 
 - It is a standing request: it holds until called with `false` or until the session ends, and survives the engine's own AirPlay reload.
-- On a wireless AirPlay receiver the engine makes the request itself when the host has not. When the receiver lets go, it withdraws only its own request. A host call takes over at any time.
+- The engine makes the same request by itself for a wireless AirPlay receiver (AE#955) and for the open window of a `PictureInPictureSession` (AE#1485). A host using that class does not have to call this for PiP. A host with its own PiP controller does.
+- The requests of the host, the receiver and the window stand next to each other. The rendition stays selected until the last one is withdrawn. So `false` after PiP does not take the subtitles off a receiver that still shows the picture.
 - A bitmap track (PGS / DVB / DVD) gets an OCR-fed rendition, selected once the recognized cues cover AVKit's fetch window ([formats](formats.md#native-subtitle-renditions-webvtt-for-pip-airplay-and-external-display)).
 - No-op for a track added after load, which has no rendition until the next reload.
 
@@ -2368,7 +2380,8 @@ try await engine.startRecording(to: fileURL, from: engine.currentTime)
 | `$activeVideoProcessing` | `VideoProcessingStatus?`: what the picture processing (`LoadOptions.videoProcessing`, #957) does for this session. See [Picture processing status](#picture-processing-status). |
 | `sourceVideoWidth`, `sourceVideoHeight`, `sourceVideoPixelAspectRatio` | The source's CODED size, and the multiplier that turns it into the presented one (`width * ratio`), read once from the probe. See note 1. |
 | `pictureInPictureActive` | Host-set. Keeps the pipeline and the loopback server alive across a background transition, and keeps the software path decoding video for the window. |
-| `needsForegroundVideoRestore` | True after the background policy actually released the video item (see [Background behaviour](#background-behaviour)). Before play, restore with `reloadAtCurrentPosition(applying:)` and choose the transport intent you want. False when video was retained, or after stop/load. |
+| `$needsForegroundVideoRestore` | Published (AE#1486). True after the background policy actually released the video item (see [Background behaviour](#background-behaviour)). Before play, restore with `reloadAtCurrentPosition(applying:)` and choose the transport intent you want. False when video was retained, or after stop/load. |
+| `automaticallyRestoresForegroundVideo` | Default false. The engine does that rebuild itself (AE#1486). See [Letting the engine restore the video](#letting-the-engine-restore-the-video). |
 | `retainsVideoPipelineWhenBackgrounded` | Opt in to keeping a paused video pipeline through background suspension. Default false. Set before backgrounding. See [Background behaviour](#background-behaviour). |
 | `backgroundPlaybackEnabled`, `backgroundTeardownGraceSeconds` | Background audio policy. See note 2. |
 | `presentationAxisMap` | `PresentationAxisMap`: `sourceSeconds(forItemSeconds:)`, `itemSeconds(forSourceSeconds:)`, `shiftSeconds(atItemSeconds:)`, `seams` (each a `PresentationAxisMap.Seam` of `itemSeconds` and `shiftSeconds`), `isEmpty`. Readable off the main actor. See note 3. |
@@ -2648,6 +2661,17 @@ The engine finds a dead listener by connecting to its own port (AE#1373). It ask
 - On tvOS a video session is released at background entry, interruption or not.
 - Removing headphones, AirPods or another private output during the interruption cancels the resume, so the film does not come back on the speaker.
 
+#### Letting the engine restore the video
+
+With `automaticallyRestoresForegroundVideo = true` a host needs no code of its own for a released session (AE#1486).
+
+- When the app comes back, the session is rebuilt paused at its position. Live rejoins at the live edge.
+- A `play()` or `seek(to:)` on a released session rebuilds it first and is then carried out. That covers the engine's own remote commands. `play()` returns at once, `seek(to:)` when it has landed.
+- In the background a `play()`, from the lock screen for example, rebuilds the session only on iOS with `backgroundPlaybackEnabled` on. Otherwise the policy would release it again.
+- A forward-only custom source cannot be reopened. It is left alone and `needsForegroundVideoRestore` stays true, so the host loads again.
+- A rebuild that fails shows in `state` and `errorInfo`, like any failed load.
+- Leave it off when the host restores by itself, for example with `reloadAtCurrentPosition(applying:)` and a fresh token.
+
 **`retainsVideoPipelineWhenBackgrounded`** (default false; set before backgrounding):
 
 - By opting in, the host accepts that decoder sessions the system invalidated can still need `reloadAtCurrentPosition()`. In return it saves a rebuild when the pipeline survives.
@@ -2667,6 +2691,7 @@ The engine can own the system Now-Playing card (lock screen, Control Center, the
 | `ownsSoftwareNowPlaying`, `softwareNowPlayingActive` | Card and commands for the software host. See [Now Playing on the software host](#now-playing-on-the-software-host). |
 | `remoteSkipInterval` | Skip distance (default 10 s) on every route the engine answers commands for. |
 | `setNowPlayingInfo(_:)` | The item's identity (title, artist, album, artwork) for whichever route `load()` picks, on every platform. Elapsed, rate and duration come from the host; do not stage them. Pass an empty dictionary to clear. |
+| `setNowPlayingMetadata(_:)` | The same from a `MediaMetadata`: title, artist, album and cover bytes (AE#1488). The texts are staged at once, the cover is decoded off the main thread and follows. A newer call or `stop()` drops a cover still on its way. nil clears. |
 | `setVideoNowPlayingInfo(_:)`, `setAudioNowPlayingInfo(_:)` | The same, for the video or the audio routes only. The video identity is cleared by `stop()`, the audio one is not. |
 | `setNowPlayingTrackCommands(next:previous:)` | Next and previous track handlers (a playlist or an album queue). nil for a direction that does not exist right now. While either is set the card shows track buttons instead of the skip pair. |
 | `nowPlayingCommandInterceptor` | Optional. Sees every remote command first (a `NowPlayingRemoteCommand`: play, pause, toggle, skip, change position, next, previous); return true when the host handled it. Use it for commands whose meaning depends on host state, such as play after the end of an item. A skip or position change it leaves to the engine shows up in `seekEvents` with origin `.remoteCommand`, so a host that only wants to know about remote skips does not need to intercept them. |
@@ -2739,6 +2764,7 @@ Routes published through an `MPNowPlayingSession` take no part: the system arbit
 
 - Off by default, and independent of `ownsVideoNowPlayingSession`, so the native path is untouched. A secondary role never takes it.
 - Identity comes from `setExternalMetadata`, overlaid by `setNowPlayingInfo` (or `setVideoNowPlayingInfo`).
+- The engine never fills the card from the file's own tags, which are often empty or wrong for video. A host that wants them passes them on: `engine.$metadata.sink { engine.setNowPlayingMetadata($0) }`.
 - `softwareNowPlayingActive` is true while the engine is publishing for the software host. It turns true once the engine's command targets are on `MPRemoteCommandCenter.shared()`, so a host may replace some of them from its observer. It is false while the engine waits behind another one for the shared surface, and turns false again when it loses the surface or stops.
 - To answer a command yourself, `nowPlayingCommandInterceptor` is the simpler route: it sees each command before the engine and never fights over targets.
 
@@ -3531,7 +3557,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `preferredSubtitleLanguages` | empty | Turns on a subtitle after load, on the host-overlay path. Ranks how specifically the language matches (an explicitly opposite script is rejected, not demoted) before the descriptor. Pure convenience: unlike the audio equivalent, no reload and no extra probe. |
+| `preferredSubtitleLanguages` | empty | Turns on a subtitle after load, on the host-overlay path. Ranks how specifically the language matches (an explicitly opposite script is rejected, not demoted) before the descriptor. Pure convenience: unlike the audio equivalent, no reload and no extra probe. On the remote-HLS bypass it selects the matching rendition in AVPlayer once the item is ready, ahead of the system language (AE#1487). Without a match AVPlayer's own choice stands. |
 | `externalSubtitles` | empty | Sidecar files registered at load, so they rank in the language preference and can join the native renditions. |
 | `initialSubtitleTrackID` | nil | Turns on a subtitle after load by `TrackInfo.id`, for a host that already knows the track, such as a server's default. The id is an embedded stream index, or `externalSubtitleTrackIDBase` plus the index in `externalSubtitles`. Wins over `preferredSubtitleLanguages`; an id that names no track falls back to it instead of failing the load. |
 | `prepareNativeSubtitles` | false | Declare WebVTT renditions so subtitles survive PiP / AirPlay / external display. |

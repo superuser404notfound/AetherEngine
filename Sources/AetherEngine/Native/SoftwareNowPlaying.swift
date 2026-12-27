@@ -320,6 +320,19 @@ final class SoftwareNowPlayingController {
 /// Identity keys for the card, taken from the AVKit `externalMetadata` the host already stages for the
 /// AVPlayer path, so one staging call serves whichever host plays.
 enum SoftwareNowPlayingIdentity {
+    static func texts(of metadata: MediaMetadata?) -> [String: Any] {
+        var info: [String: Any] = [:]
+        if let title = metadata?.title { info[MPMediaItemPropertyTitle] = title }
+        if let artist = metadata?.artist { info[MPMediaItemPropertyArtist] = artist }
+        if let album = metadata?.album { info[MPMediaItemPropertyAlbumTitle] = album }
+        return info
+    }
+
+    @MainActor
+    static func decodedArtwork(from data: Data) async -> MPMediaItemArtwork? {
+        await BlockingWork.detached { ArtworkBox(artwork: artwork(from: data)) }.value.artwork
+    }
+
     /// The value loads suspend rather than block; only the artwork decode is moved off the main actor.
     @MainActor
     static func make(from items: [AVMetadataItem]) async -> [String: Any] {
@@ -333,9 +346,8 @@ enum SoftwareNowPlayingIdentity {
             case .commonIdentifierAlbumName:
                 if let v = try? await item.load(.stringValue) { info[MPMediaItemPropertyAlbumTitle] = v }
             case .commonIdentifierArtwork:
-                if let data = try? await item.load(.dataValue) {
-                    let decoded = await BlockingWork.detached { ArtworkBox(artwork: artwork(from: data)) }.value
-                    if let art = decoded.artwork { info[MPMediaItemPropertyArtwork] = art }
+                if let data = try? await item.load(.dataValue), let art = await decodedArtwork(from: data) {
+                    info[MPMediaItemPropertyArtwork] = art
                 }
             default: break
             }

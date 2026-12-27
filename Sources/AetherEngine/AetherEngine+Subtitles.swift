@@ -64,7 +64,7 @@ extension AetherEngine {
             // receiver, so the line has to name them apart before anything acts on the difference.
             EngineLog.emit("[AetherEngine] #156 native rendition re-asserted for track \(index) "
                            + "(hostExplicit=\(hostExplicitSubtitleAction))", category: .engine)
-            setNativeSubtitleRendering(true)
+            applyNativeSubtitleRendering(true)
         }
     }
 
@@ -3277,13 +3277,49 @@ extension AetherEngine {
     /// synthetic id (load-declared external, #88) to the native ordinal. No-op (no native subtitle) when the
     /// active subtitle has no native equivalent: CEA-708 (608 now rides a native rendition, #98), or a track
     /// added after load (dynamic external / one-shot sidecar). A bitmap track rides its OCR-fed rendition.
-    /// On a wireless AirPlay receiver the engine raises this request itself when the host has not (AE#955).
+    /// For a wireless AirPlay receiver (AE#955) and the window of a `PictureInPictureSession` (AE#1485) the
+    /// engine asks by itself. Those requests stand next to the host's, so `false` here does not take the
+    /// subtitles off a receiver that is still showing the picture.
     public func setNativeSubtitleRendering(_ active: Bool) {
-        // Sodalite#156: the host's request is a STANDING one, not a one-shot. It says where the
+        requestNativeSubtitleRendering(active, for: .host)
+    }
+
+    /// Whether this session has WebVTT renditions of its own. On the remote-HLS bypass AVPlayer renders the
+    /// origin's, and a request would map to none of ours and deselect the one being shown.
+    var servesOwnSubtitleRenditions: Bool {
+        !loadedOptions.nativeRemoteHLS && !nativeSubtitleTrackTable.isEmpty
+    }
+
+    /// AE#1485: the window of a `PictureInPictureSession` shows the picture where no overlay of the host
+    /// reaches. Asked again for every item the window moves on to, whose rendition is not selected yet.
+    func updatePictureInPictureSubtitleRendering(itemReplaced: Bool = false) {
+        #if canImport(AVKit) && !os(watchOS)
+        let wanted = openPictureInPictureSession != nil && servesOwnSubtitleRenditions
+        if wanted != nativeRenderingReasons.contains(.pictureInPicture) {
+            requestNativeSubtitleRendering(wanted, for: .pictureInPicture)
+        } else if wanted, itemReplaced {
+            applyNativeSubtitleRendering(true)
+        }
+        #endif
+    }
+
+    func requestNativeSubtitleRendering(_ active: Bool, for reason: NativeRenderingReasons) {
+        // Sodalite#156: a request is a STANDING one, not a one-shot. It says where the
         // picture is, and it holds until the picture comes back or the session ends, which is what
         // lets a later track pick or a subtitles-off know that the rendition is the display.
-        nativeSubtitleRenderingRequested = active
-        nativeRenderingImpliedByAirPlay = false
+        let wasRequested = nativeSubtitleRenderingRequested
+        if active { nativeRenderingReasons.insert(reason) } else { nativeRenderingReasons.remove(reason) }
+        // Another display needs it and has it selected.
+        if active, wasRequested, reason != .host { return }
+        if !active, nativeSubtitleRenderingRequested { return }
+        // A later load moved onto the bypass; there is no rendition of ours left to take down. During a
+        // reload the table is empty as well, and the withdrawal is latched below.
+        if !active, reason != .host, !servesOwnSubtitleRenditions, !sessionPreservingReloadInFlight { return }
+        applyNativeSubtitleRendering(active)
+    }
+
+    /// Selects or deselects the rendition for the requests that stand.
+    func applyNativeSubtitleRendering(_ active: Bool) {
         // #170: the AirPlay flip triggers both the engine's LAN-swap reload and the host's
         // documented rendering call; landing mid-reload the active track is transiently nil and
         // this call would be misread as a deselect. Latch the newest request instead;
@@ -3397,7 +3433,7 @@ extension AetherEngine {
         nativeSubtitleMarkerOrdinal = carryover.nativeMarkerOrdinal
         if let pending = pendingNativeRenderingRequest {
             pendingNativeRenderingRequest = nil
-            setNativeSubtitleRendering(pending)
+            applyNativeSubtitleRendering(pending)
         } else if let ordinal = Self.nativeOrdinalToReplay(
             previousOrdinal: carryover.nativeReapplyOrdinal,
             matchesActiveTrack: carryover.reapplyOrdinalMatchesActiveTrack,
@@ -3610,8 +3646,29 @@ extension AetherEngine {
             for await ready in host.$isReady.values where ready { break }
             guard !Task.isCancelled, self.currentAVPlayer?.currentItem === item,
                   !self.hostExplicitSubtitleAction else { return }
-            if let selected = item.currentMediaSelection.selectedMediaOption(in: group),
-               let ordinal = group.options.firstIndex(of: selected) {
+            // AE#1487: the host's pick or languages before the system's. Without a match AVPlayer's own
+            // choice stands. A sidecar the load already turned on for them keeps its place.
+            var autoSelected: Int?
+            if let selected = item.currentMediaSelection.selectedMediaOption(in: group) {
+                autoSelected = group.options.firstIndex(of: selected)
+            }
+            if !self.isSubtitleActive,
+               let wanted = Self.resolveInitialSubtitleIndex(
+                   tracks: self.subtitleTracks,
+                   initialTrackID: self.loadedOptions.initialSubtitleTrackID,
+                   preferredLanguages: self.loadedOptions.preferredSubtitleLanguages).map(Int.init),
+               wanted != autoSelected.map({ RemoteHLSMediaSelection.subtitleTrackIDBase + $0 }) {
+                EngineLog.emit(
+                    "[AetherEngine] AE#1487: remote-HLS subtitle \(wanted) picked for "
+                    + "langs=\(self.loadedOptions.preferredSubtitleLanguages) "
+                    + "initialID=\(self.loadedOptions.initialSubtitleTrackID.map(String.init) ?? "nil"), "
+                    + "AVPlayer had \(autoSelected.map { "ordinal \($0)" } ?? "none")",
+                    category: .engine)
+                self.selectSubtitleTrack(index: wanted, startAt: self.sourceTime)
+                return
+            }
+            if let ordinal = autoSelected,
+               let selected = item.currentMediaSelection.selectedMediaOption(in: group) {
                 // #316: an auto-selected injected rendition mirrors back as the EXTERNAL id it was
                 // declared under, not as a second identity in the legible id range.
                 let selectedName = await RemoteHLSMediaSelection.playlistName(of: selected)

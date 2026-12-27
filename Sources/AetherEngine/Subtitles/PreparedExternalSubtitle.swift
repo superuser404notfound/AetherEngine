@@ -132,7 +132,7 @@ extension AetherEngine {
         EngineLog.emit("[AetherEngine] overlay fed by prepared sidecar: id=\(info.id) "
                        + "channel=\(secondary ? "secondary" : "primary") (\(decoded.cues.count) cues)",
                        category: .engine)
-        if !secondary && nativeSubtitleRenderingRequested { setNativeSubtitleRendering(true) }
+        if !secondary && nativeSubtitleRenderingRequested { applyNativeSubtitleRendering(true) }
         return info
     }
 }

@@ -264,6 +264,7 @@ public final class PictureInPictureSession: NSObject {
             isReplacing = false
             if next?.layer !== content?.layer { mount(next) }
             engine.releasePictureInPictureOutgoingHost()
+            engine.updatePictureInPictureSubtitleRendering(itemReplaced: true)
             send(.replaced(engine.videoRoute))
         case .fail(let failure):
             isReplacing = false

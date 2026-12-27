@@ -23,6 +23,15 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   Digital or Dolby Digital Plus track names its dialogue level, and a receiver lowers it by up to 30 dB for that. With
   `LoadOptions.audioBitstreamIgnoresDialnorm` the level goes out as -31, which lowers nothing. Off by default, and not
   tried on a receiver yet. See [formats.md › Dialogue level](docs/formats.md#dialogue-level-dialnorm-of-dolby-bitstreams).
+- **The playback speed can be observed (AE#1483, asked for by @jihongboo).** `$playbackRate` is the clamped speed and
+  keeps its value while paused. `$maxSupportedRate` is published as well.
+- **`$airPlayActive` is public (AE#1484, asked for by @jihongboo).** It holds across the short drop AVPlayer reports while
+  an item is replaced, so a host needs no debounce.
+- **The engine can restore a released video session itself (AE#1486, asked for by @jihongboo).** Opt in with
+  `automaticallyRestoresForegroundVideo`. `$needsForegroundVideoRestore` is published for hosts that do it themselves. See
+  [api.md › Letting the engine restore the video](docs/api.md#letting-the-engine-restore-the-video).
+- **`setNowPlayingMetadata(_:)` stages the Now Playing card from a `MediaMetadata` (AE#1488, asked for by @jihongboo).** The
+  cover is decoded off the main thread.
 
 ### Changed
 
@@ -35,6 +44,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **Subtitles stay on the AirPlay receiver when PiP ends, and show in the engine's PiP window by themselves (AE#1485,
+  reported by @jihongboo).** `setNativeSubtitleRendering(false)` after PiP also took them off a receiver that was still
+  showing the picture. The host, the receiver and the window of a `PictureInPictureSession` now ask separately.
+- **`preferredSubtitleLanguages` and `initialSubtitleTrackID` work on the remote-HLS bypass (AE#1487, reported by
+  @jihongboo).** AVPlayer picked by the system language there, or nothing at all.
 - **A live start after a hole in the audio no longer shows a still picture for seconds (#1481, by @playovahq).** On the software
   path without a DVR window, audio from in front of the first keyframe could still start the clock: as a packet that the
   demuxer hands over late, or because the timeline fold took the hole for a jump and moved the good audio back.

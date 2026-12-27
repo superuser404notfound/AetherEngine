@@ -152,7 +152,7 @@ final class VideoFrameTapController {
         let mayRead = suspension == nil || suspension == .notPlaying
         if let host = engine.softwareHost {
             detachOutput()
-            worker.setPlaybackRate(Double(min(engine.desiredRate ?? 1, engine.maxSupportedRate)))
+            worker.setPlaybackRate(Double(min(engine.desiredRate ?? 1, engine.currentRateCap)))
             if mayRead, tappedHost !== host {
                 tappedHost?.setVideoFrameTap(nil)
                 host.setVideoFrameTap(worker)

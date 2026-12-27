@@ -9,6 +9,55 @@ import UIKit
 // (`backgroundAction`, `backgroundStep`, the keepalive rules) is declared next to the state it reads.
 extension AetherEngine {
 
+    // MARK: - Restoring a released video session (AE#1486)
+
+    /// Rebuilds the session the background policy released, when the host left that to the engine. nil when
+    /// there is nothing to do, so the caller goes on as usual. While a rebuild runs, a `play()` or `pause()`
+    /// reaches it through `recordTransportDuringRebuild`.
+    @discardableResult
+    func startForegroundVideoRestore(playing: Bool) -> Task<Void, Never>? {
+        guard Self.restoresForegroundVideo(
+            automatic: automaticallyRestoresForegroundVideo, owed: needsForegroundVideoRestore,
+            reopenable: sessionReloadRefusal == nil, inBackground: systemSaysBackground,
+            keptInBackground: backgroundDecisionInputs.isTV ? false : backgroundPlaybackEnabled) else { return nil }
+        if let running = foregroundRestoreTask {
+            // Asked twice before the first one took the parked selection: the newer transport wins.
+            if playing { setLoadedAutoplay(true) }
+            return running
+        }
+        EngineLog.emit("[AetherEngine] AE#1486 restoring the released video session (playing=\(playing))", category: .engine)
+        // A torn-down session has no transport left to read, the reload replays the mount flag.
+        setLoadedAutoplay(playing)
+        let task = Task { @MainActor [weak self] in
+            defer { self?.foregroundRestoreTask = nil }
+            // The host stopped it, loaded something else or reloaded it itself meanwhile.
+            guard let self, self.needsForegroundVideoRestore else { return }
+            do {
+                try await self.reloadAtCurrentPosition()
+            } catch {
+                EngineLog.emit("[AetherEngine] AE#1486 restore failed: \(error)", category: .engine)
+            }
+        }
+        foregroundRestoreTask = task
+        return task
+    }
+
+    /// Asks UIKit, not `isBackgrounded`: that one is cleared a turn after `didBecomeActive`, and a host's
+    /// own handler for it can call `play()` before that.
+    private var systemSaysBackground: Bool {
+        #if os(iOS) || os(tvOS)
+        UIApplication.shared.applicationState == .background
+        #else
+        isBackgrounded
+        #endif
+    }
+
+    nonisolated static func restoresForegroundVideo(
+        automatic: Bool, owed: Bool, reopenable: Bool, inBackground: Bool, keptInBackground: Bool
+    ) -> Bool {
+        automatic && owed && reopenable && (!inBackground || keptInBackground)
+    }
+
     // MARK: - App Lifecycle
 
     func setupLifecycleObservers() {
@@ -67,6 +116,7 @@ extension AetherEngine {
                 self.noteVideoPresentationToHost()
                 DeinterlaceFilter.appInBackground = false
                 SubtitleFrameCompositor.appInBackground = false
+                self.startForegroundVideoRestore(playing: false)
             }
         }
         retainLifecycleObserver(fgObserver)
