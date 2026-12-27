@@ -523,4 +523,115 @@ final class LivePacketReplayGuardTests: XCTestCase {
         XCTAssertFalse(firstAudio.drop, "the new audio remains on the ordinary programme-boundary path")
         XCTAssertFalse(guard_.isDroppingReplay)
     }
+
+    // Either side of each bound of the guard, and the look-alikes it must leave alone.
+
+    /// The trigger is the rebase's own backward threshold (1.5 s). A smaller step back is left
+    /// to the timestamp repair, so the guard must not open on it even for an exact match.
+    func testBackwardStepEitherSideOfTheTrigger() {
+        XCTAssertEqual(HLSSegmentProducer.discontinuityBackwardThresholdSeconds, 1.5)
+        let frontier: Int64 = 100
+        for (step, opens) in [(Int64(2), false), (3, true), (4, true)] {  // 0.5 s ticks: 1.0, 1.5, 2.0 s
+            var guard_ = LivePacketReplayGuard()
+            for tick in 80...frontier {
+                guard_.record(packet(.video, tick), sourceSeconds: Double(tick) * 0.5)
+            }
+            let returning = frontier - step
+            let result = guard_.inspect(packet(.video, returning), sourceSeconds: Double(returning) * 0.5,
+                timeBaseSeconds: 0.5, videoFrontier: frontier, audioFrontier: Int64.min)
+            XCTAssertEqual(result.drop, opens, "a step back of \(Double(step) * 0.5) s")
+            XCTAssertEqual(result.event, opens ? .began : nil)
+            XCTAssertEqual(guard_.isDroppingReplay, opens)
+        }
+    }
+
+    /// History reaches 45 s of source time behind the newest packet and no further.
+    func testHistoryEitherSideOfItsWindow() {
+        for (age, remembered) in [(Int64(44), true), (45, true), (46, false)] {
+            var guard_ = LivePacketReplayGuard()
+            for tick in Int64(0)...100 {
+                guard_.record(packet(.video, tick), sourceSeconds: Double(tick))
+            }
+            let returning = 100 - age
+            let result = guard_.inspect(packet(.video, returning), sourceSeconds: Double(returning),
+                timeBaseSeconds: 1, videoFrontier: 100, audioFrontier: Int64.min)
+            XCTAssertEqual(result.drop, remembered, "a packet \(age) s behind the newest")
+            XCTAssertEqual(guard_.isDroppingReplay, remembered)
+        }
+    }
+
+    /// Inside a confirmed overlap a changed packet up to 0.5 s after the last exact match is a
+    /// damaged boundary and stays quarantined; a later one is different content.
+    func testChangedPacketEitherSideOfTheQuarantineBound() {
+        for (gap, quarantined) in [(Int64(2), true), (3, false)] {  // 0.25 s ticks: 0.5 s and 0.75 s
+            var guard_ = LivePacketReplayGuard()
+            for tick in Int64(0)..<160 {
+                guard_.record(packet(.video, tick), sourceSeconds: Double(tick) * 0.25)
+            }
+            for tick in Int64(80)...90 {
+                XCTAssertTrue(guard_.inspect(packet(.video, tick), sourceSeconds: Double(tick) * 0.25,
+                    timeBaseSeconds: 0.25, videoFrontier: 159, audioFrontier: Int64.min).drop)
+            }
+            let changed = guard_.inspect(packet(.video, 90 + gap, payload: 0xFF),
+                sourceSeconds: Double(90 + gap) * 0.25, timeBaseSeconds: 0.25,
+                videoFrontier: 159, audioFrontier: Int64.min)
+            XCTAssertEqual(changed.drop, quarantined, "changed \(Double(gap) * 0.25) s after the last match")
+            XCTAssertEqual(changed.event,
+                           quarantined ? .quarantined : .interrupted(videoPackets: 11, audioPackets: 0))
+        }
+    }
+
+    /// A still picture or silence repeats its bytes at NEW timestamps. That is not a replay.
+    func testRepeatedPayloadAtNewTimestampsIsNotAReplay() {
+        var guard_ = LivePacketReplayGuard()
+        for tick in Int64(0)..<40 {
+            guard_.record(packet(.video, tick, payload: 0x11), sourceSeconds: Double(tick))
+            guard_.record(packet(.audio, tick, payload: 0x22), sourceSeconds: Double(tick))
+        }
+        for stream in [LivePacketReplayGuard.Stream.video, .audio] {
+            let next = guard_.inspect(packet(stream, 40, payload: stream == .video ? 0x11 : 0x22),
+                sourceSeconds: 40, timeBaseSeconds: 1, videoFrontier: 39, audioFrontier: 39)
+            XCTAssertFalse(next.drop)
+            XCTAssertNil(next.event)
+        }
+        XCTAssertFalse(guard_.isDroppingReplay)
+    }
+
+    /// A clock that restarts onto timestamps this session never carried is a new timeline, even
+    /// when the bytes are ones it has seen (a still picture across the restart).
+    func testStepBackOntoTimestampsNeverSeenIsNotAReplay() {
+        var guard_ = LivePacketReplayGuard()
+        for tick in Int64(100)..<140 {
+            guard_.record(packet(.video, tick, payload: 0x11), sourceSeconds: Double(tick))
+            guard_.record(packet(.audio, tick, payload: 0x22), sourceSeconds: Double(tick))
+        }
+        for stream in [LivePacketReplayGuard.Stream.video, .audio] {
+            let restarted = guard_.inspect(packet(stream, 20, payload: stream == .video ? 0x11 : 0x22),
+                sourceSeconds: 20, timeBaseSeconds: 1, videoFrontier: 139, audioFrontier: 139)
+            XCTAssertFalse(restarted.drop)
+            XCTAssertNil(restarted.event)
+        }
+        XCTAssertFalse(guard_.isDroppingReplay)
+    }
+
+    /// The same timestamps with other bytes on both tracks (a clock that restarted onto values
+    /// already used) is rolled back whole: nothing of the new content is dropped.
+    func testReusedTimestampsWithOtherBytesOnBothTracksAreNotAReplay() {
+        var guard_ = LivePacketReplayGuard()
+        for tick in Int64(0)..<40 {
+            for stream in [LivePacketReplayGuard.Stream.video, .audio] {
+                guard_.record(packet(stream, tick), sourceSeconds: Double(tick))
+            }
+        }
+        var events: [LivePacketReplayGuard.Event] = []
+        for tick in Int64(20)..<23 {
+            for stream in [LivePacketReplayGuard.Stream.video, .audio] {
+                let result = guard_.inspect(packet(stream, tick, payload: 0xFF), sourceSeconds: Double(tick),
+                    timeBaseSeconds: 1, videoFrontier: 39, audioFrontier: 39)
+                if let event = result.event { events.append(event) }
+            }
+        }
+        XCTAssertTrue(events.contains(.mismatch(videoPackets: 0, audioPackets: 0)))
+        XCTAssertNil(guard_.confirmedPrefix)
+    }
 }

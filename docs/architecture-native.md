@@ -1309,7 +1309,7 @@ A session with a DVR window keeps its place: there the held position is rewind t
 
 ### Exact overlap after a live source reconnect
 
-After a reconnect a live source often re-sends media the engine already has. On the single-demuxer stream-copy path the engine removes that overlap only on proof.
+After a reconnect a live source often re-sends media the engine already has. On the single-demuxer path the engine removes that overlap only on proof.
 
 **Proof of replay.**
 
@@ -1332,7 +1332,8 @@ After a reconnect a live source often re-sends media the engine already has. On 
 - A seek, channel change or independent load starts without that history.
 - The failed socket is retired before the replacement opens.
 - Changed track layouts ask for fresh host negotiation.
-- Bridged audio and separate side-audio sources are excluded from paired replay recognition.
+- Bridged audio takes part. The guard reads the source's packets before the bridge, with the source's timestamps and payload, so the encoder's own clock plays no role. It used to be excluded, and a session with MPEG-1 Layer II or HE-AAC sound showed the overlap again.
+- Separate side-audio sources are excluded from paired replay recognition, because they have a clock of their own.
 
 **Watchdog and host retry.**
 

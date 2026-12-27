@@ -76,14 +76,44 @@ struct LiveSourceReplayTests {
     private func run(_ bytes: Data, expected: String, expectedRebases: Int,
                      failAtEnd: Bool = false, mustLeaveUnreadBytes: Bool = false,
                      retainedCache: SegmentCache? = nil,
-                     predecessor: HLSSegmentProducer? = nil) async throws -> HLSSegmentProducer {
+                     predecessor: HLSSegmentProducer? = nil,
+                     bridgedAudio: Bool = false) async throws -> HLSSegmentProducer {
+        let outcome = try await drive(bytes, failAtEnd: failAtEnd, mustLeaveUnreadBytes: mustLeaveUnreadBytes,
+                                      retainedCache: retainedCache, predecessor: predecessor,
+                                      bridgedAudio: bridgedAudio)
+        #expect(outcome.reason == expected)
+        #expect(outcome.rebases == expectedRebases,
+                "confirmed old media must never enter the discontinuity/mux path")
+        return outcome.producer
+    }
+
+    /// One producer run over `bytes` as a live source, to its end, without a verdict on the outcome.
+    private func drive(_ bytes: Data, failAtEnd: Bool = false, mustLeaveUnreadBytes: Bool = false,
+                       retainedCache: SegmentCache? = nil,
+                       predecessor: HLSSegmentProducer? = nil,
+                       bridgedAudio: Bool = false) async throws
+        -> (producer: HLSSegmentProducer, reason: String?, rebases: Int) {
         let demuxer = Demuxer()
         let reader = Reader(bytes, failAtEnd: failAtEnd)
         try demuxer.open(reader: reader, formatHint: "mpegts")
         let index = demuxer.videoStreamIndex
         let stream = try #require(demuxer.stream(at: index))
         var audio: HLSSegmentProducer.AudioConfig?
-        if let stream = demuxer.stream(at: demuxer.audioStreamIndex) {
+        var bridge: AudioBridge?
+        defer { bridge?.close() }
+        if bridgedAudio {
+            // The route of audio that fMP4 cannot carry as it is (MP2, HE-AAC in ADTS, ...).
+            let stream = try #require(demuxer.stream(at: demuxer.audioStreamIndex))
+            let made = try AudioBridge(srcCodecpar: stream.pointee.codecpar,
+                                       srcTimeBase: stream.pointee.time_base, mode: .surroundCompat)
+            bridge = made
+            audio = .init(codecpar: UnsafePointer(try #require(made.encoderCodecpar)),
+                          timeBase: made.encoderTimeBase,
+                          sourceStreamIndex: demuxer.audioStreamIndex,
+                          inputTimeBase: made.encoderTimeBase,
+                          sourceTimeBase: stream.pointee.time_base,
+                          bridge: made)
+        } else if let stream = demuxer.stream(at: demuxer.audioStreamIndex) {
             audio = .init(codecpar: UnsafePointer(stream.pointee.codecpar),
                           timeBase: stream.pointee.time_base,
                           sourceStreamIndex: demuxer.audioStreamIndex,
@@ -112,14 +142,22 @@ struct LiveSourceReplayTests {
         producer.onLiveSegmentFinalized = { _, _, _, _ in }
         producer.start()
         try await waitFor { result.reason != nil }
-        #expect(result.reason?.description == expected)
-        #expect(result.rebaseCount == expectedRebases,
-                "confirmed old media must never enter the discontinuity/mux path")
         #expect(cache.count > 0, "the already-produced good media remains available")
         if mustLeaveUnreadBytes {
             #expect(reader.consumedBytes < bytes.count, "the packet bound fires before source EOF")
         }
-        return producer
+        return (producer, result.reason?.description, result.rebaseCount)
+    }
+
+    /// A bridged session reads the same source packets as a stream-copy session, so whatever the
+    /// returning bytes are, it must end the same way and mux the same pictures.
+    private func expectBridgedAudioFollowsStreamCopy(_ bytes: Data, failAtEnd: Bool = false,
+                                                     _ comment: Comment) async throws {
+        let copy = try await drive(bytes, failAtEnd: failAtEnd)
+        let bridged = try await drive(bytes, failAtEnd: failAtEnd, bridgedAudio: true)
+        #expect(bridged.reason == copy.reason, comment)
+        #expect(bridged.rebases == copy.rebases, comment)
+        #expect(bridged.producer.packetsWrittenCount == copy.producer.packetsWrittenCount, comment)
     }
 
     private final class AdmissionGate: @unchecked Sendable {
@@ -275,6 +313,125 @@ struct LiveSourceReplayTests {
         // Replay the played A/V interval, not that unplayed join preroll.
         let clip = try fixture(data: Self.audioVideoFixture(), headFrames: 12, replayStartFrame: 2)
         try await run(clip.head + clip.replay + clip.tail, expected: "eof", expectedRebases: 0)
+    }
+
+    /// A live channel whose audio goes through the bridge is read from the same single demuxer:
+    /// its source packets carry the source's own timestamps and payload, whatever the bridge
+    /// stamps on what it encodes. A reconnect that resumes in the past must be removed there too,
+    /// not rebased like a clock restart and played a second time.
+    @Test("bridged audio: a replay after a reconnect is removed, not rebased")
+    func bridgedAudioExactOverlap() async throws {
+        let clip = try fixture(data: Self.audioVideoFixture(), headFrames: 12, replayStartFrame: 2)
+        let result = try await run(clip.head + clip.replay + clip.tail, expected: "eof",
+                                   expectedRebases: 0, bridgedAudio: true)
+        let control = try await run(clip.head + clip.tail, expected: "eof", expectedRebases: 0,
+                                    bridgedAudio: true)
+        #expect(result.packetsWrittenCount == control.packetsWrittenCount,
+                "every source packet is muxed once")
+    }
+
+    @Test("bridged audio: a replay cut off by EOF or a read failure asks for a fresh source")
+    func bridgedAudioInterruptedOverlap() async throws {
+        let clip = try fixture(data: Self.audioVideoFixture(), headFrames: 12, replayStartFrame: 2)
+        for failAtEnd in [false, true] {
+            try await run(clip.head + clip.replay, expected: "sourceReplay", expectedRebases: 0,
+                          failAtEnd: failAtEnd, bridgedAudio: true)
+        }
+    }
+
+    /// Either side of the backward threshold (1.5 s): the fixture has a picture every 0.5 s, so
+    /// with 12 pictures played a replay from picture 10, 9, 8, 7, 5 or 2 steps back 0.5, 1.0, 1.5,
+    /// 2.0, 3.0 or 4.5 s. Below the threshold neither the guard nor the rebase acts; from it on the
+    /// guard removes the replay. Bridged audio must not move that line.
+    @Test("bridged audio: every replay depth ends as it does on stream copy", arguments: [10, 9, 8, 7, 5, 2])
+    func bridgedAudioReplayDepth(replayStartFrame: Int) async throws {
+        let clip = try fixture(data: Self.audioVideoFixture(), headFrames: 12,
+                               replayStartFrame: replayStartFrame)
+        try await expectBridgedAudioFollowsStreamCopy(clip.head + clip.replay + clip.tail,
+                                                      "replay from picture \(replayStartFrame)")
+        let bridged = try await drive(clip.head + clip.replay + clip.tail, bridgedAudio: true)
+        let control = try await drive(clip.head + clip.tail, bridgedAudio: true)
+        #expect(bridged.reason == "eof")
+        #expect(bridged.rebases == 0, "a replay of any depth is never a new timeline")
+        if replayStartFrame <= 8 {
+            #expect(bridged.producer.packetsWrittenCount == control.producer.packetsWrittenCount,
+                    "from the threshold on, every source picture is muxed once")
+        }
+    }
+
+    // Look-alikes: returning bytes that share timestamps with what was played but are not, or not
+    // only, a replay of it. Each must end on a bridged session as it does on stream copy.
+
+    @Test("bridged audio: different content with reused timestamps still rebases")
+    func bridgedAudioDifferentContent() async throws {
+        let clip = try fixture(data: Self.audioVideoFixture(), divergenceFrame: 2,
+                               divergenceFrames: 10, headFrames: 12, replayStartFrame: 2)
+        var changed = clip.diverged
+        var position = 0
+        while let adts = changed.range(of: Data([0xFF, 0xF1, 0x4C]), in: position..<changed.count) {
+            changed[adts.lowerBound + 2] ^= 0x02
+            position = adts.upperBound
+        }
+        let result = try await run(clip.head + changed + clip.tail, expected: "eof", expectedRebases: 1,
+                                   bridgedAudio: true)
+        #expect(result.packetsWrittenCount == 26, "12 initial + 10 changed + 4 trailing pictures")
+        try await expectBridgedAudioFollowsStreamCopy(clip.head + changed + clip.tail,
+                                                      "different pictures and different sound")
+    }
+
+    @Test("bridged audio: different pictures over the same sound are not taken for a replay")
+    func bridgedAudioDifferentPicturesOnly() async throws {
+        let clip = try fixture(data: Self.audioVideoFixture(), divergenceFrame: 2,
+                               divergenceFrames: 10, headFrames: 12, replayStartFrame: 2)
+        try await expectBridgedAudioFollowsStreamCopy(clip.head + clip.diverged + clip.tail,
+                                                      "every returning picture changed")
+        let bridged = try await drive(clip.head + clip.diverged + clip.tail, bridgedAudio: true)
+        let control = try await drive(clip.head + clip.tail, bridgedAudio: true)
+        #expect(bridged.producer.packetsWrittenCount > control.producer.packetsWrittenCount,
+                "the changed pictures are new media and are kept")
+    }
+
+    @Test("bridged audio: one changed picture inside a replay is damage, not a new timeline")
+    func bridgedAudioDamagedPictureInsideOverlap() async throws {
+        let clip = try fixture(data: Self.audioVideoFixture(), divergenceFrame: 9,
+                               headFrames: 12, replayStartFrame: 2)
+        let result = try await run(clip.head + clip.diverged + clip.tail, expected: "eof",
+                                   expectedRebases: 0, bridgedAudio: true)
+        let control = try await run(clip.head + clip.tail, expected: "eof", expectedRebases: 0,
+                                    bridgedAudio: true)
+        #expect(result.packetsWrittenCount == control.packetsWrittenCount)
+        try await expectBridgedAudioFollowsStreamCopy(clip.head + clip.diverged + clip.tail,
+                                                      "one changed picture")
+    }
+
+    @Test("bridged audio: a changed sound packet at the first match or inside a replay", arguments: [0, 150])
+    func bridgedAudioChangedSoundPacket(packetIndex: Int) async throws {
+        let clip = try fixture(data: Self.audioVideoFixture(), headFrames: 12, replayStartFrame: 2)
+        var replay = clip.replay
+        var offsets: [Int] = []
+        var position = 0
+        while let range = replay.range(of: Data([0xFF, 0xF1, 0x4C]), in: position..<replay.count) {
+            offsets.append(range.lowerBound)
+            position = range.upperBound
+        }
+        let offset = try #require(offsets.dropFirst(packetIndex).first)
+        replay[offset + 2] ^= 0x02 // ADTS private bit: different bytes, same AAC configuration.
+        let result = try await run(clip.head + replay + clip.tail, expected: "eof", expectedRebases: 0,
+                                   bridgedAudio: true)
+        let control = try await run(clip.head + clip.tail, expected: "eof", expectedRebases: 0,
+                                    bridgedAudio: true)
+        #expect(result.packetsWrittenCount == control.packetsWrittenCount)
+        try await expectBridgedAudioFollowsStreamCopy(clip.head + replay + clip.tail,
+                                                      "sound packet \(packetIndex) changed")
+    }
+
+    @Test("bridged audio: a source that goes on without a step back is left alone")
+    func bridgedAudioNoReplay() async throws {
+        let clip = try fixture(data: Self.audioVideoFixture(), headFrames: 12, replayStartFrame: 2)
+        let result = try await run(clip.head + clip.tail, expected: "eof", expectedRebases: 0,
+                                   bridgedAudio: true)
+        let copy = try await run(clip.head + clip.tail, expected: "eof", expectedRebases: 0)
+        #expect(result.packetsWrittenCount == copy.packetsWrittenCount)
     }
 
     @Test("paired H.264/AAC divergence does not replay video or rebase either track")

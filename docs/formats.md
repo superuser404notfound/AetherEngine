@@ -2868,6 +2868,7 @@ A live MPEG-TS source is one long connection, and what it carries can break off 
 - **The clock steps a few seconds ahead in the middle of a program.** No flag announces it and nothing is missing, or a burst of every stream was lost. Written out as it is, the step is a hole: picture and sound stand still for its length. The native path closes it when both streams make the step ([the native path](architecture-native.md#a-clock-that-steps-a-few-seconds-ahead)). The software path folds it ([the fold](architecture-software.md#timestamp-jumps-the-discontinuity-fold)).
 - **The clock steps a few seconds back while the program carries on.** The native path rebases from 1.5 s. The software path folds the step by the same threshold, instead of dropping pictures until the timestamps have caught up.
 - **The sound behind a backward step equals the sound before it.** Silence and a steady tone repeat bit for bit, and a step by a whole number of audio frames puts them on the same timestamps. The replay guard no longer takes that for the source sending itself again when the pictures are new.
+- **The connection resumes in the past.** The new connection sends packets again that were already played. Both paths remove exact repeats ([the native path](architecture-native.md#exact-overlap-after-a-live-source-reconnect)), on the native path also when the sound is bridged.
 
 ### Live AC-3 that changes layout
 
