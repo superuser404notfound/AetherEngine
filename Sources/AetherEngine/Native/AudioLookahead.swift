@@ -146,6 +146,15 @@ enum AudioLookaheadPolicy {
     /// rather than audio that is late: a constant offset between the tracks still brings audio all the time.
     static let missingAudioSeconds = 1.0
 
+    /// Moves the mark `videoReadSinceAudioSeconds` is measured from when the video steps from `previous` to
+    /// `newest`. One long step (a radio channel's still pictures, or lost video) is not video read without
+    /// audio, so the mark goes along with it. Otherwise every still picture would end a rebuffer early.
+    static func audioMark(_ mark: Double, videoSteppedFrom previous: Double, to newest: Double) -> Double {
+        guard mark.isFinite, previous.isFinite else { return newest }
+        let step = newest - previous
+        return step >= missingAudioSeconds ? mark + step : mark
+    }
+
     /// The shortest source wait `sourceWaitSeconds` hands out, so a clock that is already
     /// under the underrun lead costs at most this many wakes a second until the pause lands.
     static let minimumSourceWaitSeconds = 0.05

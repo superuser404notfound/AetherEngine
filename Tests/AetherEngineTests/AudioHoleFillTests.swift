@@ -174,6 +174,8 @@ struct DamagedStretchSkipTests {
         // The damage took the keyframe.
         #expect(back([(13.4, 14.514)], [8.008, 12.012]) == 14.514)
         #expect(back([(6, 7)], [12.012]) == 14.369)
+        // A few frames survived in the middle of the damage.
+        #expect(back([(13.1, 13.8), (13.9, 14.3)], [13.8]) == 14.3)
     }
 
     @Test("The skip is taken a quarter second before the hole, and only until the resume point")

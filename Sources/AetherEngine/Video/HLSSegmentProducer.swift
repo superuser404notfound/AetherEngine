@@ -5916,10 +5916,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
     }
 
     /// Where the video starts again after the gap it has over an audio hole: the keyframe written across
-    /// it, else the gap's end, which can sit a frame or more behind that keyframe. The hole's own end when
-    /// no gap overlaps it.
+    /// it, else the gap's end, which can sit a frame or more behind that keyframe. Damage can leave a few
+    /// frames in between, so the last gap that reaches into the hole counts. The hole's own end when no gap does.
     static func pictureBack(from: Double, to: Double, videoGaps: [(Double, Double)], keyframes: [Double]) -> Double {
-        guard let gap = videoGaps.filter({ min($0.1, to) - max($0.0, from) >= (to - from) * 0.5 })
+        guard let gap = videoGaps.filter({ min($0.1, to) > max($0.0, from) })
             .max(by: { $0.1 < $1.1 }) else { return to }
         return keyframes.filter { $0 > max(gap.0, from) && $0 <= gap.1 }.max() ?? gap.1
     }

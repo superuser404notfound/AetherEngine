@@ -5850,9 +5850,11 @@ final class SoftwarePlaybackHost {
                     if readTs != Int64.min, videoTimeBaseSeconds > 0 {
                         lastReadVideoAnySec = Double(readTs) * videoTimeBaseSeconds
                         if packet.pointee.pts != Int64.min {
+                            let previousVideoPtsSec = newestReadVideoPtsSec
                             newestReadVideoPtsSec = newestReadVideoPtsSec.isNaN
                                 ? lastReadVideoAnySec : max(newestReadVideoPtsSec, lastReadVideoAnySec)
-                            if videoPtsAtLastAudioSec.isNaN { videoPtsAtLastAudioSec = newestReadVideoPtsSec }
+                            videoPtsAtLastAudioSec = AudioLookaheadPolicy.audioMark(
+                                videoPtsAtLastAudioSec, videoSteppedFrom: previousVideoPtsSec, to: newestReadVideoPtsSec)
                         }
                     }
                     if videoSeamPending {

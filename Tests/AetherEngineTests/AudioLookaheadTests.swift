@@ -194,6 +194,18 @@ struct AudioLookaheadStateTests {
         #expect(directLive(rebuffering: true, running: true, fed: 15.9 + AudioLookaheadPolicy.underrunPauseLeadSeconds + 0.001, dry: true) == .resume)
     }
 
+    @Test("one long step of the video is not video read without audio")
+    func aStillPictureDoesNotLookLikeAnAudioHole() {
+        #expect(AudioLookaheadPolicy.audioMark(.nan, videoSteppedFrom: .nan, to: 10) == 10)
+        #expect(AudioLookaheadPolicy.audioMark(10, videoSteppedFrom: 10, to: 15) == 15)
+        var mark = 10.0
+        for i in 0..<50 {
+            mark = AudioLookaheadPolicy.audioMark(
+                mark, videoSteppedFrom: 10 + Double(i) * 0.04, to: 10 + Double(i + 1) * 0.04)
+        }
+        #expect(mark == 10)
+    }
+
     private func hole(
         rebuffering: Bool, running: Bool, audio: Double, video: Double, withoutAudio: Double? = nil
     ) -> AudioLookaheadPolicy.ClockAction {
