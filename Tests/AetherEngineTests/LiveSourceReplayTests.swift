@@ -130,6 +130,7 @@ struct LiveSourceReplayTests {
             audio: audio, cache: cache, baseIndex: baseIndex, targetSegmentDurationSeconds: 1,
             videoFallbackDurationPts: 45_000, desiredFirstVideoTfdtPts: Int64(baseIndex) * 90_000,
             segmentBoundaries: [], isLive: true, bufferAheadSegments: 32)
+        producer.bridgedReplayNeedsReconnect = false
         if let predecessor { producer.continueLiveReplayHistory(from: predecessor) }
         let result = Result()
         defer {

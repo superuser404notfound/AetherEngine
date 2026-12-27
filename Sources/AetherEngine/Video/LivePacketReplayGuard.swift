@@ -111,6 +111,11 @@ struct LivePacketReplayGuard {
 
     var isDroppingReplay: Bool { overlap != nil }
     var isHoldingDamagedBoundary: Bool { damagedBoundary != nil }
+    /// A check is running or settling, or this session continues another one's.
+    var isAtWork: Bool {
+        overlap != nil || damagedBoundary != nil || isSourceContinuation
+            || replayTailVideoFrontier != nil || replayTailAudioFrontier != nil
+    }
     var historyEntryCount: Int { entries.count - firstEntry }
 
     /// Untimed corrupt packets provide no proof. A completed scan containing one must

@@ -694,6 +694,7 @@ Notes:
 | `LiveClockRestartCheck.swift` | Tells a live MPEG-TS clock that restarts and carries on with new media from a source that repeats itself, by the keyframes played before. |
 | `LiveShortJumpCheck.swift` | Tells a live clock that steps a few seconds ahead in both streams from media one stream alone has lost, for the native pump's read-ahead. |
 | `LivePacketReplayGuard.swift` | Removes packets a live origin resends after a reconnect, matched on timestamps and payload. |
+| `LiveProgramReplayFilter.swift` | Drops what a new live connection sends again from the program before a clock restart, the second restart included. |
 | `LiveReplayPacketReader.swift` | Demux-thread admission through that guard, before clock folding, recording and DVR storage. |
 | `LiveFoldAxis.swift` | Maps a session position to the source's own timestamps across short live jumps, for the recording lookback. |
 | `LiveTimelineFold.swift` | AE#1053: the software path's timestamp-jump fold, per stream, with the second stream of a splice adopting the first one's offset, also when the two cross it apart. |

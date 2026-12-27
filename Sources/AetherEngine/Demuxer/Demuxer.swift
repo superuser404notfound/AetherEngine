@@ -719,6 +719,11 @@ public final class Demuxer: @unchecked Sendable {
         (avioProvider as? AVIOReader)?.lastUnplannedReconnectAt
     }
 
+    /// When the connection of a live source was last replaced. See `AVIOReader.liveConnectionReplacedAt`.
+    var liveConnectionReplacedAt: Date? {
+        (avioProvider as? AVIOReader)?.liveConnectionReplacedAt
+    }
+
     /// #220: sliding-window snapshot of this demuxer's network reader, nil for disc / custom /
     /// file providers that have no window. Surfaced per demuxer (pump and subtitle side reader
     /// are separate readers against the same origin) in the periodic memprobe.

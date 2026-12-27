@@ -32,11 +32,22 @@ final class LiveReplayPacketReader: @unchecked Sendable {
     private let audioTimeBase: Double
     private var videoProgress = VideoPacketProgress()
 
-    init(videoIndex: Int32, audioIndex: Int32, videoTimeBase: Double, audioTimeBase: Double) {
+    /// In front of the guard: what the source sends again from before a clock restart.
+    private let programReplay: LiveProgramReplayFilter<UnsafeMutablePointer<AVPacket>>
+    private let reconnectedAt: () -> Date?
+
+    /// `reconnectedAt` says when the source's connection was last replaced.
+    init(videoIndex: Int32, audioIndex: Int32, videoTimeBase: Double, audioTimeBase: Double,
+         reconnectedAt: @escaping () -> Date? = { nil }) {
         self.videoIndex = videoIndex
         self.audioIndex = audioIndex
         self.videoTimeBase = videoTimeBase
         self.audioTimeBase = audioTimeBase
+        self.reconnectedAt = reconnectedAt
+        let main = videoIndex >= 0 ? videoIndex : audioIndex
+        programReplay = LiveProgramReplayFilter(
+            isTransportClock: abs((videoIndex >= 0 ? videoTimeBase : audioTimeBase) * 90_000 - 1) < 1e-6,
+            mainStream: main, packet: { $0 })
     }
 
     deinit { free(pending); free(Array(ready.dropFirst(readyIndex))) }
@@ -55,6 +66,7 @@ final class LiveReplayPacketReader: @unchecked Sendable {
         deferredError = nil
         videoFrontier = Int64.min; audioFrontier = Int64.min
         guardState.reset()
+        programReplay.reset()
         videoProgress = VideoPacketProgress()
     }
 
@@ -107,7 +119,7 @@ final class LiveReplayPacketReader: @unchecked Sendable {
             }
             if let error = deferredError { deferredError = nil; throw error }
             let packet: UnsafeMutablePointer<AVPacket>?
-            do { packet = try source() }
+            do { packet = try readPastRepeatedProgram(source) }
             catch {
                 guard !pending.isEmpty else { throw error }
                 deferredError = error
@@ -178,6 +190,25 @@ final class LiveReplayPacketReader: @unchecked Sendable {
         }
         reset()
         return nil
+    }
+
+    private func readPastRepeatedProgram(
+        _ source: () throws -> UnsafeMutablePointer<AVPacket>?
+    ) throws -> UnsafeMutablePointer<AVPacket>? {
+        while true {
+            if let ready = programReplay.nextReady() { return ready }
+            let read: UnsafeMutablePointer<AVPacket>?
+            do { read = try source() } catch {
+                // The source fails again on the next read, behind the packets that were held.
+                if programReplay.flush() { continue }
+                throw error
+            }
+            guard let read else {
+                if programReplay.flush() { continue }
+                return nil
+            }
+            if let passed = programReplay.offer(read, reconnectedAt: reconnectedAt()) { return passed }
+        }
     }
 
     private func admit(_ entry: Pending) {

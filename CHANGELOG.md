@@ -178,6 +178,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   played. The native path left it out for sound it has to decode and encode again (MPEG-1 Layer II, HE-AAC in ADTS), took
   the step back for a clock restart, and showed those seconds again. The guard reads the source's packets before the
   bridge, so it now covers them.
+- **A connection replaced just after a live clock restart no longer replays the program before it.** A new live connection
+  starts some seconds in the past. Right after a clock restart that is the program before the restart, so both paths
+  played its end again, crossed the restart a second time and played the start of the new program again. Both now
+  remember what they read across the restart, recognize the repeat by timestamps and bytes, and carry on where the old
+  connection ended.
 - **tvOS: a paused session kept through a suspension finds its loopback server again (follow-up to AE#1373, by @Enf0).**
   With `retainsVideoPipelineWhenBackgrounded` the player came back to a port that refused every connection (`-1004`),
   because the check on return to the foreground only ran on iOS. The picture stood still until the stall recovery
