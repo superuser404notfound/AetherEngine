@@ -8718,8 +8718,10 @@ public final class AetherEngine: ObservableObject {
               }
             : nil
         // Never short of the playhead, which can catch up with the last refresh: a forward seek stays one.
+        // The item's own clock (this route has no shift), because `currentTime` already holds the unbounded
+        // target of a seek stashed during load.
         let listedEnd = videoRoute == .remoteBypass && nativeItemListedEnd > 0
-            ? max(nativeItemListedEnd, currentTime) : 0
+            ? max(nativeItemListedEnd, nativeClockSeconds) : 0
         var target: Double = isLive
             ? (liveLanding?.sessionTarget ?? seconds)
             : loadedOptions.effectiveTimelineOrigin.map {

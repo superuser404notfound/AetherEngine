@@ -120,11 +120,31 @@ struct TimelineOriginOptionTests {
         await engine.seek(to: 7)
         await engine.seek(to: 15)
         #expect(began == [7, 8])
-        engine.clock.currentTime = 9
+        engine.nativeClockSeconds = 9
         await engine.seek(to: 19)
-        engine.clock.currentTime = 9
+        engine.nativeClockSeconds = 9
         await engine.seek(to: 3)
         #expect(began == [7, 8, 9, 3])
+    }
+
+    @Test("a seek stashed while a growing playlist loads is bounded when it is replayed", .timeLimit(.minutes(3)))
+    @MainActor
+    func stashedSeekIsBoundedToo() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.videoRoute = .remoteBypass
+        engine.nativeSeekableEndReading = { 2 }
+        engine.nativeLiveHoldBackReading = { 6 }
+        engine.duration = 0
+        engine.state = .loading
+        await engine.seek(to: 65)
+        #expect(engine.currentTime == 65)
+        var began: [Double] = []
+        let sub = engine.seekEvents.sink { if $0.outcome == .began { began.append($0.target) } }
+        defer { sub.cancel() }
+        engine.state = .paused
+        try await waitFor { !began.isEmpty }
+        #expect(began == [8])
     }
 
     @Test("the hold-back counts only while the playlist grows")
