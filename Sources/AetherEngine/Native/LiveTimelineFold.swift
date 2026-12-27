@@ -116,6 +116,13 @@ struct LiveTimelineFold: Sendable {
     /// it does for about a second, and its timestamps are then behind the picture by the hole's length.
     var audioFoldIsProvisional: Bool { audio.pending != nil }
 
+    /// Forgets what the audio did so far, for audio that was observed and then dropped. The next audio
+    /// packet is a first one again: it takes the video's offset, and its distance to the dropped audio
+    /// is no jump.
+    mutating func startAudioAgain() {
+        audio = Track()
+    }
+
     /// Feeds one packet's raw presentation time (seconds) and returns the seam it opened, if any.
     @discardableResult
     mutating func observe(_ stream: Stream, rawSeconds: Double) -> Seam? {

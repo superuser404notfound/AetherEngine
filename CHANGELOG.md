@@ -35,6 +35,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **A live start after a hole in the audio no longer shows a still picture for seconds (#1481, by @playovahq).** On the software
+  path without a DVR window, audio from in front of the first keyframe could still start the clock: as a packet that the
+  demuxer hands over late, or because the timeline fold took the hole for a jump and moved the good audio back.
 - **A live channel whose audio stops for a few seconds keeps its picture moving (#1482, by @playovahq).** On the software path
   without a DVR window the clock paused when the audio lead ran out, also when the broadcast went on with video alone, and
   the picture stood still until 2 s of new audio had arrived. See

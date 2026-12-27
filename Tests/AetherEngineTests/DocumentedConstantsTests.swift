@@ -406,6 +406,10 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(SoftwareLiveJoinPolicy.minimumSettleSeconds, 0.3)
         XCTAssertEqual(SoftwareLiveJoinPolicy.maximumSettleSeconds, 1.5)
         XCTAssertEqual(SoftwareLiveJoinPolicy.calmWindowSeconds, 0.25)
+        XCTAssertEqual(SoftwareLiveJoinPolicy.maximumLateAudioSeconds, 1)
+        XCTAssertEqual(SoftwareLiveJoinPolicy.maximumAlignmentSkipSeconds, 6)
+        assertDocumented("more than `maximumLateAudioSeconds` (1 s) in front of the keyframe", try documentation())
+        assertDocumented("A distance over `maximumAlignmentSkipSeconds` (6 s)", try documentation())
         assertDocumented("`SoftwareLiveJoinPolicy.leadSeconds` (4 s) behind the newest media", try documentation())
         assertDocumented("for at least 0.3 s, then until a quarter-second window grows no faster than playback, at most 1.5 s",
                          try documentation())

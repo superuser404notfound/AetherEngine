@@ -159,6 +159,20 @@ struct SoftwareLiveJoinPolicy: Equatable {
         waited < maximumAlignmentWaitSeconds && !(droppedSpanSeconds >= maximumAlignmentSkipSeconds)
     }
 
+    /// How far behind the keyframe the first audio may lie. Interleaving puts audio up to about a second
+    /// behind the picture it belongs to, and that audio starts the clock as before.
+    static let maximumLateAudioSeconds: Double = 1
+
+    /// Audio that is read after the keyframe and still belongs in front of it: a demuxer hands over a
+    /// packet only when the next one of its stream begins, so after a hole in the audio the last packet
+    /// from before the hole arrives behind the keyframe. One such packet would arm the clock seconds
+    /// before the picture. A distance over `maximumAlignmentSkipSeconds` is taken for another time axis,
+    /// where waiting for the audio to catch up would never end.
+    static func dropsAudioBehindFirstKeyframe(audioPts: Double, keyframePts: Double) -> Bool {
+        let behind = keyframePts - audioPts
+        return behind > maximumLateAudioSeconds && behind <= maximumAlignmentSkipSeconds
+    }
+
     /// The lead a move has to keep: what the unmoved start had over the newest media when the join
     /// was decided, at most the rebuffer resume lead. nil when either end is unknown.
     static func alignmentLead(cursorPts: Double?, newestPts: Double) -> Double? {

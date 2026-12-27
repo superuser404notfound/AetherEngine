@@ -234,6 +234,8 @@ After arming, a rate correction runs on the main actor next to those transport c
 
 **A live join can start below zero.** When the first timestamp of an MPEG-TS lies within 60 s below the 33-bit wrap, FFmpeg lowers every timestamp by 2^33 ticks. If that puts the first sample more than 2 s below zero, the clock starts on that sample (`SWClockAnchorPolicy`). At zero it would stand still until the broadcast got there. The live position counts from the first packet either way.
 
+**Late audio at a live join.** A live session without a DVR window drops the audio in front of its first video keyframe, so that sound and picture start together (AE#844). The demuxer hands over a packet only when the next one of its stream begins, so after a hole in the audio the last packet from before the hole arrives behind the keyframe. While the clock is unarmed, audio that lies more than `maximumLateAudioSeconds` (1 s) in front of the keyframe is dropped as well. A distance over `maximumAlignmentSkipSeconds` (6 s) is taken for another time axis and kept. At the keyframe the timeline fold forgets the dropped audio (`startAudioAgain`). Otherwise it takes the hole for a jump of the time axis, and folds the good audio behind it back in front of the keyframe.
+
 **Command revision.** The correction also carries the output's clock-command revision, a counter that every clock command advances. `AudioOutput` compares that revision and applies the rate under its existing lock. So a later rebuffer pause, seek or rate command wins over the queued correction.
 
 - A preroll completion (the start that waits until enough media is queued) belongs to its original command and keeps the revision.
