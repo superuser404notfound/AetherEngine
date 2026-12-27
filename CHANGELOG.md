@@ -35,7 +35,7 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
-- **A live channel joined just before its timestamps wrap no longer stands still at the start (by @playovahq).** FFmpeg
+- **A live channel joined just before its timestamps wrap no longer stands still at the start (#1478, by @playovahq).** FFmpeg
   gives an MPEG-TS joined within 60 s of the 33-bit wrap negative timestamps. On the software path the clock started at
   zero and waited until the broadcast got there, up to a minute. It now starts on the first sample. See
   [architecture-software.md](docs/architecture-software.md#clock-and-transport). Covered by `SWClockAnchorPolicyTests`.

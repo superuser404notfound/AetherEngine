@@ -232,6 +232,8 @@ After arming, a rate correction runs on the main actor next to those transport c
 - ignores a stopped or seeking session,
 - leaves end-of-media tail playback to its owner, unless the host app explicitly paused.
 
+**A live join can start below zero.** When the first timestamp of an MPEG-TS lies within 60 s below the 33-bit wrap, FFmpeg lowers every timestamp by 2^33 ticks. If that puts the first sample more than 2 s below zero, the clock starts on that sample (`SWClockAnchorPolicy`). At zero it would stand still until the broadcast got there. The live position counts from the first packet either way.
+
 **Command revision.** The correction also carries the output's clock-command revision, a counter that every clock command advances. `AudioOutput` compares that revision and applies the rate under its existing lock. So a later rebuffer pause, seek or rate command wins over the queued correction.
 
 - A preroll completion (the start that waits until enough media is queued) belongs to its original command and keeps the revision.
@@ -240,7 +242,6 @@ After arming, a rate correction runs on the main actor next to those transport c
 **Explicit pause.** The software host's `pause()` also calls `AudioOutput.setPlaybackEnabled(false)`, which owns every clock write under the output lock. Stale feeder arms, rebuffer releases and preroll completions then cannot start the clock, even without a command revision.
 
 - A paused seek still moves its anchor, at zero rate.
-- A live join can start below zero: FFmpeg puts an MPEG-TS whose first timestamp lies within 60 s below the 33-bit wrap 2^33 ticks lower. The clock then starts on the first sample (`SWClockAnchorPolicy`), because at zero it would stand still until the broadcast got there. The live position counts from the first packet either way.
 - A pause or a play right after a seek continues from the seek's anchor. The synchronizer takes an anchor over asynchronously, and read a millisecond later it can still name the old position. So a stopped clock counts as standing on its anchor, and for the first second (`AudioOutput.anchorSettles`) a running one is not taken at a place its rate cannot have reached.
 - Internal buffering pauses leave this transport intent alone.
 - Only `play()` re-enables it. Enabling alone neither starts a clock with no anchor nor advances the command revision. So when play arrived before the feeder published its arm latch, a pending arm correction can still supply the first start.

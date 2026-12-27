@@ -12,7 +12,8 @@ import Foundation
 /// the host subtracts from the raw synchronizer clock so the published position
 /// stays session-relative; the raw clock itself remains the source/subtitle axis.
 ///
-/// Only a sample AHEAD of the anchor moves it (AE#724). A resume repositions to the keyframe at or
+/// Only a sample AHEAD of the anchor moves it (AE#724), except on a live join with a zero anchor
+/// (see `resolve`). A resume repositions to the keyframe at or
 /// before its target, so its first audio arrives up to a whole GOP early (9.984 s for a 17.3 s
 /// resume on a 10 s GOP); the video skip threshold and the synchronizer discard that preroll, and
 /// a clock moved back onto it published the viewer seconds behind the resume point.

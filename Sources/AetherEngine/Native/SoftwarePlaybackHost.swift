@@ -2945,7 +2945,7 @@ final class SoftwarePlaybackHost {
     private func flushVideoForRecovery(removingDisplayedImage: Bool) {
         keyframeLedger.requireKeyframe()
         let clock = audioOutput?.currentTimeSeconds
-        let threshold = clock.flatMap { $0.isFinite && $0 >= 0 ? CMTime(seconds: $0, preferredTimescale: 90000) : nil }
+        let threshold = clock.flatMap { $0.isFinite ? CMTime(seconds: $0, preferredTimescale: 90000) : nil }
         videoDecoder.flush()
         settleFramePipeline()
         renderer.flush(removingDisplayedImage: removingDisplayedImage, skipThreshold: threshold)
