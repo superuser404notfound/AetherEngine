@@ -335,6 +335,11 @@ final class MP4SegmentMuxer {
     private(set) var recentVideoGaps: [(start: Int64, end: Int64)] = []
     static let videoGapSeconds = 0.25
     static let recentVideoGapLimit = 32
+    /// Presentation times of the latest keyframes written behind a gap, in `muxerVideoTimeBase`. A gap's end is
+    /// measured on decode times, and Matroska's are rebuilt from the frames before, so the keyframe behind a
+    /// gap can carry one from before it and the gap then ends on the frame after. The presentation step still
+    /// tells it from a keyframe written just before the gap.
+    private(set) var recentVideoKeyframePts: [Int64] = []
     /// AE#847: the earliest video pts of the segment being written, Int64.min before its first.
     private(set) var segmentVideoStartPts: Int64 = Int64.min
     /// AE#1211: the earliest audio pts of the segment being written, in `muxerAudioTimeBase`, with the
@@ -393,6 +398,20 @@ final class MP4SegmentMuxer {
     /// The latest presentation time a written video sample STARTS at, Int64.min before the first. What
     /// the damage check reads ("did the video reach into the hole").
     private(set) var writtenVideoLatestStartPts: Int64 = Int64.min
+
+    /// Whether a sample starts more than a gap after every video sample written before it.
+    static func startsBehindGap(pts: Int64, latestStart: Int64, timeBase: AVRational) -> Bool {
+        guard pts != Int64.min, latestStart != Int64.min, pts > latestStart else { return false }
+        return Double(pts &- latestStart) * av_q2d(timeBase) > videoGapSeconds
+    }
+
+    /// Called before `writtenVideoLatestStartPts` takes the keyframe itself.
+    private func noteVideoKeyframe(pts: Int64) {
+        guard Self.startsBehindGap(pts: pts, latestStart: writtenVideoLatestStartPts,
+                                   timeBase: muxerVideoTimeBase) else { return }
+        recentVideoKeyframePts.append(pts)
+        if recentVideoKeyframePts.count > Self.recentVideoGapLimit { recentVideoKeyframePts.removeFirst() }
+    }
 
     private func noteVideoGap(pts: Int64, dts: Int64, declared: Bool) {
         defer {
@@ -890,6 +909,8 @@ final class MP4SegmentMuxer {
             if packet.pointee.dts != Int64.min { packet.pointee.dts &+= audioDelayTicks }
         }
 
+        // Read here: a written packet comes back blank.
+        let isKeyframe = packet.pointee.flags & AV_PKT_FLAG_KEY != 0
         guard var clean = timestampSanitizer.sanitize(
             streamIndex: packet.pointee.stream_index,
             pts: packet.pointee.pts,
@@ -1052,6 +1073,7 @@ final class MP4SegmentMuxer {
                 fragmentClosedSinceVideo = false
                 lastVideoSampleEndDts = clean.dts == Int64.min ? Int64.min : clean.dts &+ writtenDuration
                 noteVideoGap(pts: clean.pts, dts: clean.dts, declared: declaresHold)
+                if isKeyframe { noteVideoKeyframe(pts: clean.pts) }
                 writtenVideoLatestStartPts = max(writtenVideoLatestStartPts, clean.pts)
                 writtenVideoEndPts = max(writtenVideoEndPts, clean.pts &+ writtenDuration)
                 segmentVideoStartPts = segmentVideoStartPts == Int64.min

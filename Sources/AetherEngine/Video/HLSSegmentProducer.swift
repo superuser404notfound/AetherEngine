@@ -1508,7 +1508,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// shift and may still be in AVPlayer's buffer, so a consumer needs the pair, not the shift alone (#260).
     var onVideoShiftKnown: (@Sendable (_ shiftPts: Int64, _ firstItemTfdtPts: Int64, _ normalizationShiftPts: Int64) -> Void)?
     /// A hole in a file's audio, on the item axis in seconds, found while muxing (`fillAudioHole`).
-    var onAudioHole: (@Sendable (_ fromItemSeconds: Double, _ toItemSeconds: Double) -> Void)?
+    /// `pictureBackSourceSeconds` is where the video starts again after its own gap there, in source time by
+    /// this producer's own shift: the session's also carries what AVPlayer's clock is off by, up to a frame,
+    /// and the source's index knows nothing of that.
+    var onAudioHole: (@Sendable (_ fromItemSeconds: Double, _ toItemSeconds: Double,
+                                 _ pictureBackSourceSeconds: Double) -> Void)?
 
     /// Fires at live program boundary with updated videoShiftPts and seamOutputSeconds (AVPlayer clock position of the seam).
     /// Distinct from onVideoShiftKnown: the new shift is at the producer edge, AVPlayer renders it buffer+holdback later.
@@ -5864,7 +5868,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
             switch Self.audioHoleVerdict(from: hole.from, to: hole.to, videoGaps: video.gaps,
                                          videoReached: video.reached, settled: true) {
             case .damage:
-                onAudioHole?(hole.from, hole.to)
+                let shift = videoShiftPts == Int64.min ? 0 : Double(videoShiftPts) * sourceVideoTbSeconds
+                onAudioHole?(hole.from, hole.to, shift
+                             + Self.pictureBack(from: hole.from, to: hole.to, videoGaps: video.gaps,
+                                              keyframes: video.keyframes))
                 return true
             case .intact:
                 EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", hole.from))-"
@@ -5880,12 +5887,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// The video's gaps and the latest time a written video sample starts at. Not where the written
     /// video ends: the frame before a gap is written as lasting the whole gap, so the end reaches past
     /// a hole the video lost too, and the hole read as one the video played through.
-    private static func videoEvidence(_ muxer: MP4SegmentMuxer) -> (gaps: [(Double, Double)], reached: Double?) {
+    private static func videoEvidence(_ muxer: MP4SegmentMuxer)
+        -> (gaps: [(Double, Double)], keyframes: [Double], reached: Double?) {
         let tb = av_q2d(muxer.muxerVideoTimeBase)
-        guard tb > 0 else { return ([], nil) }
+        guard tb > 0 else { return ([], [], nil) }
         let gaps = muxer.recentVideoGaps.map { (Double($0.start) * tb, Double($0.end) * tb) }
         let latest = muxer.writtenVideoLatestStartPts
-        return (gaps, latest == Int64.min ? nil : Double(latest) * tb)
+        return (gaps, muxer.recentVideoKeyframePts.map { Double($0) * tb },
+                latest == Int64.min ? nil : Double(latest) * tb)
     }
 
     enum AudioHoleVerdict: Equatable { case damage, intact, undecided }
@@ -5904,6 +5913,15 @@ final class HLSSegmentProducer: @unchecked Sendable {
         guard let reached = videoReached else { return .undecided }
         let past = settled ? to + videoSettleSeconds : from + audioHoleThresholdSeconds
         return reached > past ? .intact : .undecided
+    }
+
+    /// Where the video starts again after the gap it has over an audio hole: the keyframe written across
+    /// it, else the gap's end, which can sit a frame or more behind that keyframe. The hole's own end when
+    /// no gap overlaps it.
+    static func pictureBack(from: Double, to: Double, videoGaps: [(Double, Double)], keyframes: [Double]) -> Double {
+        guard let gap = videoGaps.filter({ min($0.1, to) - max($0.0, from) >= (to - from) * 0.5 })
+            .max(by: { $0.1 < $1.1 }) else { return to }
+        return keyframes.filter { $0 > max(gap.0, from) && $0 <= gap.1 }.max() ?? gap.1
     }
 
     static let videoSettleSeconds = 1.0

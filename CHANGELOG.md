@@ -35,6 +35,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **Playback no longer skips good film after a damaged stretch (#1476, by @playovahq).** Since 7.79.0 a stretch both tracks lost
+  is skipped, but the skip went to the next plan segment and not to where the picture is back. In a file with four holes of
+  1.3 s each it cost about 4 s of film at every hole. Playback now resumes on the first keyframe behind the hole.
 - **Subtitles come back after a seek to before the resume point on the software path (AE#1480, reported and analysed by
   @SuperHangman).** With a text track selected while a resumed film was still loading, a later seek to in front of the
   resume point showed no lines until the first one the session had already stored, 27 s in the report. The engine had

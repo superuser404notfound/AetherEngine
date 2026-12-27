@@ -1287,10 +1287,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var onConsumerReengageNeeded: (@Sendable (Double) -> Void)?
 
     /// A damaged stretch of the source ahead of the playhead, in source seconds: where it starts, and
-    /// the start of the plan segment playback resumes at, which opens on a random-access point the plan
-    /// was built on. The host seeks there when its playhead reaches the stretch
+    /// where playback resumes: the first indexed keyframe from where the picture is back, else the next plan
+    /// segment's start. The host seeks there when its playhead reaches the stretch
     /// (`AetherEngine.damagedStretches`).
     var onDamagedStretch: (@Sendable (_ fromSourceSeconds: Double, _ resumeSourceSeconds: Double) -> Void)?
+
+    /// The source index's keyframes in video ticks, set with the plan before the first producer. Empty for
+    /// a plan not cut on an index.
+    private var indexedKeyframePts: [Int64] = []
 
     /// Asks the host to seek to this source time at once, past a folded index AVPlayer's loader
     /// reached (`VideoSegmentProvider.foldReanchorContinuesRun`). nil keeps the #358 re-anchor.
@@ -1300,6 +1304,22 @@ public final class HLSVideoEngine: @unchecked Sendable {
     static func resumeSourceSeconds(after sourceSeconds: Double, segmentStarts: [Double]) -> Double? {
         segmentStarts.first { $0 >= sourceSeconds }
     }
+
+    /// Where playback resumes after a stretch both tracks lost: the first indexed keyframe from where the
+    /// picture is back. The plan merges keyframes closer than its segment length, so the next plan start
+    /// can lie a whole segment further on, past film that is there. Without an index, or past its last
+    /// keyframe, the next plan start.
+    static func resumeSourceSeconds(pictureBack: Double, holeEnd: Double, keyframes: [Double],
+                                    segmentStarts: [Double]) -> Double? {
+        let planned = resumeSourceSeconds(after: holeEnd, segmentStarts: segmentStarts)
+        let keyframe = keyframes.filter { $0 >= pictureBack - keyframeMatchSeconds }.min()
+        guard let keyframe else { return planned }
+        return planned.map { min($0, keyframe) } ?? keyframe
+    }
+
+    /// Slack between a written sample's time and its index entry: container timestamps are often rounded
+    /// to a millisecond. Shorter than a frame at 120 fps.
+    static let keyframeMatchSeconds = 0.005
 
     /// Plan boundaries in source seconds.
     private func planBoundarySeconds() -> [Double] {
@@ -1312,12 +1332,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// An audio hole the video lost too, reported by the installed producer on its item axis, which
     /// its shift folds onto source time.
-    func noteDamagedStretch(fromItemSeconds from: Double, toItemSeconds to: Double) {
+    func noteDamagedStretch(fromItemSeconds from: Double, toItemSeconds to: Double,
+                            pictureBackSourceSeconds pictureBack: Double) {
         let shift = playlistShiftSeconds
-        guard let resume = Self.resumeSourceSeconds(after: to + shift, segmentStarts: planBoundarySeconds())
+        let tb = sourceVideoTbSeconds
+        guard let resume = Self.resumeSourceSeconds(
+            pictureBack: pictureBack, holeEnd: to + shift,
+            keyframes: tb > 0 ? indexedKeyframePts.map { Double($0) * tb } : [],
+            segmentStarts: planBoundarySeconds()), resume > from + shift
         else { return }
         EngineLog.emit(
             "[HLSVideoEngine] damaged stretch at source " + String(format: "%.3f-%.3f", from + shift, to + shift)
+            + "s, picture back at " + String(format: "%.3f", pictureBack)
             + "s; playback will skip to " + String(format: "%.3f", resume) + "s when it gets there",
             category: .session
         )
@@ -2598,6 +2624,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             plan, minDurationSeconds: plannedVODCut.shortSegmentFloorSeconds,
             keyframeAdvance: planKeyframeAdvanceTicks, keyframes: Array(keyframeBytePositions.keys))
         self.segmentPlan = plan
+        indexedKeyframePts = Array(keyframeBytePositions.keys)
         if !keyframeBytePositions.isEmpty {
             sourcePeakBitrate = Self.peakSegmentBitrate(plan: plan, keyframeBytePositions: keyframeBytePositions)
             EngineLog.emit(
@@ -4915,10 +4942,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
             guard let self, self.isInstalledProducer(producerEpoch) else { return }
             self.onDolbyVisionFoldState?(state)
         }
-        prod.onAudioHole = { [weak self] from, to in
+        prod.onAudioHole = { [weak self] from, to, pictureBack in
             // A replaced producer's holes sit on its own shift.
             guard let self, self.isInstalledProducer(producerEpoch) else { return }
-            self.noteDamagedStretch(fromItemSeconds: from, toItemSeconds: to)
+            self.noteDamagedStretch(fromItemSeconds: from, toItemSeconds: to, pictureBackSourceSeconds: pictureBack)
         }
         prod.onLateAudioStart = { [weak self] start in
             self?.noteLateAudioStart(start, producerEpoch: producerEpoch)
