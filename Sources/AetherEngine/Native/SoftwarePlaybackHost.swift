@@ -2944,8 +2944,9 @@ final class SoftwarePlaybackHost {
     /// over in between and discarded by the flush does not end the wait.
     private func flushVideoForRecovery(removingDisplayedImage: Bool) {
         keyframeLedger.requireKeyframe()
-        let clock = audioOutput?.currentTimeSeconds
-        let threshold = clock.flatMap { $0.isFinite && $0 >= 0 ? CMTime(seconds: $0, preferredTimescale: 90000) : nil }
+        // Before the first sample arms it the clock reads 0, which is ahead of a live start below zero.
+        let clock = isLive && !clockArmed ? nil : audioOutput?.currentTimeSeconds
+        let threshold = clock.flatMap { $0.isFinite ? CMTime(seconds: $0, preferredTimescale: 90000) : nil }
         videoDecoder.flush()
         settleFramePipeline()
         renderer.flush(removingDisplayedImage: removingDisplayedImage, skipThreshold: threshold)
@@ -5367,7 +5368,7 @@ final class SoftwarePlaybackHost {
             let pktPtsSec = (packet.pointee.pts != Int64.min && videoTimeBaseSeconds > 0)
                 ? Double(packet.pointee.pts) * videoTimeBaseSeconds : Double.nan
             let resolution = SWClockAnchorPolicy.resolve(
-                initialSeconds: initialClockTime.seconds, firstSampleSeconds: pktPtsSec)
+                initialSeconds: initialClockTime.seconds, firstSampleSeconds: pktPtsSec, isLive: isLive)
             armClock(aOut, resolution: resolution, initialClockTime: initialClockTime,
                      rate: currentRate(), onClockAnchored: onClockAnchored)
             markClockArmed()
@@ -5967,7 +5968,7 @@ final class SoftwarePlaybackHost {
                     let firstPts = CMSampleBufferGetPresentationTimeStamp(buffers[0])
                     let resolution = SWClockAnchorPolicy.resolve(
                         initialSeconds: initialClockTime.seconds,
-                        firstSampleSeconds: firstPts.isValid ? firstPts.seconds : Double.nan)
+                        firstSampleSeconds: firstPts.isValid ? firstPts.seconds : Double.nan, isLive: isLive)
                     armClock(aOut, resolution: resolution, initialClockTime: initialClockTime,
                              rate: currentRate(), onClockAnchored: onClockAnchored)
                     markClockArmed()
@@ -6058,7 +6059,8 @@ final class SoftwarePlaybackHost {
     }
 
     private func publishPosition(clockSeconds raw: Double) {
-        guard raw.isFinite, raw >= 0 else { return }
+        // A live join below the 33-bit wrap runs on negative times (`SWClockAnchorPolicy.resolve`).
+        guard raw.isFinite, raw >= 0 || isLive else { return }
         vodPacketReadAhead?.updatePlayhead(raw)
         directLiveReadAhead?.packets.updatePlayhead(raw)
         // Raw clock = source/subtitle axis; published alongside the mapped position (#107).
@@ -6070,7 +6072,8 @@ final class SoftwarePlaybackHost {
                 liveEdgeLock.lock(); defer { liveEdgeLock.unlock() }
                 return sessionStartPts.isFinite ? sessionStartPts : 0
             }()
-            currentTime = max(0, raw - start)
+            // Before the first sample arms it the clock reads 0, which is ahead of a start below zero.
+            currentTime = clockArmed ? max(0, raw - start) : 0
         } else {
             let zero = clockSessionZero
             currentTime = zero > 0 ? max(0, raw - zero) : raw

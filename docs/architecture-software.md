@@ -232,6 +232,8 @@ After arming, a rate correction runs on the main actor next to those transport c
 - ignores a stopped or seeking session,
 - leaves end-of-media tail playback to its owner, unless the host app explicitly paused.
 
+**A live join can start below zero.** When the first timestamp of an MPEG-TS lies within 60 s below the 33-bit wrap, FFmpeg lowers every timestamp by 2^33 ticks. If that puts the first sample more than 2 s below zero, the clock starts on that sample (`SWClockAnchorPolicy`). At zero it would stand still until the broadcast got there. The live position counts from the first packet either way.
+
 **Command revision.** The correction also carries the output's clock-command revision, a counter that every clock command advances. `AudioOutput` compares that revision and applies the rate under its existing lock. So a later rebuffer pause, seek or rate command wins over the queued correction.
 
 - A preroll completion (the start that waits until enough media is queued) belongs to its original command and keeps the revision.

@@ -12,7 +12,8 @@ import Foundation
 /// the host subtracts from the raw synchronizer clock so the published position
 /// stays session-relative; the raw clock itself remains the source/subtitle axis.
 ///
-/// Only a sample AHEAD of the anchor moves it (AE#724). A resume repositions to the keyframe at or
+/// Only a sample AHEAD of the anchor moves it (AE#724), except on a live join with a zero anchor
+/// (see `resolve`). A resume repositions to the keyframe at or
 /// before its target, so its first audio arrives up to a whole GOP early (9.984 s for a 17.3 s
 /// resume on a 10 s GOP); the video skip threshold and the synchronizer discard that preroll, and
 /// a clock moved back onto it published the viewer seconds behind the resume point.
@@ -27,9 +28,17 @@ enum SWClockAnchorPolicy {
         let sessionZeroSeconds: Double
     }
 
+    /// A live join behind a zero anchor moves it too. FFmpeg puts an MPEG-TS whose first timestamp lies
+    /// within 60 s below the 33-bit wrap 2^33 ticks lower, so the stream starts at up to -60 s, and a
+    /// clock at zero stands still until the broadcast gets there. The live position counts from the
+    /// first packet, so it needs no session zero.
     static func resolve(initialSeconds: Double,
                         firstSampleSeconds: Double,
+                        isLive: Bool = false,
                         toleranceSeconds: Double = SWClockAnchorPolicy.toleranceSeconds) -> Resolution {
+        if isLive, initialSeconds == 0, firstSampleSeconds.isFinite, firstSampleSeconds < -toleranceSeconds {
+            return Resolution(anchorSeconds: firstSampleSeconds, sessionZeroSeconds: 0)
+        }
         guard firstSampleSeconds.isFinite,
               firstSampleSeconds - initialSeconds > toleranceSeconds else {
             return Resolution(anchorSeconds: initialSeconds, sessionZeroSeconds: 0)
