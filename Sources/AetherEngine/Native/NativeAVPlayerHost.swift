@@ -282,6 +282,9 @@ final class NativeAVPlayerHost {
     /// to mediaserverd, and clock-tick sinks plus the 1 Hz paused-live timer read this at a
     /// cadence that turns a busy media server into a main-thread hang (#134).
     @Published private(set) var seekableEnd: Double = 0
+    /// How far `seekableEnd` stays behind what a growing playlist lists, 0 when the item names none. Taken
+    /// off the main actor with the range, and again at ready: the first range arrives before the item knows it.
+    private(set) var liveHoldBack: Double = 0
     /// AE#446 round 4: the start of the same range. See `seekableStart(from:)`.
     @Published private(set) var seekableStart: Double = 0
 
@@ -964,6 +967,7 @@ final class NativeAVPlayerHost {
         lastSuppressedStartupFailure = nil
         isReady = false
         seekableEnd = 0
+        liveHoldBack = 0
         // AE#454 round 2: both ends, or the mirror is a mixture. Only the end was reset here, so after
         // an in-place swap `seekableStart` still carried the RETIRED item's window while `seekableEnd`
         // already read the fresh item's. Anything reading the pair across a hand-off then measures one
@@ -982,6 +986,7 @@ final class NativeAVPlayerHost {
         seekableObservation = item.observe(\.seekableTimeRanges, options: [.initial]) { [weak self] item, _ in
             let end = Self.seekableEnd(from: item.seekableTimeRanges)
             let start = Self.seekableStart(from: item.seekableTimeRanges)
+            let holdBack = Self.liveHoldBack(of: item)
             Task { @MainActor in
                 // AE#454 round 2: a reading belongs to the item it was taken from. The observation is
                 // replaced on the next attach, but a notification already in flight is not, and its
@@ -990,6 +995,7 @@ final class NativeAVPlayerHost {
                 guard let self, self.sessionID == sid else { return }
                 self.seekableEnd = end
                 self.seekableStart = start
+                self.liveHoldBack = holdBack
             }
         }
 
@@ -1041,10 +1047,12 @@ final class NativeAVPlayerHost {
                 }
             }
 
+            let holdBack = item.status == .readyToPlay ? Self.liveHoldBack(of: item) : 0
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 switch item.status {
                 case .readyToPlay:
+                    self.liveHoldBack = holdBack
                     self.duration = item.duration.seconds.isFinite ? item.duration.seconds : 0
                     self.isReady = true
                     // Re-assert play() if the replaceCurrentItem swap swallowed it (playIntent latch).
@@ -1478,6 +1486,7 @@ final class NativeAVPlayerHost {
         waitingReason = nil
         timeControlStatus = .paused
         seekableEnd = 0
+        liveHoldBack = 0
     }
 
     // MARK: - Failure handling
@@ -1862,6 +1871,17 @@ final class NativeAVPlayerHost {
     /// picture frozen BEHIND the target while it fills. The seek finalize / landing use this to avoid
     /// stamping `sourceTime`/`renderedTime` to a target the picture has not reached yet (#123).
     var isBufferingTowardSeekTarget: Bool { avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate }
+
+    nonisolated static func liveHoldBack(of item: AVPlayerItem) -> Double {
+        let seconds = item.recommendedTimeOffsetFromLive.seconds
+        return seconds.isFinite ? max(0, seconds) : 0
+    }
+
+    /// Where a growing playlist ends. AVPlayer keeps the seekable range the HOLD-BACK short of that, so its
+    /// end can stand behind the playhead, and it still lands a seek in the part between. 0 when unmeasured.
+    nonisolated static func listedEnd(seekableEnd: Double, holdBack: Double) -> Double {
+        seekableEnd > 0 ? seekableEnd + holdBack : 0
+    }
 
     /// AE#446 round 4: the START of the first seekable range, the other end of `seekableEnd`.
     ///

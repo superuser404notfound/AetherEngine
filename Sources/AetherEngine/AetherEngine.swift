@@ -2991,6 +2991,11 @@ public final class AetherEngine: ObservableObject {
     /// existing KVO mirror, never AVPlayerItem's synchronous seekableTimeRanges getter.
     var nativeSeekableEndReading: (() -> Double)?
     var nativeItemSeekableEnd: Double { nativeSeekableEndReading?() ?? nativeHost?.seekableEnd ?? 0 }
+    var nativeLiveHoldBackReading: (() -> Double)?
+    var nativeItemListedEnd: Double {
+        NativeAVPlayerHost.listedEnd(seekableEnd: nativeItemSeekableEnd,
+                                     holdBack: nativeLiveHoldBackReading?() ?? nativeHost?.liveHoldBack ?? 0)
+    }
 
     /// Combine subscriptions mirroring nativeHost's @Published into the engine. Cancelled in stopInternal.
     var nativeCancellables: Set<AnyCancellable> = []
@@ -8712,7 +8717,7 @@ public final class AetherEngine: ObservableObject {
                                             ? currentTime : nil)
               }
             : nil
-        let listedEnd = videoRoute == .remoteBypass ? nativeItemSeekableEnd : 0
+        let listedEnd = videoRoute == .remoteBypass ? nativeItemListedEnd : 0
         var target: Double = isLive
             ? (liveLanding?.sessionTarget ?? seconds)
             : loadedOptions.effectiveTimelineOrigin.map {

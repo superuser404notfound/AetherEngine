@@ -1321,7 +1321,7 @@ Before, such a press wrote `.playing` at once. On the harness that was 30 ms int
 - A seek made while the session is still `.loading` is not rejected. The latest target is kept and replayed once the session is ready, or dropped if the load fails.
 - The forward-only case rejects with `SeekEvent.Rejection.sourceNotSeekable`, without a false landing. A seek queued during load drops its optimistic clock too.
 - A sequential origin rejects the same way, except for a target the loopback session still holds; the rule is under [`sequentialOrigin`](#sequentialorigin).
-- While `duration` is 0 (a remote HLS `EVENT` playlist opened before its `EXT-X-ENDLIST`), the end of the range AVPlayer reports as seekable bounds the target. Any other source without a duration takes the target as given. `canSeek` is true there as soon as the item reports a range.
+- While `duration` is 0 (a remote HLS `EVENT` playlist opened before its `EXT-X-ENDLIST`), the end of what the playlist lists bounds the target: the end of the range AVPlayer reports as seekable, plus the hold-back it keeps that range short by. Any other source without a duration takes the target as given. `canSeek` is true there as soon as the item reports a range.
 
 Where a seek lands:
 
