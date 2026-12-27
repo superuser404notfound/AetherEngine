@@ -2858,6 +2858,12 @@ Measured through `aetherctl play --live` on a live-paced synthetic channel, medi
 
 Measured with `aetherctl play --live` on a synthetic channel shaped like the report (HEVC Main 10 720p59.94, two AC-4 tracks, one caption track whose first packet comes before the first picture), paced at 7.3 Mbit/s. Before, the analysis had not finished after 40 s and 36 MB. After, it took 366 ms and 329 KB, and the session played.
 
+### Discontinuities in a live MPEG-TS source
+
+A live MPEG-TS source is one long connection, and what it carries can break off and start again inside it: the clock restarts or steps, an audio stream stops or disappears, packets are lost, or the connection is replaced by one that resumes in the past. It happens at a file boundary on a channel made of files, and in the middle of a program on an ordinary linear channel. What the engine does:
+
+- **The clock restarts near zero.** The native path keeps one continuous timeline and reopens the source only when the source really repeats itself. See [the native path](architecture-native.md#a-live-mpeg-ts-clock-that-starts-again-from-zero). The software path folds the step ([the fold](architecture-software.md#timestamp-jumps-the-discontinuity-fold)).
+
 ### Live AC-3 that changes layout
 
 Some channels carry AC-3 2.0 during ads and 5.1 during the programme on the same PID. The fMP4 `dac3` / `dec3` box (the audio track's configuration) is written once per init segment, from one parsed frame.

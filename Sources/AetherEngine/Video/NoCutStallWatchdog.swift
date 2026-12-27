@@ -94,6 +94,8 @@ final class NoCutStallWatchdog: @unchecked Sendable {
     private var lastForeignStreamIndex: Int32 = -1
     private var firstVideoPts: Int64 = Int64.min
     private var lastVideoPts: Int64 = Int64.min
+    /// Video time this window covered before a seam, in the video time base (`noteVideoSeam`).
+    private var advanceBeforeSeam: Int64 = 0
 
     /// The exit's abort and the pump's retirement meet under their own lock, not `lock`: the abort
     /// closes the demuxer, and the pump's `note…` calls must not queue behind that.
@@ -198,6 +200,22 @@ final class NoCutStallWatchdog: @unchecked Sendable {
         lastVideoPts = pts
     }
 
+    /// A seam in the video timeline. The window's PTS advance is read between its first and its
+    /// last picture, and across a seam that difference is the jump, not delivery. A backward one
+    /// (libavformat ending its wrap correction, a source stepping back) read as a cutter that is
+    /// fed and cannot cut, and ended a healthy session whose next keyframe was most of a long GOP
+    /// away. What the window advanced before the seam is kept, and the measure starts again behind it.
+    func noteVideoSeam() {
+        lock.lock()
+        defer { lock.unlock() }
+        if firstVideoPts != Int64.min, lastVideoPts != Int64.min {
+            advanceBeforeSeam = SourceTimestampBounds.sum(
+                advanceBeforeSeam, max(0, SourceTimestampBounds.difference(lastVideoPts, firstVideoPts)))
+        }
+        firstVideoPts = Int64.min
+        lastVideoPts = Int64.min
+    }
+
     func noteAudioPacket() {
         lock.lock()
         audioPackets += 1
@@ -255,10 +273,9 @@ final class NoCutStallWatchdog: @unchecked Sendable {
         let stalledFor = now.timeIntervalSince(holdRearmedAt ?? finalizeAt)
         let progress = packetsRead - packetsReadAtWindowStart
         let readRate = stalledFor > 0 ? Double(progress) / stalledFor : 0
-        let ptsAdvance = (firstVideoPts != Int64.min && lastVideoPts != Int64.min
-                          && videoTimeBaseSeconds > 0)
-            ? Double(SourceTimestampBounds.difference(lastVideoPts, firstVideoPts)) * videoTimeBaseSeconds
-            : -1
+        let ptsAdvance = Self.ptsAdvanceSeconds(first: firstVideoPts, last: lastVideoPts,
+                                                beforeSeam: advanceBeforeSeam,
+                                                timeBaseSeconds: videoTimeBaseSeconds)
         switch HLSSegmentProducer.noCutStallAction(
             stalledFor: stalledFor,
             readRate: readRate,
@@ -287,6 +304,16 @@ final class NoCutStallWatchdog: @unchecked Sendable {
     }
 
     // MARK: - Private
+
+    /// The video time a window covers: from its first to its last picture, plus what it covered
+    /// before a seam. -1 when the window holds no timed picture at all.
+    static func ptsAdvanceSeconds(first: Int64, last: Int64, beforeSeam: Int64, timeBaseSeconds: Double) -> Double {
+        guard timeBaseSeconds > 0 else { return -1 }
+        let timed = first != Int64.min && last != Int64.min
+        guard timed || beforeSeam > 0 else { return -1 }
+        let sinceSeam = timed ? SourceTimestampBounds.difference(last, first) : 0
+        return Double(SourceTimestampBounds.sum(beforeSeam, sinceSeam)) * timeBaseSeconds
+    }
 
     private func makeWindow(stalledFor: TimeInterval, progress: Int,
                             readRate: Double, ptsAdvance: Double) -> Window {
@@ -317,5 +344,6 @@ final class NoCutStallWatchdog: @unchecked Sendable {
         lastForeignStreamIndex = -1
         firstVideoPts = Int64.min
         lastVideoPts = Int64.min
+        advanceBeforeSeam = 0
     }
 }
