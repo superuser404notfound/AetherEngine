@@ -580,6 +580,7 @@ Live recording (AE#560): `AetherEngine+Recording.swift` starts it; these files c
 | `Issue100PGSStaleArrival.swift` | Holdback (`PGSStaleArrivalGate`) for PGS cues that arrive behind the playhead (#100). See note. |
 | `MovTextSampleBuilder.swift` | Stateless ASS/SSA → plain-text cleaner for cue bodies, used by `WebVTTBuilder` when serving a native rendition. The name predates the in-band tx3g path, which did not conform to HLS and is gone. |
 | `NativeSubtitleCueStore.swift` | Owns the decoded-cue array behind a native WebVTT subtitle rendition and the overlay tap feed. Deduplicated; filled by the pump tap (embedded) or one whole-file decode (load-declared external, #88) (#55, Sodalite#32). |
+| `NativeRenderingReasons.swift` | The displays that need AVKit to draw the subtitles: the host's call, a wireless AirPlay receiver, the window of a `PictureInPictureSession`. The rendition stays selected until the last one is gone (AE#1485). |
 | `SidecarBitmapSource.swift` | A bitmap sidecar's packets in a store of their own, drained around the playhead like an embedded track (#921). |
 | `StableStartOrder.swift` | `sortedByStart`: sorts cues by start time with same-start cues kept in the order they were added, the tie broken by position because `sorted` isn't documented as stable. Used by the sidecar decode result and `NativeSubtitleCueStore`'s snapshots, so the `docs/api.md` order promise holds there too. |
 | `SubtitleRectText.swift` | Plain-text and raw ASS event-line extraction from subtitle rects, shared by the inline and sidecar decoders. |
