@@ -143,6 +143,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   seconds after its picture, the native path placed the first audio packet on the restart itself, and the sound played
   ahead of the picture by that wait for the rest of the session. The audio track now moves by exactly what the picture
   moved by.
+- **Sound keeps its place at every discontinuity of a live HLS source (native path).** The first audio packet behind a
+  discontinuity was placed on the discontinuity itself, although it rarely belongs exactly there. The sound then played
+  ahead of the picture by the difference, from a few milliseconds up to seconds when the sound starts late, until the next one. It now moves
+  by what the picture moved by when both are on one clock. Ad creatives whose sound has a clock of its own are placed as
+  before.
 - **Sound and picture that cross a live clock restart apart stay in sync (software path).** Each stream estimated its
   own offset at the restart and took over the other stream's only when the two estimates were within 1 s. Sound that
   ended more than a second before its picture, or started seconds after it in the new program, missed that, and stayed

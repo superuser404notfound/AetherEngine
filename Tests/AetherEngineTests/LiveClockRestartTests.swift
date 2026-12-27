@@ -147,6 +147,50 @@ struct LiveClockRestartTests {
             videoTimeBase: tb, audioTimeBase: tb, toleranceSeconds: 10) == nil)
     }
 
+    @Test("on a source that announces its discontinuities, sound on the picture's clock keeps its place")
+    func announcedDiscontinuity() {
+        let tb = AVRational(num: 1, den: 90_000), wrap: Int64 = 8_589_934_592
+        func shift(sound: Int64, picture: Int64, videoShift: Int64, step: Double) -> Int64? {
+            HLSSegmentProducer.sharedClockAudioShift(
+                audioDts: sound, videoShift: videoShift, lastVideoSourceDts: picture, videoTimeBase: tb, audioTimeBase: tb,
+                toleranceSeconds: HLSSegmentProducer.sharedClockToleranceSeconds(
+                    audioStepSeconds: step, sourceAnnouncesDiscontinuities: true))
+        }
+        // libavformat takes its wrap correction back: the first sound behind the step comes 303 ms after the first
+        // picture. Snapped onto the step it would play that much early.
+        #expect(shift(sound: 4_015_740, picture: 3_988_500, videoShift: -2_574_000, step: -95_443.7) == -2_574_000)
+        // Sound that starts 3 s into the new program arrives next to the picture of that moment.
+        #expect(shift(sound: 403_200, picture: 399_600, videoShift: -2_574_000, step: 94_100) == -2_574_000)
+        // An ad creative whose sound runs 5 s off its picture has a clock of its own and is left to the snap.
+        #expect(shift(sound: 850_000, picture: 400_000, videoShift: -15_675_000, step: 94_100) == nil)
+        // The picture has not crossed the step yet.
+        #expect(shift(sound: wrap + 131_580, picture: 121_074_750, videoShift: 119_278_500, step: 94_100) == nil)
+    }
+
+    @Test("the tolerance for announced discontinuities is the smaller one")
+    func announcedTolerance() {
+        func tolerance(_ step: Double?, _ announces: Bool) -> Double {
+            HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: step, sourceAnnouncesDiscontinuities: announces)
+        }
+        #expect(tolerance(nil, true) == HLSSegmentProducer.announcedSharedClockSeconds)
+        #expect(tolerance(94_100, true) == HLSSegmentProducer.announcedSharedClockSeconds)
+        #expect(tolerance(3, true) == 1.5)
+        #expect(tolerance(nil, false) == HLSSegmentProducer.discontinuityThresholdSeconds)
+        #expect(tolerance(94_100, false) == 47_050)
+    }
+
+    @Test("sound one 33-bit wrap from the picture has a clock of its own where discontinuities are announced")
+    func announcedWrap() {
+        let tb = AVRational(num: 1, den: 90_000), wrap: Int64 = 8_589_934_592
+        func shift(_ acrossWrap: Bool) -> Int64? {
+            HLSSegmentProducer.sharedClockAudioShift(
+                audioDts: wrap - 45_000, videoShift: -15_675_000, lastVideoSourceDts: 3_000, videoTimeBase: tb, audioTimeBase: tb,
+                toleranceSeconds: 2, acrossWrap: acrossWrap)
+        }
+        #expect(shift(true) == wrap - 15_675_000)
+        #expect(shift(false) == nil)
+    }
+
     @Test("sound that is first across a step to a higher clock waits for the picture")
     func soundFirstOntoAHigherClock() {
         let tb = AVRational(num: 1, den: 90_000)

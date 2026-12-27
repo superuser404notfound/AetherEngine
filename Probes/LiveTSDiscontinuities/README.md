@@ -14,6 +14,7 @@ from a real channel.
 | `channel.py` | The channel: serves a scenario on `127.0.0.1` at the pace of the clips' own clock. |
 | `scenarios.json` | What each scenario sends, how it is played, and the limits a run has to stay within. |
 | `make-clips.py` | Generates every clip into `clips/`, which git ignores. `run-all.py` calls it for the ones that are missing. |
+| `hls-episodes.py` | A looped channel as live HLS with 10.7 s segments: see [below](#the-same-over-hls). |
 
 ## Run everything
 
@@ -87,6 +88,18 @@ its clock near zero. Play them with `?run=1&start=18&back=17`, the step scenario
 | `reconnect-into-old-program` | The connection ends 8 s after the clock restarted, and the next one starts 17 s in the past, in the old program. | The end of program A and the start of program B play again. Software: a second pair of `PTS discontinuity` lines each way. Native: the reopen. | `[LiveReplay] the new connection resumed in the program before the last clock restart: dropped`. |
 | `loss-one-packet`, `loss-half-second`, `pmt-version` | One packet of the picture lost, half a second of everything lost, a new PMT version with the same content. | Controls: plays on. | The same. |
 | `wrap` | The session opens about 14 s before the 33-bit wrap, on negative timestamps. | Software without a DVR window: `[AudioOutput] seekClock to=0.000`, `audio lead exhausted`, the picture races. | `clock re-anchored to first sample: anchor=-` and normal speed. |
+
+## The same over HLS
+
+```bash
+python3 Probes/LiveTSDiscontinuities/hls-episodes.py --aetherctl .build/debug/aetherctl
+```
+
+An HLS source announces the restart with `EXT-X-DISCONTINUITY`, so it was never taken for a replay. But libavformat
+takes its wrap correction back in the middle of a segment, and with one keyframe every 10.7 s that ended the session:
+`no-cut stall`, `pump finished: reason=segmentStall`. The sound was also placed on each step instead of where it belongs,
+62 ms to 3 s ahead of the picture in these clips. After: the run ends by `stopRequested`, and `newShift` is the same in
+the `video timeline rebase` and the `audio timeline rebase` line of each step.
 
 ## Longer runs
 

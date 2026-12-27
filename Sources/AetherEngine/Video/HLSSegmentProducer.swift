@@ -384,7 +384,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// picture: the video has not crossed this seam yet, or the stream has a clock of its own.
     static func sharedClockAudioShift(
         audioDts: Int64, videoShift: Int64, lastVideoSourceDts: Int64,
-        videoTimeBase: AVRational, audioTimeBase: AVRational, toleranceSeconds: Double
+        videoTimeBase: AVRational, audioTimeBase: AVRational, toleranceSeconds: Double, acrossWrap: Bool = true
     ) -> Int64? {
         guard videoShift != Int64.min, lastVideoSourceDts != Int64.min, audioDts != Int64.min,
               audioTimeBase.num > 0, audioTimeBase.den > 0 else { return nil }
@@ -402,6 +402,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         for candidate in [shift, SourceTimestampBounds.difference(shift, wrap), SourceTimestampBounds.sum(shift, wrap)] {
             let sound = SourceTimestampBounds.difference(audioDts, candidate)
             if abs(SourceTimestampBounds.difference(sound, picture)) < (candidate == shift ? tolerance : acrossTolerance) { return candidate }
+            if !acrossWrap { break }
         }
         return nil
     }
@@ -413,16 +414,28 @@ final class HLSSegmentProducer: @unchecked Sendable {
         abs(audioStepSeconds) / 2
     }
 
-    /// `sharedClockAudioShift` for this session: a live source that does not announce its
-    /// discontinuities, with picture and sound read by one demuxer. `audioStepSeconds` is the step the
-    /// audio packet made, nil for a packet behind a step the picture is known to have made.
+    /// How close to the picture the sound of a source that announces its discontinuities has to land to count as
+    /// being on its clock. An ad creative there can stamp its sound from a clock of its own, and that one is
+    /// snapped onto the seam.
+    static let announcedSharedClockSeconds = 2.0
+
+    static func sharedClockToleranceSeconds(audioStepSeconds: Double?, sourceAnnouncesDiscontinuities: Bool) -> Double {
+        let tolerance = audioStepSeconds.map(sharedClockToleranceSeconds) ?? discontinuityThresholdSeconds
+        return sourceAnnouncesDiscontinuities ? min(tolerance, announcedSharedClockSeconds) : tolerance
+    }
+
+    /// `sharedClockAudioShift` for this session: a live source with picture and sound read by one demuxer.
+    /// `audioStepSeconds` is the step the audio packet made, nil for a packet behind a step the picture is
+    /// known to have made.
     private func sharedClockAudioShift(audioDts: Int64, audio: AudioConfig, audioStepSeconds: Double? = nil) -> Int64? {
-        guard isLive, !sourceAnnouncesDiscontinuities, sideAudioDemuxer == nil else { return nil }
+        guard isLive, sideAudioDemuxer == nil else { return nil }
         return Self.sharedClockAudioShift(
             audioDts: audioDts, videoShift: videoShiftPts, lastVideoSourceDts: lastVideoSourceDts,
             videoTimeBase: sourceVideoTimeBase, audioTimeBase: audio.sourceTimeBase,
-            toleranceSeconds: audioStepSeconds.map(Self.sharedClockToleranceSeconds)
-                ?? Self.discontinuityThresholdSeconds)
+            toleranceSeconds: Self.sharedClockToleranceSeconds(
+                audioStepSeconds: audioStepSeconds, sourceAnnouncesDiscontinuities: sourceAnnouncesDiscontinuities),
+            // A creative with its picture near zero and its sound near 2^33 has two clocks.
+            acrossWrap: !sourceAnnouncesDiscontinuities)
     }
 
     /// The shift a stream-copy audio rebase applies once a candidate (seam- or video-derived) is known.
