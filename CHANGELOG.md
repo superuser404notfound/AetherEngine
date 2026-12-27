@@ -160,6 +160,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   stream has made the step too, and then carries the timeline on. A burst of every stream lost on the way is closed the
   same way, and only the wait for the next keyframe is left of it. A gap in one stream alone stays as it was. See
   [formats.md › Discontinuities in a live MPEG-TS source](docs/formats.md#discontinuities-in-a-live-mpeg-ts-source).
+- **A live clock that steps a few seconds back no longer skips program on the software path.** When a live source
+  stepped its clock back by less than 10 s while the program carried on, the software path dropped every picture until
+  the timestamps had caught up: a step of 5 s skipped 5 s of program. A backward step of 1.5 s or more now folds into the
+  timeline, as it already did on the native path.
 - **tvOS: a paused session kept through a suspension finds its loopback server again (follow-up to AE#1373, by @Enf0).**
   With `retainsVideoPipelineWhenBackgrounded` the player came back to a port that refused every connection (`-1004`),
   because the check on return to the foreground only ran on iOS. The picture stood still until the stall recovery

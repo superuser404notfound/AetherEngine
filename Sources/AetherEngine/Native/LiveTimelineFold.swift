@@ -27,6 +27,11 @@ import Foundation
 /// point the jump left from, for `lossEvidenceSeconds` without a jump, the fold is taken back. The packets
 /// folded until then were timed a gap early, which is the price of not holding every jump back.
 /// A jump that returns within `thresholdSeconds` (a short run of packets stamped ahead) undoes its fold.
+///
+/// The source's clock can also step back a few seconds while the program carries on. Unfolded, the renderer
+/// dropped every picture older than the one on screen until the timestamps had caught up, so that many seconds
+/// of program were skipped. A backward step of `shortBackwardSeconds` or more is folded by the same rule: at
+/// once, provisionally, and for good when the other stream steps back as well.
 struct LiveTimelineFold: Sendable {
     enum Stream: Sendable { case video, audio }
 
@@ -53,6 +58,10 @@ struct LiveTimelineFold: Sendable {
     static let sharedClockSeconds = 3.0
     /// The shortest forward jump folded under `foldsShortForwardJumps`.
     static let shortForwardSeconds = 2.0
+    /// The shortest backward step folded under `foldsShortForwardJumps`, the native path's own
+    /// (`HLSSegmentProducer.discontinuityBackwardThresholdSeconds`). Packets are read in decode order, where
+    /// B-frames step back by their reorder depth (16 frames are 0.67 s at 24 fps), and this stays clear of it.
+    static let shortBackwardSeconds = HLSSegmentProducer.discontinuityBackwardThresholdSeconds
     /// How far past the jump's starting point the other stream plays on without a jump before a short fold
     /// counts as loss.
     static let lossEvidenceSeconds = 1.0
@@ -77,6 +86,7 @@ struct LiveTimelineFold: Sendable {
         let spacing: Double
         /// The other stream has not made the jump yet.
         var provisional: Bool
+        var isForward: Bool { resumedAt >= jumpedFrom }
     }
 
     private struct Track {
@@ -222,6 +232,11 @@ struct LiveTimelineFold: Sendable {
         track.offset + (rawSeconds - (track.previousRaw + track.interval))
     }
 
+    /// A step between two packets of one stream that a short fold answers.
+    private static func isShortJump(_ delta: Double) -> Bool {
+        delta >= shortForwardSeconds || delta <= -shortBackwardSeconds
+    }
+
     /// The short half of `observe`: opens, confirms, undoes or takes back a short fold.
     private func observeShort(_ stream: Stream, delta: Double, rawSeconds: Double,
                               track: inout Track, other: inout Track) -> Seam? {
@@ -233,8 +248,9 @@ struct LiveTimelineFold: Sendable {
         // The jump returns to where it left from. Measured on the usual spacing: after a gap of a second or two
         // in a dense stream, the next packet falls short of `interval` and would read as a step back.
         let returned = track.offset + delta - min(track.spacing, track.short?.spacing ?? track.spacing)
-        if let short = track.short, returned - track.offset <= -Self.adoptToleranceSeconds,
-           rawSeconds - short.jumpedFrom < Self.thresholdSeconds,
+        if let short = track.short,
+           (returned - track.offset) * (short.isForward ? 1 : -1) <= -Self.adoptToleranceSeconds,
+           abs(rawSeconds - short.jumpedFrom) < Self.thresholdSeconds,
            abs(returned - short.offsetBefore) < Self.adoptToleranceSeconds {
             track.offset = short.offsetBefore
             track.short = nil
@@ -242,8 +258,8 @@ struct LiveTimelineFold: Sendable {
         }
         // The other stream has already made this jump. It is the same one when it is as long, or when both
         // resume at the same point after ending apart.
-        if estimate - track.offset >= Self.adoptToleranceSeconds {
-            let sameLength = delta >= Self.shortForwardSeconds
+        if abs(estimate - track.offset) >= Self.adoptToleranceSeconds {
+            let sameLength = Self.isShortJump(delta)
                 && abs(other.offset - track.offset) >= Self.adoptToleranceSeconds
                 && abs(estimate - other.offset) < Self.adoptToleranceSeconds
             let samePoint = other.pending.map { abs(rawSeconds - $0.resumedAt) < Self.adoptToleranceSeconds } ?? false
@@ -266,7 +282,7 @@ struct LiveTimelineFold: Sendable {
             return Seam(stream: stream == .video ? .audio : .video, previousSeconds: pending.jumpedFrom,
                         rawSeconds: pending.resumedAt, offsetSeconds: other.offset, adopted: false, takenBack: true)
         }
-        guard delta >= Self.shortForwardSeconds, track.pending == nil,
+        guard Self.isShortJump(delta), track.pending == nil,
               track.interval > 0, track.interval < Self.denseIntervalSeconds else { return nil }
         track.short = ShortFold(jumpedFrom: track.previousRaw, resumedAt: rawSeconds, offsetBefore: track.offset,
                                 otherRawAtSeam: other.previousRaw, spacing: track.spacing, provisional: true)
