@@ -773,6 +773,8 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 - A clock that armed off video because the audio never produced a buffer (#337) has no lead to lose and never pauses.
 - There is no catch-up after the resume. A session that stalled plays behind the edge by the length of the stall, until a source reconnect lands at the edge again through the timeline fold.
 
+**A hole in the audio is not a dry source.** Some broadcasts send no audio for a few seconds while the video goes on. Waiting brings nothing, since the audio does not exist. When at least `missingAudioSeconds` (1 s) of video has been read since audio was last fed, the clock keeps running for as long as there is video ahead of it, and a rebuffer that began before the hole showed ends once 1 s of video stands ahead. When the video runs out too, the clock pauses as above. A source that always sends its audio behind its video is not in a hole: audio keeps coming, so it waits for its lead as usual.
+
 **Starved video keeps the read open (AE#1145).** The read gate normally holds once decoded audio leads the clock by 4 s. On this route it stays open while the last video packet read lies less than 1 s ahead of the clock (`starvedVideoLeadSeconds`), until the audio lead reaches 12 s (`starvedVideoAudioCeilingSeconds`). The parked-video cap and the 4 MiB budget still hold.
 
 - A source back from a stall can deliver seconds of audio before its video. Held on the audio alone, the loop stopped reading with 10 s of audio ahead and the parked video ran out. The picture fell 3 s behind the clock, then jumped ahead once the audio lead was back at 4 s.

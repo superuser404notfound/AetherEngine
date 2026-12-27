@@ -4975,6 +4975,11 @@ final class SoftwarePlaybackHost {
         var clockAtLastDrain = Double.nan
         /// AE#1152: the last video packet read, by PTS or else DTS, for the time bound past the cap.
         var lastReadVideoAnySec = Double.nan
+        /// The newest video PTS read since the last seek or live start.
+        var newestReadVideoPtsSec = Double.nan
+        /// `newestReadVideoPtsSec` when audio was last fed: what lies past it was read without audio.
+        /// Audio on an unconfirmed fold does not count, since it may still belong to the far end of a hole.
+        var videoPtsAtLastAudioSec = Double.nan
         var terminalGeneration = SoftwareTerminalGeneration()
         var lastEnqueuedAudioPtsSec = Double.nan
         var rebuffering = false
@@ -5025,6 +5030,8 @@ final class SoftwarePlaybackHost {
             pastCapBoundLogged = false
             clockAtLastDrain = .nan
             lastReadVideoAnySec = .nan
+            newestReadVideoPtsSec = .nan
+            videoPtsAtLastAudioSec = .nan
             // Freed pointers can come back from the allocator; a stale mark would flush on a stranger.
             // Every caller (seek, background, recovery) flushes the decoder itself, so a pending seam
             // goes with the packets.
@@ -5314,6 +5321,8 @@ final class SoftwarePlaybackHost {
                     rebuffering: rebuffering,
                     clockRunning: aOut.isCommandedToRun,
                     lastFedAudioPTS: lastEnqueuedAudioPtsSec,
+                    newestVideoPTS: newestReadVideoPtsSec,
+                    videoReadSinceAudioSeconds: newestReadVideoPtsSec - videoPtsAtLastAudioSec,
                     clockSeconds: aOut.currentTimeSeconds,
                     sourceDry: { directLiveSource.packets.queuedPacketCount == 0 })
             } else {
@@ -5348,11 +5357,22 @@ final class SoftwarePlaybackHost {
                 publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
                     lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds),
                     flag: false)
-                EngineLog.emit(
-                    "[SWHost] rebuffered to \(String(format: "%.2f", lead))s audio lead; "
-                    + "resuming clock",
-                    category: .swPlayback
-                )
+                let withoutAudio = newestReadVideoPtsSec - videoPtsAtLastAudioSec
+                if withoutAudio >= AudioLookaheadPolicy.missingAudioSeconds,
+                   lead < AudioLookaheadPolicy.rebufferResumeLeadSeconds {
+                    let videoLead = newestReadVideoPtsSec - aOut.currentTimeSeconds
+                    EngineLog.emit(
+                        "[SWHost] the source has no audio here (audio lead \(String(format: "%.2f", lead))s); "
+                        + "resuming clock on \(String(format: "%.2f", videoLead))s of video",
+                        category: .swPlayback
+                    )
+                } else {
+                    EngineLog.emit(
+                        "[SWHost] rebuffered to \(String(format: "%.2f", lead))s audio lead; "
+                        + "resuming clock",
+                        category: .swPlayback
+                    )
+                }
             case .none:
                 if rebuffering {
                     // A host `play()` or `setRate` in the hold starts the clock again. On demand the hold
@@ -5407,7 +5427,10 @@ final class SoftwarePlaybackHost {
                 if let last = accepted.last {
                     let pts = CMSampleBufferGetPresentationTimeStamp(last)
                     if pts.isValid {
-                        if decoupleAudio { lastEnqueuedAudioPtsSec = pts.seconds }
+                        if decoupleAudio {
+                            lastEnqueuedAudioPtsSec = pts.seconds
+                            if !timelineFold.audioFoldIsProvisional { videoPtsAtLastAudioSec = newestReadVideoPtsSec }
+                        }
                         diagAudioPtsSec = pts.seconds
                         diagAudioPtsGeneration = generation
                     }
@@ -5799,6 +5822,11 @@ final class SoftwarePlaybackHost {
                     let readTs = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
                     if readTs != Int64.min, videoTimeBaseSeconds > 0 {
                         lastReadVideoAnySec = Double(readTs) * videoTimeBaseSeconds
+                        if packet.pointee.pts != Int64.min {
+                            newestReadVideoPtsSec = newestReadVideoPtsSec.isNaN
+                                ? lastReadVideoAnySec : max(newestReadVideoPtsSec, lastReadVideoAnySec)
+                            if videoPtsAtLastAudioSec.isNaN { videoPtsAtLastAudioSec = newestReadVideoPtsSec }
+                        }
                     }
                     if videoSeamPending {
                         videoSeamPending = false
@@ -5961,7 +5989,10 @@ final class SoftwarePlaybackHost {
                 if let last = buffers.last {
                     let pts = CMSampleBufferGetPresentationTimeStamp(last)
                     if pts.isValid {
-                        if decoupleAudio { lastEnqueuedAudioPtsSec = pts.seconds }
+                        if decoupleAudio {
+                            lastEnqueuedAudioPtsSec = pts.seconds
+                            if !timelineFold.audioFoldIsProvisional { videoPtsAtLastAudioSec = newestReadVideoPtsSec }
+                        }
                         diagAudioPtsSec = pts.seconds
                         diagAudioPtsGeneration = genBeforeRead
                     }

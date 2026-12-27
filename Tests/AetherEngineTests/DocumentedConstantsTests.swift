@@ -575,6 +575,8 @@ final class DocumentedConstantsTests: XCTestCase {
         let docs = try documentation()
         assertDocumented("the audio lead falls under `underrunPauseLeadSeconds` (0.15 s)", docs)
         assertDocumented("ends as soon as the lead is back at the underrun point (0.15 s)", docs)
+        XCTAssertEqual(AudioLookaheadPolicy.missingAudioSeconds, 1)
+        assertDocumented("at least `missingAudioSeconds` (1 s) of video has been read since audio was last fed", docs)
     }
 
     private func documentation() throws -> String {

@@ -35,6 +35,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **A live channel whose audio stops for a few seconds keeps its picture moving (#1482, by @playovahq).** On the software path
+  without a DVR window the clock paused when the audio lead ran out, also when the broadcast went on with video alone, and
+  the picture stood still until 2 s of new audio had arrived. See
+  [architecture-software.md](docs/architecture-software.md#software-live-without-dvr).
 - **Playback no longer skips good film after a damaged stretch (#1476, by @playovahq).** Since 7.79.0 a stretch both tracks lost
   is skipped, but the skip went to the next plan segment and not to where the picture is back. In a file with four holes of
   1.3 s each it cost about 4 s of film at every hole. Playback now resumes on the first keyframe behind the hole.

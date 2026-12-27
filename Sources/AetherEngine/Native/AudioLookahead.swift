@@ -104,6 +104,13 @@ enum AudioLookaheadPolicy {
     /// underrun lead with nothing queued is about to chop either way. A session whose audio never
     /// produced a buffer (the clock armed off video, #337) has no lead to lose and never pauses.
     ///
+    /// A source that keeps sending video while its audio stops is not dry: no wait brings the missing
+    /// audio, so the picture plays on through the hole, and a hold that began before the hole showed
+    /// ends as soon as it does. `newestVideoPTS` is the newest video read, NaN when none is known, and
+    /// `videoReadSinceAudioSeconds` how far it moved on since audio was last fed. That distance, and not the
+    /// one between the two timestamps, shows a hole: a source may send its audio seconds behind its video for
+    /// as long as it plays, and after a stall such a session has to wait for its audio.
+    ///
     /// `clockRunning` is whether the output last commanded a running clock (`AudioOutput.isCommandedToRun`),
     /// not the synchronizer's own rate. That one can still read as running just after the pause that began
     /// the hold, and the hold would then end at the underrun point with no host call. A host `play()` or
@@ -116,18 +123,28 @@ enum AudioLookaheadPolicy {
         rebuffering: Bool,
         clockRunning: Bool,
         lastFedAudioPTS: Double,
+        newestVideoPTS: Double = .nan,
+        videoReadSinceAudioSeconds: Double = 0,
         clockSeconds: Double,
         sourceDry: () -> Bool
     ) -> ClockAction {
         guard lastFedAudioPTS.isFinite, clockSeconds.isFinite else { return .none }
         let lead = lastFedAudioPTS - clockSeconds
+        let videoLead = newestVideoPTS - clockSeconds
+        let audioIsMissing = videoReadSinceAudioSeconds >= missingAudioSeconds
         if rebuffering {
             if lead >= rebufferResumeLeadSeconds { return .resume }
+            if audioIsMissing, videoLead >= missingAudioSeconds { return .resume }
             guard clockRunning else { return .none }
             if lead >= underrunPauseLeadSeconds { return .resume }
         }
+        if audioIsMissing, videoLead >= underrunPauseLeadSeconds { return .none }
         return lead < underrunPauseLeadSeconds && sourceDry() ? .pauseForRebuffer : .none
     }
+
+    /// This much video read without any audio in between means the source has no audio for that stretch,
+    /// rather than audio that is late: a constant offset between the tracks still brings audio all the time.
+    static let missingAudioSeconds = 1.0
 
     /// The shortest source wait `sourceWaitSeconds` hands out, so a clock that is already
     /// under the underrun lead costs at most this many wakes a second until the pause lands.
