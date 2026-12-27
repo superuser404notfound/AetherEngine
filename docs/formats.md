@@ -2870,6 +2870,8 @@ A live MPEG-TS source is one long connection, and what it carries can break off 
 - **The sound behind a backward step equals the sound before it.** Silence and a steady tone repeat bit for bit, and a step by a whole number of audio frames puts them on the same timestamps. The replay guard no longer takes that for the source sending itself again when the pictures are new.
 - **The connection resumes in the past.** The new connection sends packets again that were already played. Both paths remove exact repeats ([the native path](architecture-native.md#exact-overlap-after-a-live-source-reconnect)), on the native path also when the sound is bridged. That includes a connection that is replaced just after a clock restart and resumes in the program before it.
 
+**Reproducing them.** [`Probes/LiveTSDiscontinuities`](../Probes/LiveTSDiscontinuities/README.md) holds a loopback channel server and a generator for small synthetic clips, with one `aetherctl` command per case and the log lines to look for.
+
 ### Live AC-3 that changes layout
 
 Some channels carry AC-3 2.0 during ads and 5.1 during the programme on the same PID. The fMP4 `dac3` / `dec3` box (the audio track's configuration) is written once per init segment, from one parsed frame.

@@ -1,0 +1,561 @@
+{
+  "scenarios": {
+    "restart": {
+      "what": "The clock restarts near zero for a new program, 15 s after the old one stopped. Both audio streams carry on.",
+      "items": [
+        [
+          "clip",
+          "programA"
+        ],
+        [
+          "pause",
+          15
+        ],
+        [
+          "clip",
+          "programB"
+        ]
+      ],
+      "play": {
+        "track": 2,
+        "query": "start=18&back=17",
+        "seconds": 46
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "av_ms": 50,
+          "track": 2,
+          "silent": 1.5
+        },
+        "software-dvr": {
+          "stalled": 3
+        }
+      }
+    },
+    "restart-sound-ends-early": {
+      "what": "The old program's sound ends 1.3 s before its picture, so sound and picture cross the restart more than 1 s apart.",
+      "items": [
+        [
+          "clip",
+          "programA-sound-ends-early"
+        ],
+        [
+          "pause",
+          15
+        ],
+        [
+          "clip",
+          "programB"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=18&back=17",
+        "seconds": 46
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "av_ms": 50,
+          "track": 1,
+          "silent": 2.5
+        },
+        "software-dvr": {
+          "stalled": 3
+        }
+      }
+    },
+    "restart-sound-starts-2s-late": {
+      "what": "The new program's sound starts 2 s after its picture.",
+      "items": [
+        [
+          "clip",
+          "programA"
+        ],
+        [
+          "pause",
+          15
+        ],
+        [
+          "clip",
+          "programB-sound-starts-2s-late"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=18&back=17",
+        "seconds": 46
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "av_ms": 50,
+          "track": 1,
+          "silent": 3.5
+        },
+        "software-dvr": {
+          "stalled": 3
+        }
+      }
+    },
+    "restart-sound-starts-10s-late": {
+      "what": "The new program's sound starts 10 s after its picture.",
+      "items": [
+        [
+          "clip",
+          "programA"
+        ],
+        [
+          "pause",
+          15
+        ],
+        [
+          "clip",
+          "programB-sound-starts-10s-late"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=18&back=17",
+        "seconds": 46
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "av_ms": 50,
+          "track": 1,
+          "silent": 11.5
+        },
+        "software-dvr": {
+          "stalled": 3
+        }
+      }
+    },
+    "restart-other-stream-first": {
+      "what": "Audio stream 258, which the session only stores, is the first to arrive in the new program.",
+      "items": [
+        [
+          "clip",
+          "programA"
+        ],
+        [
+          "pause",
+          15
+        ],
+        [
+          "clip",
+          "programB-stream-258-first"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=18&back=17",
+        "seconds": 46
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "av_ms": 50,
+          "track": 1,
+          "silent": 1.5
+        },
+        "software-dvr": {
+          "stalled": 3
+        }
+      }
+    },
+    "restart-take-back": {
+      "what": "The session opens in a program whose clock is near 66 s. libavformat lifts the restart by one 33-bit wrap and takes that back 5 s into the new program: a step of -95443.7 s that nothing in the stream causes.",
+      "items": [
+        [
+          "clip",
+          "programA-low-clock"
+        ],
+        [
+          "clip",
+          "programB-stream-258-late"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=18&back=17",
+        "seconds": 32
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "av_ms": 50,
+          "track": 1,
+          "silent": 1.5,
+          "underrun": 1,
+          "stalled": 3
+        }
+      }
+    },
+    "restart-take-back-in-bursts": {
+      "what": "The same from a source that delivers in bursts 10 s apart, so no segment is cut for 10 s at a time.",
+      "items": [
+        [
+          "clip",
+          "programA-low-clock"
+        ],
+        [
+          "clip",
+          "programB-stream-258-late"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=18&back=17&burst=10",
+        "seconds": 44
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "retune": 0,
+          "evict": 0,
+          "av_ms": 50,
+          "track": 1
+        },
+        "software-dvr": {
+          "stalled": 3
+        }
+      }
+    },
+    "reconnect-replay": {
+      "what": "The connection ends in the middle of a program and the next one starts 11 s in the past with the same packets. The sound is MPEG-1 Layer II, which the native path bridges.",
+      "items": [
+        [
+          "clip",
+          "linear-mp2"
+        ]
+      ],
+      "cuts": [
+        16
+      ],
+      "backs": [
+        11
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=2&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "evict": 0,
+          "twice": 1,
+          "skipped": 1,
+          "av_ms": 50
+        },
+        "software-dvr": {
+          "stalled": 3
+        }
+      }
+    },
+    "reconnect-into-old-program": {
+      "what": "The connection ends 8 s after the clock restarted and the next one starts 17 s in the past, in the old program: its end, the restart and the start of the new program arrive a second time.",
+      "items": [
+        [
+          "clip",
+          "programA"
+        ],
+        [
+          "pause",
+          5
+        ],
+        [
+          "clip",
+          "programB"
+        ]
+      ],
+      "cuts": [
+        30
+      ],
+      "backs": [
+        17
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=18&back=17",
+        "seconds": 46
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "twice": 1,
+          "skipped": 2,
+          "silent": 1.5,
+          "av_ms": 50,
+          "track": 1
+        },
+        "software-dvr": {
+          "stalled": 3
+        }
+      }
+    },
+    "step-forward-5s": {
+      "what": "In the middle of a program the clock steps 5 s ahead, in every stream at once, with no discontinuity flag. Nothing is missing.",
+      "items": [
+        [
+          "clip",
+          "linear-forward-5s"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=2&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "frozen": 2,
+          "skipped": 1,
+          "silent": 1.5,
+          "av_ms": 50
+        }
+      }
+    },
+    "step-back-5s": {
+      "what": "In the middle of a program the clock steps 5 s back. Nothing is repeated.",
+      "items": [
+        [
+          "clip",
+          "linear-back-5s"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=2&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "frozen": 2,
+          "skipped": 1,
+          "twice": 1,
+          "silent": 1.5,
+          "av_ms": 50
+        }
+      }
+    },
+    "step-back-8s-same-sound": {
+      "what": "The clock steps back by 376 audio frames under a steady tone: the sound behind the step is bit for bit the sound before it, at the same timestamps. The picture is new.",
+      "items": [
+        [
+          "clip",
+          "linear-back-8s"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=2&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "frozen": 2,
+          "skipped": 1,
+          "twice": 1,
+          "stalled": 2,
+          "silent": 1.5,
+          "av_ms": 50
+        }
+      }
+    },
+    "loss-3s": {
+      "what": "Three seconds of every stream are lost on the way.",
+      "items": [
+        [
+          "clip",
+          "linear-loss-3s",
+          {
+            "lost": true
+          }
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=2&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "skipped": 5
+        },
+        "native": {
+          "frozen": 6.5
+        },
+        "native-dvr": {
+          "frozen": 2.5
+        },
+        "software": {
+          "frozen": 5.5
+        },
+        "software-dvr": {
+          "frozen": 2.5
+        }
+      }
+    },
+    "loss-one-packet": {
+      "what": "One packet of the picture is lost. A control: nothing has to be done about it.",
+      "items": [
+        [
+          "clip",
+          "linear-loss-one-packet"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=2&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "retune": 0,
+          "evict": 0,
+          "frozen": 3,
+          "skipped": 3,
+          "twice": 1,
+          "silent": 1.5,
+          "av_ms": 50
+        }
+      }
+    },
+    "loss-half-second": {
+      "what": "Half a second of every stream is lost. A control: nothing has to be done about it.",
+      "items": [
+        [
+          "clip",
+          "linear-loss-half-second",
+          {
+            "lost": true
+          }
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=2&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "retune": 0,
+          "evict": 0,
+          "frozen": 3,
+          "skipped": 3,
+          "twice": 1,
+          "silent": 1.5,
+          "av_ms": 50
+        }
+      }
+    },
+    "pmt-version": {
+      "what": "The PMT comes with a new version number and is otherwise the same. A control: nothing has to be done about it.",
+      "items": [
+        [
+          "clip",
+          "linear-pmt-version"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=2&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "retune": 0,
+          "evict": 0,
+          "frozen": 3,
+          "skipped": 3,
+          "twice": 1,
+          "silent": 1.5,
+          "av_ms": 50
+        }
+      }
+    },
+    "wrap": {
+      "what": "The session opens about 14 s before the clock's 33-bit wrap. libavformat presents the times before the wrap as negative.",
+      "items": [
+        [
+          "clip",
+          "wrap"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=8&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "frozen": 2.5,
+          "skipped": 1,
+          "stalled": 4
+        },
+        "software": {
+          "stalled": 1
+        }
+      }
+    },
+    "restart-replay": {
+      "what": "The clock restarts and the source sends the program it has just sent once more: an origin that restarted. The pump has to end and the source be opened again, as before.",
+      "items": [
+        [
+          "clip",
+          "programA"
+        ],
+        [
+          "clip",
+          "programA-sent-again"
+        ],
+        [
+          "clip",
+          "programB"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=18&back=17",
+        "seconds": 24
+      },
+      "skip": [
+        "software",
+        "software-dvr"
+      ],
+      "limits": {
+        "all": {
+          "reopen": {
+            "min": 1,
+            "max": 2
+          }
+        }
+      },
+      "backs": [
+        0
+      ]
+    }
+  }
+}
