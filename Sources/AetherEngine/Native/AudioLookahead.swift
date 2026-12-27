@@ -106,7 +106,10 @@ enum AudioLookaheadPolicy {
     ///
     /// A source that keeps sending video while its audio stops is not dry: no wait brings the missing
     /// audio, so the picture plays on through the hole, and a hold that began before the hole showed
-    /// ends as soon as it does. `newestVideoPTS` is the newest video read, NaN when none is known.
+    /// ends as soon as it does. `newestVideoPTS` is the newest video read, NaN when none is known, and
+    /// `videoReadSinceAudioSeconds` how far it moved on since audio was last fed. That distance, and not the
+    /// one between the two timestamps, shows a hole: a source may send its audio seconds behind its video for
+    /// as long as it plays, and after a stall such a session has to wait for its audio.
     ///
     /// `clockRunning` is whether the output last commanded a running clock (`AudioOutput.isCommandedToRun`),
     /// not the synchronizer's own rate. That one can still read as running just after the pause that began
@@ -121,13 +124,14 @@ enum AudioLookaheadPolicy {
         clockRunning: Bool,
         lastFedAudioPTS: Double,
         newestVideoPTS: Double = .nan,
+        videoReadSinceAudioSeconds: Double = 0,
         clockSeconds: Double,
         sourceDry: () -> Bool
     ) -> ClockAction {
         guard lastFedAudioPTS.isFinite, clockSeconds.isFinite else { return .none }
         let lead = lastFedAudioPTS - clockSeconds
         let videoLead = newestVideoPTS - clockSeconds
-        let audioIsMissing = newestVideoPTS - lastFedAudioPTS >= missingAudioSeconds
+        let audioIsMissing = videoReadSinceAudioSeconds >= missingAudioSeconds
         if rebuffering {
             if lead >= rebufferResumeLeadSeconds { return .resume }
             if audioIsMissing, videoLead >= missingAudioSeconds { return .resume }
@@ -138,8 +142,8 @@ enum AudioLookaheadPolicy {
         return lead < underrunPauseLeadSeconds && sourceDry() ? .pauseForRebuffer : .none
     }
 
-    /// Video read this far past the last audio means the source has no audio for that stretch, rather
-    /// than audio that is late: a muxer interleaves the two tracks more tightly than this.
+    /// This much video read without any audio in between means the source has no audio for that stretch,
+    /// rather than audio that is late: a constant offset between the tracks still brings audio all the time.
     static let missingAudioSeconds = 1.0
 
     /// The shortest source wait `sourceWaitSeconds` hands out, so a clock that is already

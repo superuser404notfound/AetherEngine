@@ -357,4 +357,20 @@ struct LiveTimelineFoldTests {
         }
         #expect(recorded.offsetSeconds(for: .video) == 0)
     }
+
+    @Test("audio behind a hole is on an unconfirmed fold until the video has played past it")
+    func audioBehindAHoleIsProvisional() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for i in 0..<5 {
+            fold.observe(.audio, rawSeconds: 10 + Double(i) * 0.02)
+            fold.observe(.video, rawSeconds: 10 + Double(i) * 0.04)
+        }
+        #expect(!fold.audioFoldIsProvisional)
+        for i in 5..<100 { fold.observe(.video, rawSeconds: 10 + Double(i) * 0.04) }
+        fold.observe(.audio, rawSeconds: 14)
+        #expect(fold.audioFoldIsProvisional)
+        for i in 100..<130 { fold.observe(.video, rawSeconds: 10 + Double(i) * 0.04) }
+        #expect(!fold.audioFoldIsProvisional)
+        #expect(fold.offsetSeconds(for: .audio) == 0)
+    }
 }

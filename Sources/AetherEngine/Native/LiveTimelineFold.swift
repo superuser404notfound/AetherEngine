@@ -112,6 +112,10 @@ struct LiveTimelineFold: Sendable {
         stream == .video ? video.offset : audio.offset
     }
 
+    /// Whether the audio sits on a short fold that the video has not confirmed. After a hole in the audio
+    /// it does for about a second, and its timestamps are then behind the picture by the hole's length.
+    var audioFoldIsProvisional: Bool { audio.pending != nil }
+
     /// Feeds one packet's raw presentation time (seconds) and returns the seam it opened, if any.
     @discardableResult
     mutating func observe(_ stream: Stream, rawSeconds: Double) -> Seam? {
