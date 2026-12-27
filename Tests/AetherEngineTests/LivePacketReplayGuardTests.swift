@@ -208,6 +208,60 @@ final class LivePacketReplayGuardTests: XCTestCase {
                        [packet(.video, 598), packet(.video, 599), packet(.video, 600)])
     }
 
+    /// A backward clock step of a whole number of audio frames under a steady tone: the sound after the
+    /// step is bit for bit the sound before it, at the same timestamps. The picture is new.
+    private func soundRepeatsAfterABackwardStep(picturesRepeatToo: Bool) -> (events: [LivePacketReplayGuard.Event],
+                                                                                   stillScanning: Bool) {
+        var guard_ = LivePacketReplayGuard()
+        // 50 ticks a second. Pictures on even ticks, 24 s of them, and the same tone on every audio packet.
+        let tone: UInt8 = 0x33
+        for tick in stride(from: Int64(0), to: 1_200, by: 2) {
+            guard_.record(packet(.video, tick), sourceSeconds: Double(tick) / 50)
+            guard_.record(packet(.audio, tick, payload: tone), sourceSeconds: Double(tick) / 50)
+        }
+        var videoFrontier: Int64 = 1_198
+        var events: [LivePacketReplayGuard.Event] = []
+        // The clock steps back 8 s. New pictures land between the old ones' timestamps, unless the source
+        // really sends itself again.
+        for tick in stride(from: Int64(800), to: 1_400, by: 2) {
+            let picture = picturesRepeatToo ? packet(.video, tick) : packet(.video, tick + 1, payload: 0xEE)
+            let video = guard_.inspect(picture, sourceSeconds: Double(picture.dts) / 50, timeBaseSeconds: 0.02,
+                videoFrontier: videoFrontier, audioFrontier: 1_198, hasAudio: true)
+            if let event = video.event { events.append(event) }
+            // The reader forwards everything it held and starts the guard's history over.
+            if case .mismatch? = video.event { return (events, guard_.isDroppingReplay) }
+            // What the reader does with a packet the guard lets through outside a scan.
+            if !video.drop, !guard_.isDroppingReplay, video.event == nil {
+                guard_.record(picture, sourceSeconds: Double(picture.dts) / 50)
+                videoFrontier = picture.dts
+            }
+            let audio = guard_.inspect(packet(.audio, tick, payload: tone), sourceSeconds: Double(tick) / 50,
+                timeBaseSeconds: 0.02, videoFrontier: videoFrontier, audioFrontier: 1_198, hasAudio: true)
+            if let event = audio.event { events.append(event) }
+            if case .finished? = audio.event { return (events, guard_.isDroppingReplay) }
+            if case .mismatch? = audio.event { return (events, guard_.isDroppingReplay) }
+        }
+        return (events, guard_.isDroppingReplay)
+    }
+
+    func testSoundThatRepeatsUnderNewPicturesEndsTheScanAsAMismatch() {
+        let result = soundRepeatsAfterABackwardStep(picturesRepeatToo: false)
+        XCTAssertEqual(result.events.first, .began)
+        guard case .mismatch(videoPackets: 0, _)? = result.events.last else {
+            return XCTFail("new pictures past the outgoing tail must end the scan, got \(result.events)")
+        }
+        XCTAssertFalse(result.stillScanning, "the reader holds every packet for as long as the scan is open")
+    }
+
+    func testSoundAndPicturesThatBothRepeatAreStillAReplay() {
+        let result = soundRepeatsAfterABackwardStep(picturesRepeatToo: true)
+        guard case .finished(let video, let audio, _)? = result.events.last else {
+            return XCTFail("a source that sends itself again must be removed, got \(result.events)")
+        }
+        XCTAssertEqual(video, 200)
+        XCTAssertEqual(audio, 200)
+    }
+
     func testFreshProducerContinuationRecognizesShortCachedOverlap() {
         var original = LivePacketReplayGuard()
         for tick in 0..<40 {

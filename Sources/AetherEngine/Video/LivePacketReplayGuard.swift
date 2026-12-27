@@ -289,6 +289,17 @@ struct LivePacketReplayGuard {
                 overlap = current
                 return Decision(drop: false, event: nil)
             }
+            if sourceSeconds >= start {
+                // The picture has run on past its frontier for longer than an outgoing tail can, and none
+                // of it was seen before, so sound alone opened this scan. Silence or a steady tone repeats
+                // bit for bit, and after a backward clock step by a whole number of audio frames it does
+                // so at the same timestamps. A source that sends itself again repeats its pictures too.
+                // Without this the scan could not end: video counts as across the replay only after a
+                // match, and every packet was held until the quarantine filled up.
+                overlap = nil
+                return Decision(drop: false, event: .mismatch(
+                    videoPackets: current.videoPackets, audioPackets: current.audioPackets))
+            }
         }
         if signature.stream == .video, signature.dts > current.admittedVideoFrontier,
            signature.dts <= current.videoFrontier, !current.pendingVideoSignatures.contains(signature) {

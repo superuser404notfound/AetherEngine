@@ -751,6 +751,7 @@ After a reconnect, a live source can send packets again that the engine already 
 
 - The guard holds suspect packets in quarantine until it knows whether they are new. Quarantine is bounded to 96 MiB and 10,000 packets. EOF, a read failure, cancellation and explicit positioning release the packets it owns.
 - A verified partial replay is never forwarded as fresh media.
+- Sound alone never keeps a scan open. Silence and a steady tone repeat bit for bit, and after a backward clock step by a whole number of audio frames they do so at the same timestamps. The guard took that for a replay and waited for the picture to match. New pictures never do, so every packet was held until the quarantine was full: minutes without picture or sound. A scan that sound opened now ends as a mismatch once the picture has run on past its frontier for longer than an outgoing connection's tail can.
 - An interrupted source surfaces as `liveSourceUnavailable`. Retry timing is left to the app, and transport loss is not treated as a codec incompatibility.
 
 **Settling tail.** After paired verification, exact matching packets that the demuxer releases late stay suppressed until each track has advanced past the backward-discontinuity threshold. This tail never discards different compressed bytes just because their timestamps repeat.
