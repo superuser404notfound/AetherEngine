@@ -151,6 +151,17 @@ struct DamagedStretchSkipTests {
         #expect(resume(1741, 1741, [1712], [1716, 1720]) == nil)
     }
 
+    @Test("Only a keyframe behind a gap counts, not one written just before it")
+    func keyframeBehindGap() {
+        let tb = AVRational(num: 1, den: 1000)
+        // The last picture before the damage is a keyframe; the next one is lost with the damage.
+        #expect(!MP4SegmentMuxer.startsBehindGap(pts: 13_430, latestStart: 13_388, timeBase: tb))
+        #expect(MP4SegmentMuxer.startsBehindGap(pts: 14_348, latestStart: 13_347, timeBase: tb))
+        #expect(!MP4SegmentMuxer.startsBehindGap(pts: 0, latestStart: Int64.min, timeBase: tb))
+        #expect(HLSSegmentProducer.pictureBack(from: 13.109, to: 14.369, videoGaps: [(13.347, 14.514)],
+                                               keyframes: []) == 14.514)
+    }
+
     @Test("The picture is back on the keyframe written across the gap, else at the gap's end")
     func pictureBack() {
         func back(_ gaps: [(Double, Double)], _ keyframes: [Double]) -> Double {

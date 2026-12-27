@@ -1287,8 +1287,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var onConsumerReengageNeeded: (@Sendable (Double) -> Void)?
 
     /// A damaged stretch of the source ahead of the playhead, in source seconds: where it starts, and
-    /// the start of the plan segment playback resumes at, which opens on a random-access point the plan
-    /// was built on. The host seeks there when its playhead reaches the stretch
+    /// where playback resumes: the first indexed keyframe from where the picture is back, else the next plan
+    /// segment's start. The host seeks there when its playhead reaches the stretch
     /// (`AetherEngine.damagedStretches`).
     var onDamagedStretch: (@Sendable (_ fromSourceSeconds: Double, _ resumeSourceSeconds: Double) -> Void)?
 
