@@ -2944,7 +2944,8 @@ final class SoftwarePlaybackHost {
     /// over in between and discarded by the flush does not end the wait.
     private func flushVideoForRecovery(removingDisplayedImage: Bool) {
         keyframeLedger.requireKeyframe()
-        let clock = audioOutput?.currentTimeSeconds
+        // Before the first sample arms it the clock reads 0, which is ahead of a live start below zero.
+        let clock = isLive && !clockArmed ? nil : audioOutput?.currentTimeSeconds
         let threshold = clock.flatMap { $0.isFinite ? CMTime(seconds: $0, preferredTimescale: 90000) : nil }
         videoDecoder.flush()
         settleFramePipeline()
