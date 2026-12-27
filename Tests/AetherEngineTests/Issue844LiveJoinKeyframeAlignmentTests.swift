@@ -77,6 +77,19 @@ struct Issue844LiveJoinKeyframeAlignmentTests {
         #expect(Policy.dropsAudioBeforeFirstKeyframe(waited: 0.2, droppedSpanSeconds: .nan))
     }
 
+    @Test("without a ring, audio read behind the keyframe but seconds in front of it does not start the clock")
+    func ringlessJoinDropsLateAudio() {
+        #expect(Policy.dropsAudioBehindFirstKeyframe(audioPts: 42842.79, keyframePts: 42847.22))
+        // Ordinary interleaving, and audio ahead of the picture.
+        #expect(!Policy.dropsAudioBehindFirstKeyframe(audioPts: 99.2, keyframePts: 100))
+        #expect(!Policy.dropsAudioBehindFirstKeyframe(audioPts: 100.4, keyframePts: 100))
+        // A stream below zero is measured the same way.
+        #expect(Policy.dropsAudioBehindFirstKeyframe(audioPts: -14, keyframePts: -10))
+        // Another time axis is not waited for.
+        #expect(!Policy.dropsAudioBehindFirstKeyframe(audioPts: 100, keyframePts: 90_000))
+        #expect(!Policy.dropsAudioBehindFirstKeyframe(audioPts: .nan, keyframePts: 100))
+    }
+
     @Test("the ring finds the first keyframe at or after a sequence from its index")
     func ringKeyframeAtOrAfter() throws {
         let dir = FileManager.default.temporaryDirectory

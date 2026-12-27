@@ -4941,6 +4941,9 @@ final class SoftwarePlaybackHost {
         var liveJoinDropStartedAt: TimeInterval?
         var liveJoinFirstDroppedPts = Double.nan
         var liveJoinDroppedPackets = 0
+        // The keyframe the join starts on, for audio from in front of it that is read behind it.
+        var liveJoinKeyframePts = Double.nan
+        var liveJoinLateAudioLogged = false
 
         // VOD audio decoupling (#107 family). The combined loop paced EVERYTHING on the video
         // renderer's ~10-frame queue, so interleaved audio could never build more than ~0.3 s
@@ -5734,9 +5737,10 @@ final class SoftwarePlaybackHost {
                     liveJoinAwaitsKeyframe = false
                 } else if streamIdx == videoStreamIndex, packet.pointee.flags & AV_PKT_FLAG_KEY != 0 {
                     liveJoinAwaitsKeyframe = false
+                    let keyPts = packet.pointee.pts != Int64.min
+                        ? Double(packet.pointee.pts) * videoTimeBaseSeconds : Double.nan
+                    liveJoinKeyframePts = keyPts
                     if liveJoinDroppedPackets > 0 {
-                        let keyPts = packet.pointee.pts != Int64.min
-                            ? Double(packet.pointee.pts) * videoTimeBaseSeconds : Double.nan
                         EngineLog.emit(
                             "[SWHost] live join starts on the first keyframe: dropped \(liveJoinDroppedPackets) audio "
                             + "packets (\(String(format: "%.2f", keyPts - liveJoinFirstDroppedPts))s) before it, "
@@ -5756,6 +5760,7 @@ final class SoftwarePlaybackHost {
                         waited: now - (liveJoinDropStartedAt ?? now),
                         droppedSpanSeconds: pts - liveJoinFirstDroppedPts) {
                         liveJoinDroppedPackets += 1
+                        timelineFold.startAudioAgain()
                         av_packet_unref(packet)
                         av_packet_free_safe(packet)
                         return true
@@ -5766,6 +5771,27 @@ final class SoftwarePlaybackHost {
                         + "starting on the audio",
                         category: .swPlayback
                     )
+                }
+            } else if liveJoinKeyframePts.isFinite, streamIdx == audioStreamIndex {
+                if clockArmed() {
+                    liveJoinKeyframePts = .nan
+                } else if packet.pointee.pts != Int64.min {
+                    let pts = Double(packet.pointee.pts) * audioTimeBaseSeconds
+                    if SoftwareLiveJoinPolicy.dropsAudioBehindFirstKeyframe(
+                        audioPts: pts, keyframePts: liveJoinKeyframePts) {
+                        timelineFold.startAudioAgain()
+                        if !liveJoinLateAudioLogged {
+                            liveJoinLateAudioLogged = true
+                            EngineLog.emit(
+                                "[SWHost] live join drops late audio from pts=\(String(format: "%.2f", pts)), "
+                                + "\(String(format: "%.2f", liveJoinKeyframePts - pts))s before its keyframe",
+                                category: .swPlayback
+                            )
+                        }
+                        av_packet_unref(packet)
+                        av_packet_free_safe(packet)
+                        return true
+                    }
                 }
             }
 

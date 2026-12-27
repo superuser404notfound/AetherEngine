@@ -357,4 +357,30 @@ struct LiveTimelineFoldTests {
         }
         #expect(recorded.offsetSeconds(for: .video) == 0)
     }
+
+    @Test("audio dropped in front of a live join's keyframe leaves no jump behind for the audio after a hole")
+    func droppedAudioIsForgotten() {
+        func offsetAfterTheHole(forgets: Bool) -> Double {
+            var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+            for t in [10, 10.02, 10.04] { fold.observe(.audio, rawSeconds: t) }
+            if forgets { fold.startAudioAgain() }
+            fold.observe(.video, rawSeconds: 15)
+            fold.observe(.audio, rawSeconds: 15.2)
+            return fold.offsetSeconds(for: .audio)
+        }
+        #expect(offsetAfterTheHole(forgets: false) > 5)
+        #expect(offsetAfterTheHole(forgets: true) == 0)
+    }
+
+    @Test("audio that starts again takes the offset the video has folded onto")
+    func startedAgainAudioFollowsTheVideo() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for t in [10, 10.04, 10.08] { fold.observe(.video, rawSeconds: t) }
+        fold.observe(.audio, rawSeconds: 10)
+        fold.observe(.video, rawSeconds: 90_000)
+        fold.startAudioAgain()
+        fold.observe(.audio, rawSeconds: 90_000.1)
+        #expect(fold.offsetSeconds(for: .audio) == fold.offsetSeconds(for: .video))
+        #expect(fold.offsetSeconds(for: .audio) > 80_000)
+    }
 }
