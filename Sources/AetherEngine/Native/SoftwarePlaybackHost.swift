@@ -5553,6 +5553,8 @@ final class SoftwarePlaybackHost {
                     // foreground gate here would repeatedly return from a wait that background skips.
                     freeParkedVideo()
                     releaseRebufferHold("background audio-only uses audio renderer pacing")
+                    // The sound has played on by now, so the first picture after the return is no start.
+                    pendingStartLead = nil
                 } else {
                     drainParkedVideoNonblocking()
                     applyAudioClockAction()

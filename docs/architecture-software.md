@@ -777,10 +777,12 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 
 **A start lead for sources that deliver in real time.** Such a source never adds to the lead it starts with. A session that opens quickly plays with a few tenths of a second ahead for as long as it runs, and every delivery that is late by that much costs a pause of about 2 s. `LoadOptions.liveStartAudioLeadSeconds` holds the start instead, once per load.
 
-- The clock shows the first picture (`startPictureSeconds`, 0.04 s of clock), then stands until that much audio is ahead. The first picture is the one of the keyframe the join starts on.
+- The clock shows the first picture (`startPictureSeconds`, 0.04 s of clock), then stands until that much audio is ahead. The first picture is the one of the keyframe the join starts on. A join that gives up on finding a keyframe takes the next video packet instead.
+- Sound can start before that picture on a join between two keyframes. If the source runs dry down to the underrun point there, the clock stands before the picture shows. It waits for the start lead, and there is no second hold on the picture.
+- A session that goes to background audio during its start is not held when it comes back.
 - A start that has the lead already is not held. If the source still had packets waiting `startHoldWindowSeconds` (1 s) after the first picture, it is ahead of real time and there is no hold either.
 - A host `play()` during the start hold does not cut it short. The start lead takes the place of the underrun point in the rule above.
-- A later underrun waits for the same lead. When it comes within `steadyAfterHoldSeconds` (30 s) of the end of the one before it, it waits for 2 s.
+- A later underrun waits for the same lead. When it comes within `steadyAfterHoldSeconds` (30 s) of the end of the one before it, it waits for 2 s. The start hold does not count as the one before it.
 - The lead is capped at 2 s, and values up to the underrun point ask for nothing.
 
 **A hole in the audio is not a dry source.** Some broadcasts send no audio for a few seconds while the video goes on. Waiting brings nothing, since the audio does not exist. When at least `missingAudioSeconds` (1 s) of video has been read since audio was last fed, the clock keeps running for as long as there is video ahead of it, and a rebuffer that began before the hole showed ends once 1 s of video stands ahead. When the video runs out too, the clock pauses as above. A source that always sends its audio behind its video is not in a hole: audio keeps coming, so it waits for its lead as usual. Nor does a single step of 1 s or more in the video count, such as a radio channel's still pictures.

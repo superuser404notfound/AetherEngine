@@ -1242,8 +1242,9 @@ public struct LoadOptions: Sendable, Equatable {
     /// is late by that much pauses it until 2 s stand ahead. Set, the first picture stands still for the
     /// time the source needs to deliver the rest of this lead, once per load, and `rebufferProgress` reports
     /// it as any rebuffer. A source that opens with this much audio is not held. A later pause waits for this
-    /// lead as well, and for 2 s when it comes within 30 s of the one before it. Values up to 0.15 s ask for
-    /// no hold, and values over 2 s are read as 2 s. Ignored for VOD, with a DVR window and on the AVPlayer paths.
+    /// lead as well, and for 2 s when it comes within 30 s of the one before it (the start hold does not
+    /// count). Values up to 0.15 s ask for no hold, and values over 2 s are read as 2 s. Ignored
+    /// for VOD, with a DVR window and on the AVPlayer paths.
     public var liveStartAudioLeadSeconds: Double? = nil
 
     /// Whether `play()` may move a behind-live playhead by itself. Default `true`, which is the historical
