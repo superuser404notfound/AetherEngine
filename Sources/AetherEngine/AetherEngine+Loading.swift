@@ -2973,6 +2973,10 @@ extension AetherEngine {
                                 assembleSplitDisplaySets: assembleSplitSets)
         }
         host.subtitleHeaderEventSink = { tracks in packetStore.seedHeaderEvents(from: tracks) }
+        // AE#1480: a resumed load reads from its start on, and the ledger has to hear that from here. A
+        // track selected while the load runs notes the playhead at 0 first, and that run then grew over
+        // the whole film in front of the resume point.
+        host.onInitialReposition = { sourceStart in packetStore.noteHarvestAnchor(.pump, at: sourceStart) }
         // SW path has no AVPlayer-clock fold; the host's synchronizer is the only clock.
         self.playlistShiftSeconds = 0
         self.setPresentationAxis(PresentationAxisMap())

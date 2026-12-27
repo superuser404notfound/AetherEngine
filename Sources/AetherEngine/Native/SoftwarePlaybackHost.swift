@@ -2286,6 +2286,9 @@ final class SoftwarePlaybackHost {
             // over before it reaches the demuxer, the skip threshold and the clock, as a seek's is.
             let zero = clockSessionZero
             let sourceStart = SWClockAnchorPolicy.sourceSeconds(forSession: start, sessionZeroSeconds: zero)
+            // Before the clock below publishes this position, or a drain tick already running at 0 would
+            // count everything up to it as read (AE#1480).
+            onInitialReposition?(sourceStart)
             // #254: same off-main, deadline-bounded reposition the transport seek uses. A resume into a
             // remote source that has to scan for its landing would otherwise block the main thread here.
             let outcome = await reposition(dem, sourceStart, Self.seekBudgetSeconds, seekQueue,
@@ -2462,6 +2465,8 @@ final class SoftwarePlaybackHost {
     /// AE#1127: handed the subtitle tracks once at load, before the demux loop starts, so the events a
     /// muxer left in a track's header reach the session's packet store.
     nonisolated(unsafe) var subtitleHeaderEventSink: (@Sendable ([TrackInfo]) -> Void)?
+    /// AE#1480: a load positions its demuxer at this source time, stated before it does.
+    var onInitialReposition: ((Double) -> Void)?
 
     /// #112 rework: embedded subtitle stream indices + time bases, captured at load before the
     /// demux loop starts (the SW host applies no stream discard, so these packets already flow).

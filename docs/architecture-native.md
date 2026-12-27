@@ -1004,6 +1004,7 @@ A run re-aimed just after it harvested a set leaves that set's own clear on the 
 
 - The forward prefetcher reports its own read position.
 - The pump's run begins where the producer opens or restarts, and reaches at least the playhead, since playback is rendering there.
+- On the software path that run begins at the load's start position and at every seek. The load states its start before the clock does (AE#1480). A track selected during the load otherwise opened the run at 0, and the next tick counted the whole film in front of the resume point as read.
 - A set whose ground up to the playhead is not covered cannot claim the landing (`landingWithheld=` on the delivery line), and the pass ends on the next authored set as it would have anyway.
 - A store nobody reports to has no ledger to ask (`harvestReadCheck()` is nil), so a path without coverage notes behaves exactly as it did: the landing is not withheld and holes are read from harvest order.
 

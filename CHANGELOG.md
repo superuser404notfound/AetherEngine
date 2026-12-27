@@ -35,6 +35,12 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **Subtitles come back after a seek to before the resume point on the software path (AE#1480, reported and analysed by
+  @SuperHangman).** With a text track selected while a resumed film was still loading, a later seek to in front of the
+  resume point showed no lines until the first one the session had already stored, 27 s in the report. The engine had
+  noted everything before the resume point as read. See
+  [architecture-native.md](docs/architecture-native.md#the-landing-after-a-seek-416). Covered by
+  `Issue1480SoftwareStartAnchorTests`.
 - **A live channel joined just before its timestamps wrap no longer stands still at the start (#1478, by @playovahq).** FFmpeg
   gives an MPEG-TS joined within 60 s of the 33-bit wrap negative timestamps. On the software path the clock started at
   zero and waited until the broadcast got there, up to a minute. It now starts on the first sample. See
