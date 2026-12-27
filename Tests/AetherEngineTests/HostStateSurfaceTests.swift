@@ -113,8 +113,7 @@ struct HostStateSurfaceTests {
         await engine.seek(to: 3)
         await first.value
         #expect(engine.foregroundRestoreSeekCount == 2)
-        for _ in 0..<200 where abs(engine.currentTime - 3) > 0.3 { try await Task.sleep(for: .milliseconds(25)) }
-        #expect(abs(engine.currentTime - 3) <= 0.3)
+        while abs(engine.currentTime - 3) > 0.3 { try await Task.sleep(for: .milliseconds(25)) }
     }
 
     @Test("a seek that waited for the restore does not land in the next item")

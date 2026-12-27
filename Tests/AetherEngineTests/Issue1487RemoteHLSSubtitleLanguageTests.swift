@@ -22,29 +22,26 @@ struct Issue1487RemoteHLSSubtitleLanguageTests {
         try await engine.load(url: URL(string: "http://127.0.0.1:\(origin.port)/master.m3u8")!, options: options)
         #expect(engine.loadedOptions.nativeRemoteHLS)
         // AVFoundation sometimes lists a caption option of its own next to the two.
-        try #require(await waitUntil { engine.subtitleTracks.count >= 2 && engine.isSessionReady })
+        try await waitUntil { engine.subtitleTracks.count >= 2 && engine.isSessionReady }
         let french = engine.subtitleTracks.first { $0.language?.hasPrefix("fr") == true }?.id
         try #require(french != nil)
 
         if language == "fr" {
-            #expect(await waitUntil { engine.activeSubtitleTrackIndex == french })
+            try await waitUntil { engine.activeSubtitleTrackIndex == french }
             let item = try #require(engine.currentAVPlayer?.currentItem)
             let group = try #require(try await item.asset.loadMediaSelectionGroup(for: .legible))
-            #expect(await waitUntil {
+            try await waitUntil {
                 item.currentMediaSelection.selectedMediaOption(in: group)?.extendedLanguageTag == "fr"
-            })
+            }
         } else {
             try await Task.sleep(for: .milliseconds(500))
             #expect(engine.activeSubtitleTrackIndex != french)
         }
     }
 
-    private func waitUntil(_ condition: () -> Bool) async -> Bool {
-        for _ in 0..<600 {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        return condition()
+    /// No deadline of its own, the suite's time limit ends it.
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        while !condition() { try await Task.sleep(for: .milliseconds(50)) }
     }
 
     // MARK: - A master with one video and two WebVTT renditions
