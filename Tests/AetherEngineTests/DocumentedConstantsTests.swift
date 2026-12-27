@@ -589,9 +589,9 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(AudioLookaheadPolicy.steadyAfterHoldSeconds, 30)
         XCTAssertEqual(AudioLookaheadPolicy.liveStartLead(9), 2)
         let docs = try documentation()
-        assertDocumented("shows its first picture (`startPictureSeconds`, 0.04 s of clock)", docs)
+        assertDocumented("shows the first picture (`startPictureSeconds`, 0.04 s of clock)", docs)
         assertDocumented("`startHoldWindowSeconds` (1 s) after the first picture", docs)
-        assertDocumented("within `steadyAfterHoldSeconds` (30 s) of the one before it", docs)
+        assertDocumented("within `steadyAfterHoldSeconds` (30 s) of the end of the one before it", docs)
     }
 
     private func documentation() throws -> String {

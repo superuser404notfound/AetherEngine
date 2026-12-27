@@ -171,11 +171,19 @@ enum AudioLookaheadPolicy {
     /// A start that had the lead, or that found the source with packets queued for
     /// `startHoldWindowSeconds`, plays on without one.
     static func liveStartHold(
-        startLeadSeconds: Double, lead: Double, firstVideoPTS: Double, clockSeconds: Double
+        startLeadSeconds: Double, lead: Double, firstPicturePTS: Double, clockSeconds: Double
     ) -> LiveStartHold {
-        let shown = clockSeconds - firstVideoPTS
+        let shown = clockSeconds - firstPicturePTS
         guard shown >= startPictureSeconds else { return .wait }
         return lead >= startLeadSeconds || shown > startHoldWindowSeconds ? .over : .hold
+    }
+
+    /// The PTS `liveStartHold` measures from, given the one so far (NaN before it) and the PTS of the video
+    /// packet just read. A live source is joined between two keyframes as a rule. The video in front of the
+    /// first one never becomes a picture, and counting from it would end the hold before it began, or stop
+    /// the clock on a black screen.
+    static func firstPicture(_ mark: Double, videoRead: Double, awaitsKeyframe: Bool) -> Double {
+        mark.isNaN && !awaitsKeyframe ? videoRead : mark
     }
 
     static let startHoldWindowSeconds = 1.0

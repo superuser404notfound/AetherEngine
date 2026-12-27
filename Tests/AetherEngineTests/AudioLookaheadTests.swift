@@ -242,7 +242,7 @@ struct AudioLookaheadStateTests {
     func liveStartHold() {
         func start(lead: Double, first: Double, clock: Double) -> AudioLookaheadPolicy.LiveStartHold {
             AudioLookaheadPolicy.liveStartHold(
-                startLeadSeconds: 0.8, lead: lead, firstVideoPTS: first, clockSeconds: clock)
+                startLeadSeconds: 0.8, lead: lead, firstPicturePTS: first, clockSeconds: clock)
         }
         #expect(start(lead: 0.4, first: .nan, clock: 11) == .wait)
         #expect(start(lead: 0.4, first: 10, clock: 10.01) == .wait)
@@ -258,6 +258,24 @@ struct AudioLookaheadStateTests {
         #expect(action(false, lead: 0.9) == .none)
         #expect(action(true, lead: 0.7) == .none)
         #expect(action(true, lead: 0.85) == .resume)
+    }
+
+    @Test("a join between two keyframes is held on the keyframe's picture, not on the video in front of it")
+    func firstPictureIsTheKeyframe() {
+        var mark = Double.nan
+        for pts in [10.0, 10.04, 12.4] {
+            mark = AudioLookaheadPolicy.firstPicture(mark, videoRead: pts, awaitsKeyframe: true)
+        }
+        #expect(mark.isNaN)
+        mark = AudioLookaheadPolicy.firstPicture(mark, videoRead: 12.5, awaitsKeyframe: false)
+        mark = AudioLookaheadPolicy.firstPicture(mark, videoRead: 12.42, awaitsKeyframe: false)
+        #expect(mark == 12.5)
+        func start(clock: Double) -> AudioLookaheadPolicy.LiveStartHold {
+            AudioLookaheadPolicy.liveStartHold(
+                startLeadSeconds: 0.8, lead: 0.3, firstPicturePTS: mark, clockSeconds: clock)
+        }
+        #expect(start(clock: 12.48) == .wait)
+        #expect(start(clock: 12.55) == .hold)
     }
 
     @Test("a host play during the start hold does not cut it short of the lead asked for")

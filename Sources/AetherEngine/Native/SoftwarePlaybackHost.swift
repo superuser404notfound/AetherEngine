@@ -4985,8 +4985,9 @@ final class SoftwarePlaybackHost {
         var lastReadVideoAnySec = Double.nan
         /// The newest video PTS read since the last seek or live start.
         var newestReadVideoPtsSec = Double.nan
-        /// The first video PTS the session read, for the start hold.
-        var firstReadVideoPtsSec = Double.nan
+        /// The PTS of the first picture the join can show, for the start hold. Video read in front of the
+        /// join's first keyframe does not count.
+        var firstPicturePtsSec = Double.nan
         /// `newestReadVideoPtsSec` when audio was last fed: what lies past it was read without audio.
         /// Audio on an unconfirmed fold does not count, since it may still belong to the far end of a hole.
         var videoPtsAtLastAudioSec = Double.nan
@@ -5121,6 +5122,7 @@ final class SoftwarePlaybackHost {
         func releaseRebufferHold(_ why: String) {
             guard rebuffering else { return }
             rebuffering = false
+            if heldStartLead == nil, let aOut = audioOutput { lastUnderrunHoldEndSec = aOut.currentTimeSeconds }
             audioOutput?.setRate(currentRate())
             noteRebuffering(false)
             EngineLog.emit("[SWHost] releasing rebuffer hold: \(why)", category: .swPlayback)
@@ -5342,7 +5344,7 @@ final class SoftwarePlaybackHost {
                     heldStartLead = nil
                     if let startLead = pendingStartLead {
                         switch AudioLookaheadPolicy.liveStartHold(
-                            startLeadSeconds: startLead, lead: lead, firstVideoPTS: firstReadVideoPtsSec,
+                            startLeadSeconds: startLead, lead: lead, firstPicturePTS: firstPicturePtsSec,
                             clockSeconds: aOut.currentTimeSeconds) {
                         case .wait: heldStartLead = startLead
                         case .hold:
@@ -5898,7 +5900,9 @@ final class SoftwarePlaybackHost {
                     if readTs != Int64.min, videoTimeBaseSeconds > 0 {
                         lastReadVideoAnySec = Double(readTs) * videoTimeBaseSeconds
                         if packet.pointee.pts != Int64.min {
-                            if firstReadVideoPtsSec.isNaN { firstReadVideoPtsSec = lastReadVideoAnySec }
+                            firstPicturePtsSec = AudioLookaheadPolicy.firstPicture(
+                                firstPicturePtsSec, videoRead: lastReadVideoAnySec,
+                                awaitsKeyframe: liveJoinAwaitsKeyframe)
                             let previousVideoPtsSec = newestReadVideoPtsSec
                             newestReadVideoPtsSec = newestReadVideoPtsSec.isNaN
                                 ? lastReadVideoAnySec : max(newestReadVideoPtsSec, lastReadVideoAnySec)
