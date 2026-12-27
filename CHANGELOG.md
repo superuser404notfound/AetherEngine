@@ -30,6 +30,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **The engine can restore a released video session itself (AE#1486, asked for by @jihongboo).** Opt in with
   `automaticallyRestoresForegroundVideo`. `$needsForegroundVideoRestore` is published for hosts that do it themselves. See
   [api.md › Letting the engine restore the video](docs/api.md#letting-the-engine-restore-the-video).
+- **A live channel can start with some sound in reserve (by @playovahq).** On the software path without a DVR window, a
+  source that delivers in real time never adds to the lead it starts with, so each delivery a few tenths of a second late
+  cost a pause of 2 s. `LoadOptions.liveStartAudioLeadSeconds` holds the first picture until that much audio stands ahead.
+  Off by default. See [architecture-software.md](docs/architecture-software.md#live-sources-on-the-software-host).
 - **`setNowPlayingMetadata(_:)` stages the Now Playing card from a `MediaMetadata` (AE#1488, asked for by @jihongboo).** The
   cover is decoded off the main thread.
 

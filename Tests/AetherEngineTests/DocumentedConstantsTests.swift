@@ -583,6 +583,17 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("at least `missingAudioSeconds` (1 s) of video has been read since audio was last fed", docs)
     }
 
+    func testLiveStartLeadMatchesDocumentation() throws {
+        XCTAssertEqual(AudioLookaheadPolicy.startPictureSeconds, 0.04)
+        XCTAssertEqual(AudioLookaheadPolicy.startHoldWindowSeconds, 1)
+        XCTAssertEqual(AudioLookaheadPolicy.steadyAfterHoldSeconds, 30)
+        XCTAssertEqual(AudioLookaheadPolicy.liveStartLead(9), 2)
+        let docs = try documentation()
+        assertDocumented("shows its first picture (`startPictureSeconds`, 0.04 s of clock)", docs)
+        assertDocumented("`startHoldWindowSeconds` (1 s) after the first picture", docs)
+        assertDocumented("within `steadyAfterHoldSeconds` (30 s) of the one before it", docs)
+    }
+
     private func documentation() throws -> String {
         let root = Self.repoRoot
         guard let readme = try? String(contentsOf: root.appendingPathComponent("README.md"), encoding: .utf8),
