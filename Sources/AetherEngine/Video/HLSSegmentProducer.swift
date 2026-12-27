@@ -3555,6 +3555,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
         shortJumpLookaheadError = nil
     }
 
+    /// Audit SEG-104 for the read-ahead of `otherStreamMakesShortJump`: it can park on the network too, and a stop
+    /// that landed meanwhile means the session has replaced this pump. The packet that jumped is not its to act on.
+    private func stoppedDuringReadAhead(jumpSeconds: Double) -> Bool {
+        LiveShortJumpCheck.isShortJump(jumpSeconds) && checkShouldStop()
+    }
+
     /// Whether the other stream makes the forward jump of `jumpSeconds` this stream just made
     /// (`LiveShortJumpCheck`). The pump cannot take a rebase back once it has written the packet, so
     /// the answer is read ahead: the packets stay queued and reach the pump in their order.
@@ -4586,9 +4592,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     let thresholdTicks = sourceVideoTbSeconds > 0
                         ? Int64(thresholdSeconds / sourceVideoTbSeconds)
                         : Int64.max
-                    if abs(jumpTicks) >= thresholdTicks
+                    let isSeam = abs(jumpTicks) >= thresholdTicks
                         || (jumpTicks > 0 && otherStreamMakesShortJump(Double(jumpTicks) * sourceVideoTbSeconds,
-                                                                       isVideo: true)) {
+                                                                       isVideo: true))
+                    if stoppedDuringReadAhead(jumpSeconds: Double(jumpTicks) * sourceVideoTbSeconds) {
+                        exitReason = .stopRequested
+                        break readLoop
+                    }
+                    if isSeam {
                         if isSourceReplay(newDts: packet.pointee.dts,
                                           jumpTicks: jumpTicks,
                                           firstSeenDts: firstSeenVideoSourceDts,
@@ -4674,10 +4685,15 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     let thresholdTicks = tb.num > 0
                         ? Int64(thresholdSeconds * Double(tb.den) / Double(tb.num))
                         : Int64.max
-                    if abs(jumpTicks) >= thresholdTicks
+                    let isSeam = abs(jumpTicks) >= thresholdTicks
                         || (jumpTicks > 0 && tb.den > 0
                             && otherStreamMakesShortJump(Double(jumpTicks) * Double(tb.num) / Double(tb.den),
-                                                         isVideo: false)) {
+                                                         isVideo: false))
+                    if tb.den > 0, stoppedDuringReadAhead(jumpSeconds: Double(jumpTicks) * Double(tb.num) / Double(tb.den)) {
+                        exitReason = .stopRequested
+                        break readLoop
+                    }
+                    if isSeam {
                         if isSourceReplay(newDts: packet.pointee.dts,
                                           jumpTicks: jumpTicks,
                                           firstSeenDts: firstSeenAudioSourceDts,
