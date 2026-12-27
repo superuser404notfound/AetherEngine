@@ -1322,6 +1322,7 @@ After a reconnect a live source often re-sends media the engine already has. On 
 - A short unmatched run that includes the first packet of either track is quarantined, within a bounded source-time interval and a bounded unmatched-packet count per track.
 - Before any exact match on a track, the first unmatched timestamp anchors that bound.
 - Untimed packets stay under the producer's overall byte/packet limits and the source watchdog.
+- A damaged picture at the end of a program is let go when the next program starts on a lower clock. Held across that step, it gave the next overlap an end in the old program's time, and every packet was held until the clock came by there again.
 - Later exact matches, or crossing that track's old frontier, complete the interval. Discarding a candidate with gaps also requires distinct matching timestamps on every participating track.
 - Prolonged divergence, EOF, a read failure, or the scan limits still interrupt a confirmed prefix without forwarding it.
 - A short unconfirmed programme boundary keeps normal discontinuity handling.

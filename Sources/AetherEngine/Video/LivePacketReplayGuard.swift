@@ -230,8 +230,12 @@ struct LivePacketReplayGuard {
                     // damaged one. Admit that picture/audio now; only hold the video boundary.
                     // A clean outgoing straggler is not proof of fresh source progression.
                     // Cover two frame intervals on sparse video without an unbounded scan.
+                    // A picture far behind it that was never seen before is the next program on a clock that
+                    // starts lower. Kept across that, the boundary gave the next overlap an end in the
+                    // old program's time, and every packet was held until the clock came by there again.
                     if (signature.stream == .video
-                        && sourceSeconds - boundary.sourceSeconds > boundary.maximumSeconds + timeBaseSeconds)
+                        && (sourceSeconds - boundary.sourceSeconds > boundary.maximumSeconds + timeBaseSeconds
+                            || boundary.sourceSeconds - sourceSeconds >= Self.backwardTriggerSeconds))
                         || boundary.packets >= Self.maximumUnmatchedPackets {
                         damagedBoundary = nil
                         return Decision(drop: false, event: .damagedBoundaryForwarded)

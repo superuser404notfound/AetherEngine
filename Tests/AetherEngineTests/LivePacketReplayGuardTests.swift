@@ -634,4 +634,43 @@ final class LivePacketReplayGuardTests: XCTestCase {
         XCTAssertTrue(events.contains(.mismatch(videoPackets: 0, audioPackets: 0)))
         XCTAssertNil(guard_.confirmedPrefix)
     }
+
+    /// A damaged picture at the end of a program is not held into the next one on a lower clock.
+    func testDamagedEndOfAProgramIsNotHeldIntoTheNext() {
+        var guardState = LivePacketReplayGuard()
+        var video = Int64.min, audio = Int64.min
+        func signature(_ stream: LivePacketReplayGuard.Stream, _ seconds: Double, _ media: UInt8) -> LivePacketReplayGuard.Signature {
+            let ticks = Int64((seconds * 90_000).rounded())
+            return [media, UInt8(truncatingIfNeeded: ticks / 900), UInt8(truncatingIfNeeded: ticks / 230_400)].withUnsafeBytes {
+                LivePacketReplayGuard.Signature(stream: stream, dts: ticks, pts: ticks, payload: $0)
+            }
+        }
+        func feed(_ stream: LivePacketReplayGuard.Stream, _ seconds: Double, _ media: UInt8, damaged: Bool = false) -> LivePacketReplayGuard.Decision {
+            let packet = signature(stream, seconds, media)
+            let decision = guardState.inspect(packet, sourceSeconds: seconds, timeBaseSeconds: 1.0 / 90_000, videoFrontier: video,
+                                              audioFrontier: audio, hasAudio: true, isCorrupt: damaged)
+            if !decision.drop, !decision.holdDamagedBoundary, !guardState.isDroppingReplay {
+                guardState.record(packet, sourceSeconds: seconds)
+                if stream == .video { video = packet.dts } else { audio = packet.dts }
+            }
+            return decision
+        }
+        for index in 0..<250 {
+            _ = feed(.video, 300 + Double(index) * 0.04, 1)
+            _ = feed(.audio, 300 + Double(index) * 0.04, 1)
+        }
+        XCTAssertTrue(feed(.video, 310, 1, damaged: true).holdDamagedBoundary)
+        XCTAssertTrue(feed(.video, 310.04, 1).holdDamagedBoundary)
+        // The next program starts at 1.4 s, and its connection resumes 4 s back after 10 s.
+        for index in 0..<250 {
+            _ = feed(.video, 1.4 + Double(index) * 0.04, 2)
+            _ = feed(.audio, 1.4 + Double(index) * 0.04, 2)
+        }
+        XCTAssertFalse(guardState.isHoldingDamagedBoundary)
+        for index in 150..<260 {
+            _ = feed(.video, 1.4 + Double(index) * 0.04, 2)
+            _ = feed(.audio, 1.4 + Double(index) * 0.04, 2)
+        }
+        XCTAssertFalse(guardState.isDroppingReplay)
+    }
 }

@@ -178,6 +178,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   timestamps. The replay guard read that as the source sending itself again and held every packet while it waited for
   the picture to match, which new pictures never do. The session stood still for minutes. The guard now ends such a
   scan once the picture has run on with nothing repeated.
+- **A live channel no longer stops at the first reconnect after a program that ended in a damaged picture.** When the
+  next program started on a lower clock, the replay guard kept that picture on hold. After the next reconnect it waited
+  for the old program's end time to come by again, held every packet, and ended the session when its limit was reached.
 - **A connection that resumes in the past is no longer shown twice when the sound is bridged (native path).** When a live
   connection ends and the next one starts some seconds back with the same packets, a guard removes what was already
   played. The native path left it out for sound it has to decode and encode again (MPEG-1 Layer II, HE-AAC in ADTS), took
