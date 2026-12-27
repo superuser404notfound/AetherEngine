@@ -5741,6 +5741,8 @@ final class SoftwarePlaybackHost {
                         ? Double(packet.pointee.pts) * videoTimeBaseSeconds : Double.nan
                     liveJoinKeyframePts = keyPts
                     if liveJoinDroppedPackets > 0 {
+                        // Not before: during the wait the fold tells a jump of the source from a long wait.
+                        timelineFold.startAudioAgain()
                         EngineLog.emit(
                             "[SWHost] live join starts on the first keyframe: dropped \(liveJoinDroppedPackets) audio "
                             + "packets (\(String(format: "%.2f", keyPts - liveJoinFirstDroppedPts))s) before it, "
@@ -5760,7 +5762,6 @@ final class SoftwarePlaybackHost {
                         waited: now - (liveJoinDropStartedAt ?? now),
                         droppedSpanSeconds: pts - liveJoinFirstDroppedPts) {
                         liveJoinDroppedPackets += 1
-                        timelineFold.startAudioAgain()
                         av_packet_unref(packet)
                         av_packet_free_safe(packet)
                         return true

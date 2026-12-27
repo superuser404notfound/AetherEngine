@@ -372,6 +372,22 @@ struct LiveTimelineFoldTests {
         #expect(offsetAfterTheHole(forgets: true) == 0)
     }
 
+    @Test("a jump of both streams before the keyframe stays folded when the dropped audio is forgotten at it")
+    func jumpBeforeTheKeyframeSurvives() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for t in [10, 10.04, 10.08] {
+            fold.observe(.audio, rawSeconds: t)
+            fold.observe(.video, rawSeconds: t)
+        }
+        fold.observe(.audio, rawSeconds: 90_000)
+        #expect(fold.offsetSeconds(for: .audio) > 89_000)
+        fold.observe(.video, rawSeconds: 90_000.05)
+        fold.startAudioAgain()
+        fold.observe(.audio, rawSeconds: 90_000.1)
+        #expect(fold.offsetSeconds(for: .video) > 89_000)
+        #expect(fold.offsetSeconds(for: .audio) == fold.offsetSeconds(for: .video))
+    }
+
     @Test("audio that starts again takes the offset the video has folded onto")
     func startedAgainAudioFollowsTheVideo() {
         var fold = LiveTimelineFold(foldsShortForwardJumps: true)
