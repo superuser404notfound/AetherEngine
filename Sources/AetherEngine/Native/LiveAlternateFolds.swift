@@ -13,6 +13,13 @@ struct LiveAlternateFolds {
         folds = Dictionary(uniqueKeysWithValues: streams.map { ($0, LiveTimelineFold(foldsShortForwardJumps: true)) })
     }
 
+    var ignoresShortBackwardSteps = false {
+        didSet {
+            guard ignoresShortBackwardSteps != oldValue else { return }
+            for stream in Array(folds.keys) { folds[stream]?.ignoresShortBackwardSteps = ignoresShortBackwardSteps }
+        }
+    }
+
     mutating func observeVideo(rawSeconds: Double) {
         for stream in folds.keys { folds[stream]?.observe(.video, rawSeconds: rawSeconds) }
     }
@@ -26,6 +33,7 @@ struct LiveAlternateFolds {
     /// A packet across a jump the others have not reached keeps the track's own fold.
     mutating func offsetSeconds(for stream: Int32, rawSeconds: Double, playing: LiveTimelineFold) -> Double {
         var fold = folds[stream] ?? LiveTimelineFold(foldsShortForwardJumps: true)
+        fold.ignoresShortBackwardSteps = ignoresShortBackwardSteps
         defer { folds[stream] = fold }
         fold.observe(.audio, rawSeconds: rawSeconds)
         let own = fold.offsetSeconds(for: .audio)

@@ -518,6 +518,24 @@ struct LiveTimelineFoldTests {
         #expect(!seam(to: 63.04, takenBack: true).flushesDecoders(lastDamagedVideoSeconds: 59.96))
     }
 
+    @Test("a step back behind a new connection is not folded")
+    func stepBackBehindANewConnection() {
+        for isRecent in [false, true] {
+            var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+            for index in 0..<200 {
+                fold.observe(.video, rawSeconds: 100 + Double(index) * 0.04)
+                fold.observe(.audio, rawSeconds: 100 + Double(index) * 0.04)
+            }
+            fold.ignoresShortBackwardSteps = isRecent
+            for index in 0..<100 {
+                fold.observe(.video, rawSeconds: 102 + Double(index) * 0.04)
+                fold.observe(.audio, rawSeconds: 102 + Double(index) * 0.04)
+            }
+            #expect((abs(fold.offsetSeconds(for: .video)) < 0.01) == isRecent)
+            #expect((abs(fold.offsetSeconds(for: .audio)) < 0.01) == isRecent)
+        }
+    }
+
     @Test("audio behind a hole is on an unconfirmed fold until the video has played past it")
     func audioBehindAHoleIsProvisional() {
         var fold = LiveTimelineFold(foldsShortForwardJumps: true)

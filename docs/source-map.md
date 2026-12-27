@@ -697,6 +697,7 @@ Notes:
 | `LiveProgramReplayFilter.swift` | Drops what a new live connection sends again from the program before a clock restart, the second restart included. |
 | `LiveReplayPacketReader.swift` | Demux-thread admission through that guard, before clock folding, recording and DVR storage. |
 | `LiveFoldAxis.swift` | Maps a session position to the source's own timestamps across short live jumps, for the recording lookback. |
+| `LiveReplayContext.swift` | What the software live path's replay admission and its read loops tell each other: the played audio stream and the last new connection. |
 | `LiveTimelineFold.swift` | AE#1053: the software path's timestamp-jump fold, per stream, with the second stream of a splice adopting the first one's offset, also when the two cross it apart. |
 | `LiveReadHead.swift` | AE#936: how far and how fast the cutter reads into the open live segment, for the fastZap grace and the connect-backlog hold of a live join. |
 | `LiveDVRLimits.swift` | `LiveDVRLimits`: caller-selected DVR retention (window, bytes, free-space floor), and its policy. |

@@ -86,6 +86,9 @@ struct LiveTimelineFold: Sendable {
     static let denseIntervalSeconds = 1.0
 
     let foldsShortForwardJumps: Bool
+    /// Set while a new connection may be sending again what was played. Its step back is no step of the clock, and
+    /// folded it would show those seconds twice. Unfolded they are late and dropped.
+    var ignoresShortBackwardSteps = false
 
     init(foldsShortForwardJumps: Bool = false) {
         self.foldsShortForwardJumps = foldsShortForwardJumps
@@ -298,7 +301,7 @@ struct LiveTimelineFold: Sendable {
             return Seam(stream: stream == .video ? .audio : .video, previousSeconds: pending.jumpedFrom,
                         rawSeconds: pending.resumedAt, offsetSeconds: other.offset, adopted: false, takenBack: true)
         }
-        guard Self.isShortJump(delta), track.pending == nil,
+        guard Self.isShortJump(delta), !(ignoresShortBackwardSteps && delta < 0), track.pending == nil,
               track.interval > 0, track.interval < Self.denseIntervalSeconds else { return nil }
         track.short = ShortFold(jumpedFrom: track.previousRaw, resumedAt: rawSeconds, offsetBefore: track.offset,
                                 otherRawAtSeam: other.previousRaw, spacing: track.spacing, provisional: true)
