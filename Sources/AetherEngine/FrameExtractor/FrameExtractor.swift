@@ -177,6 +177,14 @@ public actor FrameExtractor: StillSource {
                   yieldWhile: yieldWhile)
     }
 
+    /// An extractor on a URL the host chose, which shares the session's bytes while that is the loaded one.
+    init(url: URL, httpHeaders: [String: String], sessionByteStores: SessionByteStoreLookup,
+         yieldWhile: (@Sendable () -> Bool)?) {
+        self.init(context: FrameDecodeContext(url: url, httpHeaders: httpHeaders,
+                                              sessionByteStores: sessionByteStores),
+                  yieldWhile: yieldWhile)
+    }
+
     /// AE#792: an extractor over the session's own source, whose requests follow
     /// `updateRequestHeaders(_:)` like the session's other readers.
     init(url: URL, requestHeaderStore: RequestHeaderStore, selectTitleID: Int?,

@@ -32,6 +32,7 @@ extension AetherEngine {
         let store = SourceByteStore.forSession(url: url, memoryBudgetBytes: options.sourceByteStoreMemoryBytes)
         if Self.sideReadersReadStoreOnly(options) { store.forbidSideFetches() }
         sourceByteStore = store
+        sessionByteStores.set(store, for: url)
     }
 
     /// An origin that takes one request by contract: the playback reader's request is the only one, and
@@ -60,9 +61,26 @@ extension AetherEngine {
         store.end(keepsSideFetchBan: keepsSideFetchBan)
         if keepsSideFetchBan { sourceByteStoreEndedByFailure = store }
         sourceByteStore = nil
+        sessionByteStores.clear()
         guard keepsSharing, let url = loadedURL else { return }
         makeSourceByteStoreIfShared(url: url, options: loadedOptions)
         if storeOnly { sourceByteStore?.forbidSideFetches() }
+    }
+}
+
+/// Where an extractor on a host-chosen URL finds the session's store. It asks at every open, off the
+/// main actor, because a host builds its extractor before `load()` makes the store.
+final class SessionByteStoreLookup: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: (url: URL, store: SourceByteStore)?
+
+    func set(_ store: SourceByteStore, for url: URL) { lock.withLock { current = (url, store) } }
+    func clear() { lock.withLock { current = nil } }
+
+    /// The running session's store when `url` is the URL it loaded, byte for byte. Another URL may be
+    /// another file (the original beside a transcode), whose length would turn the store off.
+    func store(for url: URL) -> SourceByteStore? {
+        lock.withLock { current?.url.absoluteString == url.absoluteString ? current?.store : nil }
     }
 }
 

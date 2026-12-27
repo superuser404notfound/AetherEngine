@@ -39,6 +39,8 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// Shared source bytes: the session's store, for an extractor over the session's own
     /// URL. Keyframes the session already fetched are store hits. Nil for every other extractor.
     private let sourceByteStore: SourceByteStore?
+    /// For an extractor on a URL the host chose: asked at every open for the store of that URL.
+    private let sessionByteStores: SessionByteStoreLookup?
     /// Keeps the HDR tone-map graph between stills. A context makes its own and frees the graph in
     /// `close()`; one handed in at init is shared with other contexts and outlives this one.
     private let toneMapper: HDRToneMapper
@@ -177,9 +179,11 @@ final class FrameDecodeContext: @unchecked Sendable {
 
     init(url: URL, httpHeaders: [String: String], selectTitleID: Int? = nil,
          allowsHardwareDecode: Bool = false, requestHeaderStore: RequestHeaderStore? = nil,
-         decryption: ClearKeyDecryption? = nil, sourceByteStore: SourceByteStore? = nil) {
+         decryption: ClearKeyDecryption? = nil, sourceByteStore: SourceByteStore? = nil,
+         sessionByteStores: SessionByteStoreLookup? = nil) {
         self.url = url
         self.sourceByteStore = sourceByteStore
+        self.sessionByteStores = sessionByteStores
         self.openedHTTPHeaders = httpHeaders
         self.requestHeaderStore = requestHeaderStore
         self.reader = nil
@@ -200,6 +204,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         self.openedHTTPHeaders = [:]
         self.requestHeaderStore = nil
         self.sourceByteStore = nil
+        self.sessionByteStores = nil
         self.reader = reader
         self.formatHint = formatHint
         self.selectTitleID = selectTitleID
@@ -337,7 +342,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         } else {
             try demuxer.open(url: url, extraHeaders: httpHeaders,
                              profile: profile.withRequestHeaders(requestHeaderStore)
-                                .withSourceByteStore(sourceByteStore),
+                                .withSourceByteStore(sourceByteStore ?? sessionByteStores?.store(for: url)),
                              selectTitleID: selectTitleID)
         }
         self.demuxer = demuxer

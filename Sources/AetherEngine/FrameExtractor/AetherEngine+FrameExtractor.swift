@@ -137,8 +137,12 @@ extension AetherEngine {
     /// file even while playback runs a different representation (e.g. a transcode), so the
     /// extraction URL cannot be derived from the loaded one. The yield coupling is the same
     /// as `makeFrameExtractor()`: the extractor's link traffic defers to a starved pipeline.
+    ///
+    /// While `url` is exactly the URL the session loaded, the extractor reads the bytes that session
+    /// shares (`LoadOptions.sharesSourceBytes`), also when it was built before the load.
     public func makeFrameExtractor(url: URL, httpHeaders: [String: String] = [:]) -> FrameExtractor {
-        FrameExtractor(url: url, httpHeaders: httpHeaders, yieldWhile: sessionYieldSignal())
+        FrameExtractor(url: url, httpHeaders: httpHeaders, sessionByteStores: sessionByteStores,
+                       yieldWhile: sessionYieldSignal())
     }
 
     /// Starvation signal for session-coupled extractors. Reads live state at call time (the

@@ -3540,6 +3540,8 @@ public final class AetherEngine: ObservableObject {
     /// reader, the subtitle forward prefetcher and every reopen. Made per load by
     /// `makeSourceByteStoreIfShared`, kept across restarts and reloads, ended by `endSourceByteStore`.
     var sourceByteStore: SourceByteStore?
+    /// `sourceByteStore` by URL, for `makeFrameExtractor(url:httpHeaders:)`.
+    let sessionByteStores = SessionByteStoreLookup()
     /// A store `publishError` ended with its side-fetch ban kept. The next teardown lifts the ban, so
     /// an extractor the host kept reads the origin again once the failed readers are gone.
     var sourceByteStoreEndedByFailure: SourceByteStore?
