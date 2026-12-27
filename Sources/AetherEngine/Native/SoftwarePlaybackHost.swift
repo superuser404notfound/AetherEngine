@@ -891,6 +891,8 @@ final class SoftwarePlaybackHost {
     /// Whether the live source says its connect burst has landed (`LiveIngestSourceInfo.joinIsSpent`).
     /// Set by the engine before `load()`; nil for a source that cannot tell.
     nonisolated(unsafe) var liveJoinBurstLanded: (@Sendable () -> Bool)?
+    /// `LoadOptions.liveStartAudioLeadSeconds`. Set by the engine before `load()`.
+    nonisolated(unsafe) var liveStartAudioLeadSeconds: Double?
 
     /// AE#813: how far behind the newest media this live session holds. A source with no unit of its
     /// own (raw MPEG-TS) takes the one its arrivals show (`LiveBurstCadenceMeter`).
@@ -4020,6 +4022,7 @@ final class SoftwarePlaybackHost {
         let diag = demuxDiag
         let keyframeLedger = keyframeLedger
         let directLiveSource = directLiveReadAhead
+        let liveStartLeadSeconds = AudioLookaheadPolicy.liveStartLead(liveStartAudioLeadSeconds)
         let readGateBudget = SoftwareReadGateBudget(
             audioReadLeadSeconds: dem.dashInterleaveLeadSeconds,
             videoSubsegmentSeconds: dem.dashVideoSubsegmentSeconds,
@@ -4055,6 +4058,7 @@ final class SoftwarePlaybackHost {
                 demuxer: dem,
                 readAhead: readAhead,
                 directLiveSource: directLiveSource,
+                liveStartLeadSeconds: liveStartLeadSeconds,
                 videoDecoder: vDec,
                 framePipeline: frames,
                 videoStreamIndex: vIdx,
@@ -4832,6 +4836,7 @@ final class SoftwarePlaybackHost {
         demuxer: Demuxer,
         readAhead: SoftwarePacketReadAhead?,
         directLiveSource: DirectLiveAudioReadAhead?,
+        liveStartLeadSeconds: Double?,
         videoDecoder: any VideoDecodingPipeline,
         framePipeline: PipelinedFrameStage?,
         videoStreamIndex: Int32,
@@ -4980,9 +4985,19 @@ final class SoftwarePlaybackHost {
         var lastReadVideoAnySec = Double.nan
         /// The newest video PTS read since the last seek or live start.
         var newestReadVideoPtsSec = Double.nan
+        /// The PTS of the first picture the join can show, for the start hold. Video read in front of the
+        /// join's first keyframe does not count.
+        var firstPicturePtsSec = Double.nan
         /// `newestReadVideoPtsSec` when audio was last fed: what lies past it was read without audio.
         /// Audio on an unconfirmed fold does not count, since it may still belong to the far end of a hole.
         var videoPtsAtLastAudioSec = Double.nan
+        /// `LoadOptions.liveStartAudioLeadSeconds` while the start may still be held, and the lead the
+        /// running hold resumes at.
+        var pendingStartLead = directLiveSource == nil ? nil : liveStartLeadSeconds
+        var holdResumeLead = AudioLookaheadPolicy.rebufferResumeLeadSeconds
+        let liveUnderrunStartLead = pendingStartLead
+        var heldStartLead: Double?
+        var lastUnderrunHoldEndSec = Double.nan
         var terminalGeneration = SoftwareTerminalGeneration()
         var lastEnqueuedAudioPtsSec = Double.nan
         var rebuffering = false
@@ -5107,6 +5122,7 @@ final class SoftwarePlaybackHost {
         func releaseRebufferHold(_ why: String) {
             guard rebuffering else { return }
             rebuffering = false
+            if heldStartLead == nil, let aOut = audioOutput { lastUnderrunHoldEndSec = aOut.currentTimeSeconds }
             audioOutput?.setRate(currentRate())
             noteRebuffering(false)
             EngineLog.emit("[SWHost] releasing rebuffer hold: \(why)", category: .swPlayback)
@@ -5320,6 +5336,26 @@ final class SoftwarePlaybackHost {
             if let directLiveSource {
                 // AE#1121: this route has a queue to read dryness off, so it needs no pause arm.
                 guard isPlaying() || rebuffering else { return }
+                var pauseLead = AudioLookaheadPolicy.underrunPauseLeadSeconds
+                if !rebuffering {
+                    holdResumeLead = AudioLookaheadPolicy.underrunResumeLead(
+                        startLeadSeconds: liveUnderrunStartLead,
+                        secondsSinceHold: aOut.currentTimeSeconds - lastUnderrunHoldEndSec)
+                    heldStartLead = nil
+                    if let startLead = pendingStartLead {
+                        switch AudioLookaheadPolicy.liveStartHold(
+                            startLeadSeconds: startLead, lead: lead, firstPicturePTS: firstPicturePtsSec,
+                            clockSeconds: aOut.currentTimeSeconds) {
+                        case .wait: heldStartLead = startLead
+                        case .hold:
+                            heldStartLead = startLead
+                            pauseLead = startLead
+                        case .over: pendingStartLead = nil
+                        }
+                    }
+                } else if let heldStartLead {
+                    pauseLead = heldStartLead
+                }
                 action = AudioLookaheadPolicy.directLiveClockAction(
                     rebuffering: rebuffering,
                     clockRunning: aOut.isCommandedToRun,
@@ -5327,6 +5363,8 @@ final class SoftwarePlaybackHost {
                     newestVideoPTS: newestReadVideoPtsSec,
                     videoReadSinceAudioSeconds: newestReadVideoPtsSec - videoPtsAtLastAudioSec,
                     clockSeconds: aOut.currentTimeSeconds,
+                    pauseLeadSeconds: pauseLead,
+                    resumeLeadSeconds: holdResumeLead,
                     sourceDry: { directLiveSource.packets.queuedPacketCount == 0 })
             } else {
                 pauseArmOpen = AudioLookaheadPolicy.pauseArmOpens(wasOpen: pauseArmOpen, lead: lead)
@@ -5344,25 +5382,36 @@ final class SoftwarePlaybackHost {
             switch action {
             case .pauseForRebuffer:
                 rebuffering = true
+                pendingStartLead = nil
                 // Clock first, flag second, as in the DVR feeder: the flag hops to the main actor.
                 aOut.pause()
                 publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
-                    lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds),
+                    lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds,
+                    resumeLeadSeconds: holdResumeLead),
                     flag: true)
-                EngineLog.emit(
-                    "[SWHost] audio lead exhausted (\(String(format: "%.2f", lead))s); "
-                    + "pausing clock for rebuffer",
-                    category: .swPlayback
-                )
+                if let heldStartLead {
+                    EngineLog.emit(
+                        "[SWHost] live start held at \(String(format: "%.2f", lead))s audio lead "
+                        + "until \(String(format: "%.2f", heldStartLead))s",
+                        category: .swPlayback
+                    )
+                } else {
+                    EngineLog.emit(
+                        "[SWHost] audio lead exhausted (\(String(format: "%.2f", lead))s); "
+                        + "pausing clock for rebuffer",
+                        category: .swPlayback
+                    )
+                }
             case .resume:
                 rebuffering = false
+                if heldStartLead == nil { lastUnderrunHoldEndSec = aOut.currentTimeSeconds }
                 aOut.setRate(currentRate())
                 publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
-                    lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds),
+                    lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds,
+                    resumeLeadSeconds: holdResumeLead),
                     flag: false)
                 let withoutAudio = newestReadVideoPtsSec - videoPtsAtLastAudioSec
-                if withoutAudio >= AudioLookaheadPolicy.missingAudioSeconds,
-                   lead < AudioLookaheadPolicy.rebufferResumeLeadSeconds {
+                if withoutAudio >= AudioLookaheadPolicy.missingAudioSeconds, lead < holdResumeLead {
                     let videoLead = newestReadVideoPtsSec - aOut.currentTimeSeconds
                     EngineLog.emit(
                         "[SWHost] the source has no audio here (audio lead \(String(format: "%.2f", lead))s); "
@@ -5382,7 +5431,8 @@ final class SoftwarePlaybackHost {
                     // waits for its whole lead, so the clock goes back to standing.
                     if directLiveSource == nil, aOut.isCommandedToRun { aOut.pause() }
                     publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
-                        lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds))
+                        lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds,
+                        resumeLeadSeconds: holdResumeLead))
                 }
             }
         }
@@ -5850,6 +5900,9 @@ final class SoftwarePlaybackHost {
                     if readTs != Int64.min, videoTimeBaseSeconds > 0 {
                         lastReadVideoAnySec = Double(readTs) * videoTimeBaseSeconds
                         if packet.pointee.pts != Int64.min {
+                            firstPicturePtsSec = AudioLookaheadPolicy.firstPicture(
+                                firstPicturePtsSec, videoRead: lastReadVideoAnySec,
+                                awaitsKeyframe: liveJoinAwaitsKeyframe)
                             let previousVideoPtsSec = newestReadVideoPtsSec
                             newestReadVideoPtsSec = newestReadVideoPtsSec.isNaN
                                 ? lastReadVideoAnySec : max(newestReadVideoPtsSec, lastReadVideoAnySec)

@@ -1508,7 +1508,7 @@ A target exists only where the engine itself decides when playback resumes:
 
 | Path | `bufferedSeconds` | `targetSeconds` |
 |---|---|---|
-| Software host | The audio lead, or the media buffered ahead when the cushion is further from its threshold. | 2 s of audio lead, or the live cushion. Always set. |
+| Software host | The audio lead, or the media buffered ahead when the cushion is further from its threshold. | 2 s of audio lead, or the live cushion. With `liveStartAudioLeadSeconds`, that lead for the start hold and for a single late delivery. Always set. |
 | AVPlayer video paths (loopback, `nativeRemoteHLS`) | Media AVPlayer holds contiguously ahead of the on-screen frame. | Only for a live session loaded with `liveRebufferResumeSeconds`. |
 | Audio-only hosts | nil | nil |
 
@@ -3522,6 +3522,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `recordingLookbackSeconds` | 0 | Seconds of source packets kept so `startRecording(to:from:)` can start behind the edge. 0 keeps nothing. See [Recording from behind the edge](#recording-from-behind-the-edge-ae1257). |
 | `liveJoinsAtPlaylistStart` | false | Joins a live HLS ingest at the oldest segment its playlist lists instead of near the edge, for "start from the beginning" on a recording in progress. See [Starting a recording in progress from its beginning](#starting-a-recording-in-progress-from-its-beginning). |
 | `liveJoinStartsImmediately` | true | Cuts AVPlayer's stall-avoidance wait short once at the live join, on an item that has reached `readyToPlay`, over a buffer that is non-empty and at least 1.5 s deep (AE#684). No host can reach this join wait otherwise. See [The tail after the first serve](#the-tail-after-the-first-serve-and-which-signal-survives-it). |
+| `liveStartAudioLeadSeconds` | nil | Software path, live sessions without a DVR window. The session shows its first picture and plays on once this many seconds of audio stand ahead of the clock, so a real-time source that is briefly late does not pause it. At most 2 s. A source that opens with the lead is not held. A later pause waits for the same lead, and for 2 s when it comes within 30 s of the one before it. The start hold is reported as `.rebuffering` with this lead as its target, so a host that draws a spinner for it draws one over the first picture. See [Rebuffer progress](#rebuffer-progress). |
 | `rejoinsLiveEdgeAfterStall` | true | Catch up after buffering or an outage on the native loopback when the session has no DVR window. See [Catching up after a stall](#catching-up-after-a-stall). |
 | `liveRebufferResumeSeconds` | nil | Ends a mid-stream rebuffer of a live session on the AVPlayer paths with `playImmediately` once this many seconds stand buffered ahead, and publishes the value as `rebufferProgress.targetSeconds` (AE#1168). Never for the join, a seek or a pause. Ignored for VOD and on the software path. Lowered to 1 s under the forward buffer when it would not fit. A resume on a thinner cushion can stall again sooner. See [Rebuffer progress](#rebuffer-progress). |
 | `liveBlockingReload` | nil (auto) | LL-HLS blocking-reload override for loopback live sessions. Auto decides from the observed upstream cadence, which is what keeps a bursty relay out of a `-15410` loop. |

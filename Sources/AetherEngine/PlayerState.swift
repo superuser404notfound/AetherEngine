@@ -1234,6 +1234,18 @@ public struct LoadOptions: Sendable, Equatable {
     /// discontinuity. Ignored for VOD.
     public var liveJoinsAtPlaylistStart: Bool = false
 
+    /// Seconds of audio a software live session without a DVR window has ahead of its clock before it plays
+    /// on from its first picture. Default `nil`: it plays at once.
+    ///
+    /// A source that delivers exactly in real time never adds to the lead it starts with, so a session that
+    /// opens quickly keeps a lead of a few tenths of a second for as long as it plays, and a delivery that
+    /// is late by that much pauses it until 2 s stand ahead. Set, the first picture stands still for the
+    /// time the source needs to deliver the rest of this lead, once per load, and `rebufferProgress` reports
+    /// it as any rebuffer. A source that opens with this much audio is not held. A later pause waits for this
+    /// lead as well, and for 2 s when it comes within 30 s of the one before it. Values up to 0.15 s ask for
+    /// no hold, and values over 2 s are read as 2 s. Ignored for VOD, with a DVR window and on the AVPlayer paths.
+    public var liveStartAudioLeadSeconds: Double? = nil
+
     /// Whether `play()` may move a behind-live playhead by itself. Default `true`, which is the historical
     /// behaviour (AE#444).
     ///
@@ -1876,6 +1888,7 @@ public struct LoadOptions: Sendable, Equatable {
         liveRebufferResumeSeconds: Double? = nil,
         rejoinsLiveEdgeAfterStall: Bool = true,
         liveJoinsAtPlaylistStart: Bool = false,
+        liveStartAudioLeadSeconds: Double? = nil,
         clampsLiveResumeToWindow: Bool = true,
         nativeRemoteHLS: Bool = false,
         nativeRemoteHLSIngestFallback: Bool = true,
@@ -1979,6 +1992,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.liveRebufferResumeSeconds = liveRebufferResumeSeconds
         self.rejoinsLiveEdgeAfterStall = rejoinsLiveEdgeAfterStall
         self.liveJoinsAtPlaylistStart = liveJoinsAtPlaylistStart
+        self.liveStartAudioLeadSeconds = liveStartAudioLeadSeconds
         self.clampsLiveResumeToWindow = clampsLiveResumeToWindow
         self.nativeRemoteHLS = nativeRemoteHLS
         self.nativeRemoteHLSIngestFallback = nativeRemoteHLSIngestFallback

@@ -86,10 +86,11 @@ enum AudioLookaheadPolicy {
         lastFedAudioPTS: Double,
         clockSeconds: Double,
         bufferedAheadSeconds: Double = .infinity,
-        resumeCushionSeconds: Double? = nil
+        resumeCushionSeconds: Double? = nil,
+        resumeLeadSeconds: Double = rebufferResumeLeadSeconds
     ) -> RebufferProgress {
         let lead = lastFedAudioPTS.isFinite && clockSeconds.isFinite ? lastFedAudioPTS - clockSeconds : 0
-        let leadReading = RebufferProgress(bufferedSeconds: lead, targetSeconds: rebufferResumeLeadSeconds)
+        let leadReading = RebufferProgress(bufferedSeconds: lead, targetSeconds: resumeLeadSeconds)
         guard let cushion = resumeCushionSeconds, bufferedAheadSeconds != .infinity else { return leadReading }
         let cushionReading = RebufferProgress(
             bufferedSeconds: bufferedAheadSeconds.isNaN ? 0 : bufferedAheadSeconds, targetSeconds: cushion)
@@ -117,8 +118,10 @@ enum AudioLookaheadPolicy {
     /// `setRate` during the hold restarts the clock while the hold is still on, and such a clock is judged by
     /// the underrun rule again: still dry and under the point it pauses, at or over it the hold is over. A source
     /// that delivers exactly in real time never builds `rebufferResumeLeadSeconds` under a running clock,
-    /// so waiting for that lead there would report a rebuffer for as long as it plays. `sourceDry` is read
-    /// only when the lead is under the underrun point, since it takes the read-ahead's lock.
+    /// so waiting for that lead there would report a rebuffer for as long as it plays. `pauseLeadSeconds` is
+    /// that underrun point, and the start lead for as long as a live start is held, so a host `play()` that
+    /// follows the load does not cut the hold short. `sourceDry` is read only when the lead is under the
+    /// point, since it takes the read-ahead's lock.
     static func directLiveClockAction(
         rebuffering: Bool,
         clockRunning: Bool,
@@ -126,6 +129,8 @@ enum AudioLookaheadPolicy {
         newestVideoPTS: Double = .nan,
         videoReadSinceAudioSeconds: Double = 0,
         clockSeconds: Double,
+        pauseLeadSeconds: Double = underrunPauseLeadSeconds,
+        resumeLeadSeconds: Double = rebufferResumeLeadSeconds,
         sourceDry: () -> Bool
     ) -> ClockAction {
         guard lastFedAudioPTS.isFinite, clockSeconds.isFinite else { return .none }
@@ -133,13 +138,13 @@ enum AudioLookaheadPolicy {
         let videoLead = newestVideoPTS - clockSeconds
         let audioIsMissing = videoReadSinceAudioSeconds >= missingAudioSeconds
         if rebuffering {
-            if lead >= rebufferResumeLeadSeconds { return .resume }
+            if lead >= resumeLeadSeconds { return .resume }
             if audioIsMissing, videoLead >= missingAudioSeconds { return .resume }
             guard clockRunning else { return .none }
-            if lead >= underrunPauseLeadSeconds { return .resume }
+            if lead >= pauseLeadSeconds { return .resume }
         }
         if audioIsMissing, videoLead >= underrunPauseLeadSeconds { return .none }
-        return lead < underrunPauseLeadSeconds && sourceDry() ? .pauseForRebuffer : .none
+        return lead < pauseLeadSeconds && sourceDry() ? .pauseForRebuffer : .none
     }
 
     /// This much video read without any audio in between means the source has no audio for that stretch,
@@ -153,6 +158,57 @@ enum AudioLookaheadPolicy {
         guard mark.isFinite, previous.isFinite else { return newest }
         let step = newest - previous
         return step >= missingAudioSeconds ? mark + step : mark
+    }
+
+    enum LiveStartHold: Equatable {
+        case wait
+        case hold
+        case over
+    }
+
+    /// Whether a ringless live start is held for `LoadOptions.liveStartAudioLeadSeconds`: once, after
+    /// the first picture is due, so the viewer has a still picture during the hold and not a black one.
+    /// A start that had the lead, or that found the source with packets queued for
+    /// `startHoldWindowSeconds`, plays on without one.
+    static func liveStartHold(
+        startLeadSeconds: Double, lead: Double, firstPicturePTS: Double, clockSeconds: Double
+    ) -> LiveStartHold {
+        let shown = clockSeconds - firstPicturePTS
+        guard shown >= startPictureSeconds else { return .wait }
+        return lead >= startLeadSeconds || shown > startHoldWindowSeconds ? .over : .hold
+    }
+
+    /// The PTS `liveStartHold` measures from, given the one so far (NaN before it) and the PTS of the video
+    /// packet just read. A live source is joined between two keyframes as a rule. The video in front of the
+    /// first one never becomes a picture, and counting from it would end the hold before it began, or stop
+    /// the clock on a black screen.
+    static func firstPicture(_ mark: Double, videoRead: Double, awaitsKeyframe: Bool) -> Double {
+        mark.isNaN && !awaitsKeyframe ? videoRead : mark
+    }
+
+    static let startHoldWindowSeconds = 1.0
+
+    /// The lead an underrun waits for on a session that asked for a live start lead. One late delivery
+    /// waits for that lead alone, since a source that delivers in real time takes as long to build a
+    /// lead as the lead is. A second one within `steadyAfterHoldSeconds` shows a source that does not
+    /// keep up, and waits for `rebufferResumeLeadSeconds`. `secondsSinceHold` is NaN before the first.
+    static func underrunResumeLead(startLeadSeconds: Double?, secondsSinceHold: Double) -> Double {
+        guard let startLeadSeconds, !(abs(secondsSinceHold) < steadyAfterHoldSeconds) else {
+            return rebufferResumeLeadSeconds
+        }
+        return min(startLeadSeconds, rebufferResumeLeadSeconds)
+    }
+
+    static let steadyAfterHoldSeconds = 30.0
+
+    /// The clock runs this far past the first picture before the start hold, so the renderer has shown it.
+    static let startPictureSeconds = 0.04
+
+    /// `LoadOptions.liveStartAudioLeadSeconds`, validated: nil for a value that asks for no hold, at most
+    /// the lead a rebuffer resumes at.
+    static func liveStartLead(_ requested: Double?) -> Double? {
+        guard let requested, requested.isFinite, requested > underrunPauseLeadSeconds else { return nil }
+        return min(requested, rebufferResumeLeadSeconds)
     }
 
     /// The shortest source wait `sourceWaitSeconds` hands out, so a clock that is already

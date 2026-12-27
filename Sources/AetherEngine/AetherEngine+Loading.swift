@@ -2839,6 +2839,7 @@ extension AetherEngine {
             host.liveCadenceOrigin = LiveSourceCadenceMemory.originKey(for: url)
             host.handlesBursts = liveBurstJoinsForTesting
         }
+        host.liveStartAudioLeadSeconds = isLive ? loadedOptions.liveStartAudioLeadSeconds : nil
         // AE#813: a live ingest delivers whole segments, and the host's holdback follows their length.
         if isLive, let ingest = customReader as? LiveIngestSourceInfo {
             host.liveDeliveryUnit = { [weak ingest] in
