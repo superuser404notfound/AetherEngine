@@ -282,8 +282,9 @@ final class NativeAVPlayerHost {
     /// to mediaserverd, and clock-tick sinks plus the 1 Hz paused-live timer read this at a
     /// cadence that turns a busy media server into a main-thread hang (#134).
     @Published private(set) var seekableEnd: Double = 0
-    /// How far `seekableEnd` stays behind what a growing playlist lists, 0 when the item names none. Taken
-    /// off the main actor with the range, and again at ready: the first range arrives before the item knows it.
+    /// How far `seekableEnd` stays behind what a growing playlist lists, 0 when the item names none or the
+    /// playlist has ended. Read off the main actor, at ready and with `duration`, which AVPlayer notifies on
+    /// every playlist refresh.
     private(set) var liveHoldBack: Double = 0
     /// AE#446 round 4: the start of the same range. See `seekableStart(from:)`.
     @Published private(set) var seekableStart: Double = 0
@@ -553,6 +554,7 @@ final class NativeAVPlayerHost {
     /// observation alone leaves the decision to whether AVFoundation happens to republish the status.
     private var waitingReasonObservation: NSKeyValueObservation?
     private var seekableObservation: NSKeyValueObservation?
+    private var durationObservation: NSKeyValueObservation?
     /// Raises a host's live cushion to the origin's own recommended offset (its HOLD-BACK) once the
     /// playlist is read, so the cushion never plays closer to the edge than the origin asks for.
     private var liveOffsetFloorObservation: NSKeyValueObservation?
@@ -986,7 +988,6 @@ final class NativeAVPlayerHost {
         seekableObservation = item.observe(\.seekableTimeRanges, options: [.initial]) { [weak self] item, _ in
             let end = Self.seekableEnd(from: item.seekableTimeRanges)
             let start = Self.seekableStart(from: item.seekableTimeRanges)
-            let holdBack = Self.liveHoldBack(of: item)
             Task { @MainActor in
                 // AE#454 round 2: a reading belongs to the item it was taken from. The observation is
                 // replaced on the next attach, but a notification already in flight is not, and its
@@ -995,6 +996,14 @@ final class NativeAVPlayerHost {
                 guard let self, self.sessionID == sid else { return }
                 self.seekableEnd = end
                 self.seekableStart = start
+            }
+        }
+        // The first range arrives before the item knows its hold-back, and the last one before it knows
+        // that the playlist has ended, so the range is not the place to read it.
+        durationObservation = item.observe(\.duration, options: []) { [weak self] item, _ in
+            let holdBack = Self.liveHoldBack(of: item)
+            Task { @MainActor in
+                guard let self, self.sessionID == sid else { return }
                 self.liveHoldBack = holdBack
             }
         }
@@ -1873,8 +1882,12 @@ final class NativeAVPlayerHost {
     var isBufferingTowardSeekTarget: Bool { avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate }
 
     nonisolated static func liveHoldBack(of item: AVPlayerItem) -> Double {
-        let seconds = item.recommendedTimeOffsetFromLive.seconds
-        return seconds.isFinite ? max(0, seconds) : 0
+        liveHoldBack(offset: item.recommendedTimeOffsetFromLive.seconds, duration: item.duration.seconds)
+    }
+
+    /// An ended playlist has a duration and a range up to its real end, and the item still names the offset.
+    nonisolated static func liveHoldBack(offset: Double, duration: Double) -> Double {
+        offset.isFinite && !duration.isFinite ? max(0, offset) : 0
     }
 
     /// Where a growing playlist ends. AVPlayer keeps the seekable range the HOLD-BACK short of that, so its
@@ -3458,6 +3471,8 @@ final class NativeAVPlayerHost {
         waitingReasonObservation = nil
         seekableObservation?.invalidate()
         seekableObservation = nil
+        durationObservation?.invalidate()
+        durationObservation = nil
         liveOffsetFloorObservation?.invalidate()
         liveOffsetFloorObservation = nil
         loadedVideoObservation?.invalidate()

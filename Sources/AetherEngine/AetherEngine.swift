@@ -8717,7 +8717,9 @@ public final class AetherEngine: ObservableObject {
                                             ? currentTime : nil)
               }
             : nil
-        let listedEnd = videoRoute == .remoteBypass ? nativeItemListedEnd : 0
+        // Never short of the playhead, which can catch up with the last refresh: a forward seek stays one.
+        let listedEnd = videoRoute == .remoteBypass && nativeItemListedEnd > 0
+            ? max(nativeItemListedEnd, currentTime) : 0
         var target: Double = isLive
             ? (liveLanding?.sessionTarget ?? seconds)
             : loadedOptions.effectiveTimelineOrigin.map {
