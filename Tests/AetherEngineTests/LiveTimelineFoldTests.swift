@@ -415,4 +415,20 @@ struct LiveTimelineFoldTests {
         #expect(fold.offsetSeconds(for: .audio) == fold.offsetSeconds(for: .video))
         #expect(fold.offsetSeconds(for: .audio) > 80_000)
     }
+
+    @Test("a jump only one stream has crossed at the keyframe keeps the audio on its own offset", arguments: [true, false])
+    func jumpCrossedByOneStreamKeepsTheAudio(videoFirst: Bool) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for t in [10, 10.04, 10.08] {
+            fold.observe(.audio, rawSeconds: t)
+            fold.observe(.video, rawSeconds: t)
+        }
+        fold.observe(videoFirst ? .video : .audio, rawSeconds: 90_000)
+        fold.startAudioAgain()
+        let raw = videoFirst ? 10.12 : 90_000.04
+        fold.observe(.audio, rawSeconds: raw)
+        #expect(abs(raw - fold.offsetSeconds(for: .audio) - 10.12) < 0.1)
+        fold.observe(videoFirst ? .audio : .video, rawSeconds: 90_000.08)
+        #expect(fold.offsetSeconds(for: .audio) == fold.offsetSeconds(for: .video))
+    }
 }

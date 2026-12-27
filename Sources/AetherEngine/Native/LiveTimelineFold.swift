@@ -119,7 +119,13 @@ struct LiveTimelineFold: Sendable {
     /// Forgets what the audio did so far, for audio that was observed and then dropped. The next audio
     /// packet is a first one again: it takes the video's offset, and its distance to the dropped audio
     /// is no jump.
+    ///
+    /// Does nothing while only one stream has crossed a jump of the source. The next audio packet can then
+    /// still belong to the other side of it, and the video's offset would put it, and the clock it starts, a
+    /// whole jump away from the picture. A short fold the video has not confirmed is what a hole leaves, so
+    /// that one is forgotten.
     mutating func startAudioAgain() {
+        guard audio.offset == video.offset || audio.pending != nil else { return }
         audio = Track()
     }
 
