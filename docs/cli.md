@@ -736,6 +736,7 @@ A misspelt call is not an error: it prints `HOSTCALL unknown '<call>'` and the r
 | `setrate` | Calls `setRate(1.0)`. |
 | `pausestart` | `pause()` the instant load returns, before any frame exists, then `play()` at t=8 (Sodalite#104 round 4). See below. |
 | `ratehold` | Sets rate 1.5, pauses at tick 3, resumes at tick 5, then reads the rate back off the transport. Fails the run if the resume came back at 1.0 (#436). |
+| `retune` | Answers `liveSourceReset` the way a live host does ([the retune request](api.md#live-the-retune-request)): waits half a second, calls `retryLiveSourceRecovery()`, and loads the URL again when that returns `false`. One retune runs at a time, with 20 s between two of them. Each step prints a `HOSTCALL retune` line, and `--audio-stats` moves its tap to the new session. Without it a session that asks for a retune stays parked for the rest of the run. |
 | `reloadlive` | Reloads the URL on the live path when the probe flags it live (the AetherPlayer Open URL flow). |
 | `reloadnext` | A host's episode seam. See below. |
 | `seekback` | Rewinds 20 s into the DVR window at t=15, returns to the live edge at t=30. |
