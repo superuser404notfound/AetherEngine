@@ -97,9 +97,9 @@ extension HLSSegmentProducer {
     /// leaves nothing in the buffer but the outgoing programme's last pictures. Behind the first
     /// picture of the new one they would only rebase the stream back; they are dropped, as the
     /// damaged packets of a confirmed overlap are.
-    func resetLiveReplayGuardAtSeam(isVideoSeam: Bool) {
+    func resetLiveReplayGuardAtSeam(isVideoSeam: Bool, holdsNewPictures: Bool = false) {
         if liveReplayGuard.isHoldingDamagedBoundary, !replayPending.isEmpty {
-            if isVideoSeam {
+            if isVideoSeam, !holdsNewPictures {
                 EngineLog.emit(
                     "[HLSSegmentProducer] live damaged boundary superseded by a video seam: "
                     + "dropping \(replayPending.count) retained outgoing packet(s)",

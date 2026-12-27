@@ -3494,12 +3494,96 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     struct InterruptedSourceReplay: Error {}
 
+    /// Packets read ahead of the pump to decide a short forward jump, handed out again in read order,
+    /// and a read failure met on the way.
+    private var shortJumpLookahead: [(packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin,
+                                      replaySample: LiveReplaySample?)] = []
+    private var shortJumpLookaheadError: Error?
+    /// The length of a short jump that both streams make: set when the first stream's is confirmed,
+    /// until the second stream's arrives.
+    private var shortJumpAwaitedSeconds: Double?
+
+    private func freeShortJumpLookahead() {
+        for entry in shortJumpLookahead {
+            var packet: UnsafeMutablePointer<AVPacket>? = entry.packet
+            trackedPacketFree(&packet)
+        }
+        shortJumpLookahead.removeAll()
+        shortJumpLookaheadError = nil
+    }
+
+    /// Whether the other stream makes the forward jump of `jumpSeconds` this stream just made
+    /// (`LiveShortJumpCheck`). The pump cannot take a rebase back once it has written the packet, so
+    /// the answer is read ahead: the packets stay queued and reach the pump in their order.
+    ///
+    /// Only for a live source with one clock and no announced discontinuities, with sound. A jump of
+    /// `discontinuityThresholdSeconds` or more never gets here: it is rebased as before.
+    private func otherStreamMakesShortJump(_ jumpSeconds: Double, isVideo: Bool) -> Bool {
+        guard isLive, !sourceAnnouncesDiscontinuities, sideAudioDemuxer == nil, let audio = audioConfig,
+              LiveShortJumpCheck.isShortJump(jumpSeconds) else { return false }
+        if let awaited = shortJumpAwaitedSeconds {
+            shortJumpAwaitedSeconds = nil
+            if abs(awaited - jumpSeconds) < LiveShortJumpCheck.sameJumpToleranceSeconds { return true }
+        }
+        let audioTb = audio.sourceTimeBase
+        let otherTbSeconds = isVideo
+            ? (audioTb.den > 0 ? Double(audioTb.num) / Double(audioTb.den) : 0) : sourceVideoTbSeconds
+        guard otherTbSeconds > 0 else { return false }
+        let otherStream = isVideo ? audio.sourceStreamIndex : videoStreamIndex
+        let otherNewest = isVideo ? lastAudioSourceDts : lastVideoSourceDts
+        var check = LiveShortJumpCheck(
+            jumpSeconds: jumpSeconds,
+            otherStreamSeconds: otherNewest == Int64.min ? .nan : Double(otherNewest) * otherTbSeconds)
+        var index = 0
+        while index < LiveShortJumpCheck.maximumLookaheadPackets {
+            if index == shortJumpLookahead.count {
+                do {
+                    guard let read = try readNextSourcePacketMergedTapped() else { return false }
+                    shortJumpLookahead.append(read)
+                } catch {
+                    shortJumpLookaheadError = error
+                    return false
+                }
+            }
+            let packet = shortJumpLookahead[index].packet
+            let origin = shortJumpLookahead[index].origin
+            index += 1
+            guard origin == .main, packet.pointee.dts != Int64.min else { continue }
+            if packet.pointee.stream_index == (isVideo ? videoStreamIndex : audio.sourceStreamIndex) {
+                let tbSeconds = isVideo ? sourceVideoTbSeconds : Double(audioTb.num) / Double(max(audioTb.den, 1))
+                if check.jumpedStreamPacket(atSeconds: Double(packet.pointee.dts) * tbSeconds) == .oneStream { return false }
+                continue
+            }
+            guard packet.pointee.stream_index == otherStream else { continue }
+            switch check.otherStreamPacket(atSeconds: Double(packet.pointee.dts) * otherTbSeconds) {
+            case .bothStreams:
+                EngineLog.emit(
+                    "[HLSSegmentProducer] live source clock jumps \(String(format: "%.2f", jumpSeconds))s ahead "
+                    + "in both streams (\(isVideo ? "video" : "audio") first); rebasing the timeline instead of "
+                    + "leaving a hole",
+                    category: .session)
+                shortJumpAwaitedSeconds = jumpSeconds
+                return true
+            case .oneStream:
+                return false
+            case .undecided:
+                continue
+            }
+        }
+        return false
+    }
+
     /// Returns next packet in global decode order. Single-demuxer fast path; dual-demuxer yields lower-DTS first.
     /// #93 restart latency: the FIRST read of a producer is timed (one line; info when it exceeded
     /// 1 s), because rrgomes' trace shows exactly that read waiting 19-46 s client-side while a
     /// fresh side reader overtakes it in 300 ms.
     private func readNextSourcePacket() throws -> (packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin,
                                                    replaySample: LiveReplaySample?)? {
+        if !shortJumpLookahead.isEmpty { return shortJumpLookahead.removeFirst() }
+        if let error = shortJumpLookaheadError {
+            shortJumpLookaheadError = nil
+            throw error
+        }
         guard !pumpFirstReadLogged else { return try readNextSourcePacketMergedTapped() }
         pumpFirstReadLogged = true
         let t0 = DispatchTime.now()
@@ -4434,7 +4518,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     let thresholdTicks = sourceVideoTbSeconds > 0
                         ? Int64(thresholdSeconds / sourceVideoTbSeconds)
                         : Int64.max
-                    if abs(jumpTicks) >= thresholdTicks {
+                    if abs(jumpTicks) >= thresholdTicks
+                        || (jumpTicks > 0 && otherStreamMakesShortJump(Double(jumpTicks) * sourceVideoTbSeconds,
+                                                                       isVideo: true)) {
                         if isSourceReplay(newDts: packet.pointee.dts,
                                           jumpTicks: jumpTicks,
                                           firstSeenDts: firstSeenVideoSourceDts,
@@ -4443,7 +4529,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             exitReason = .sourceReplay
                             break readLoop
                         }
-                        resetLiveReplayGuardAtSeam(isVideoSeam: true)
+                        // Behind a short jump ahead, what the guard holds was read past it (`otherStreamMakesShortJump`).
+                        resetLiveReplayGuardAtSeam(isVideoSeam: true, holdsNewPictures: jumpTicks > 0
+                            && Double(jumpTicks) * sourceVideoTbSeconds < Self.discontinuityThresholdSeconds)
                         let (newShift, continuationDts) = Self.rebasedVideoShift(
                             srcDts: packet.pointee.dts,
                             lastSrcDts: lastVideoSourceDts,
@@ -4518,7 +4606,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     let thresholdTicks = tb.num > 0
                         ? Int64(thresholdSeconds * Double(tb.den) / Double(tb.num))
                         : Int64.max
-                    if abs(jumpTicks) >= thresholdTicks {
+                    if abs(jumpTicks) >= thresholdTicks
+                        || (jumpTicks > 0 && tb.den > 0
+                            && otherStreamMakesShortJump(Double(jumpTicks) * Double(tb.num) / Double(tb.den),
+                                                         isVideo: false)) {
                         if isSourceReplay(newDts: packet.pointee.dts,
                                           jumpTicks: jumpTicks,
                                           firstSeenDts: firstSeenAudioSourceDts,
@@ -5515,6 +5606,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         }
 
         freeReplayPackets()
+        freeShortJumpLookahead()
         freeMergeLookaheads()
         transcodeStage?.close()
         transcodeStage = nil

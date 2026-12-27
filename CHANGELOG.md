@@ -154,6 +154,12 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   was evicted again and again (`DVR eviction recovery`, `live source underrun`). It happened at the restart when the
   stored track crossed first, minutes later when libavformat took its wrap correction back, and whenever the watched
   track was absent from the new program. Stored tracks now find their own steps.
+- **A live clock that steps a few seconds ahead no longer freezes the native path.** A live MPEG-TS source can step its
+  clock 2 to 10 s ahead in the middle of a program, with no discontinuity flag and nothing missing. The native path
+  wrote the step out as a hole, and picture and sound stood still for its length. It now reads ahead until the other
+  stream has made the step too, and then carries the timeline on. A burst of every stream lost on the way is closed the
+  same way, and only the wait for the next keyframe is left of it. A gap in one stream alone stays as it was. See
+  [formats.md › Discontinuities in a live MPEG-TS source](docs/formats.md#discontinuities-in-a-live-mpeg-ts-source).
 - **tvOS: a paused session kept through a suspension finds its loopback server again (follow-up to AE#1373, by @Enf0).**
   With `retainsVideoPipelineWhenBackgrounded` the player came back to a port that refused every connection (`-1004`),
   because the check on return to the foreground only ran on iOS. The picture stood still until the stall recovery
