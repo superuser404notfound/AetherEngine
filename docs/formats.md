@@ -2863,6 +2863,7 @@ Measured with `aetherctl play --live` on a synthetic channel shaped like the rep
 A live MPEG-TS source is one long connection, and what it carries can break off and start again inside it: the clock restarts or steps, an audio stream stops or disappears, packets are lost, or the connection is replaced by one that resumes in the past. It happens at a file boundary on a channel made of files, and in the middle of a program on an ordinary linear channel. What the engine does:
 
 - **The clock restarts near zero.** The native path keeps one continuous timeline and reopens the source only when the source really repeats itself. See [the native path](architecture-native.md#a-live-mpeg-ts-clock-that-starts-again-from-zero). The software path folds the step ([the fold](architecture-software.md#timestamp-jumps-the-discontinuity-fold)).
+- **The sound starts late behind the step.** The new program's sound can begin seconds after its picture. Each stream keeps its place against the other: the native path moves the audio track by what the picture moved by.
 
 ### Live AC-3 that changes layout
 

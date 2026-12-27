@@ -373,6 +373,58 @@ final class HLSSegmentProducer: @unchecked Sendable {
         SourceTimestampBounds.difference(audioBoundarySrcDts, seamOutAudioTb)
     }
 
+    /// The video shift in the audio time base, when it puts an audio packet next to the picture.
+    ///
+    /// One transport stream stamps picture and sound from one clock, so across a seam the sound moves
+    /// by what the picture moved by. Snapping the first audio packet after the seam onto the seam
+    /// (`seamDerivedAudioShift`) assumes that packet belongs there. On a channel made of files it
+    /// may not: a track that is silent for the first seconds of the new file, or one the producer
+    /// follows a few seconds in, was pulled ahead of the picture by exactly that wait, for the rest
+    /// of the session. nil when the packet would land `toleranceSeconds` or more from the last
+    /// picture: the video has not crossed this seam yet, or the stream has a clock of its own.
+    static func sharedClockAudioShift(
+        audioDts: Int64, videoShift: Int64, lastVideoSourceDts: Int64,
+        videoTimeBase: AVRational, audioTimeBase: AVRational, toleranceSeconds: Double
+    ) -> Int64? {
+        guard videoShift != Int64.min, lastVideoSourceDts != Int64.min, audioDts != Int64.min,
+              audioTimeBase.num > 0, audioTimeBase.den > 0 else { return nil }
+        let shift = av_rescale_q(videoShift, videoTimeBase, audioTimeBase)
+        let picture = av_rescale_q(SourceTimestampBounds.difference(lastVideoSourceDts, videoShift),
+                                   videoTimeBase, audioTimeBase)
+        let tolerance = Int64(toleranceSeconds * Double(audioTimeBase.den) / Double(audioTimeBase.num))
+        // libavformat corrects the 33-bit wrap per stream. A stream that first appears behind a clock restart
+        // is not lifted by 2^33 the way the streams read before it are, so the same clock can read one wrap
+        // apart in the two streams.
+        let wrap = av_rescale_q(mpegTSWrapTicks, AVRational(num: 1, den: 90_000), audioTimeBase)
+        // One wrap apart they still read next to each other. `tolerance` is half the step, which can be hours: with
+        // the picture still before the step, a program on a higher clock came within that and landed minutes off.
+        let acrossTolerance = min(tolerance, Int64(discontinuityThresholdSeconds * Double(audioTimeBase.den) / Double(audioTimeBase.num)))
+        for candidate in [shift, SourceTimestampBounds.difference(shift, wrap), SourceTimestampBounds.sum(shift, wrap)] {
+            let sound = SourceTimestampBounds.difference(audioDts, candidate)
+            if abs(SourceTimestampBounds.difference(sound, picture)) < (candidate == shift ? tolerance : acrossTolerance) { return candidate }
+        }
+        return nil
+    }
+
+    /// How close to the picture an audio packet has to land for the picture to be across the same step.
+    /// Half the step: a picture that is still before the step lies the whole step away, one that is
+    /// across it lies next to the sound, however late the sound starts behind the step.
+    static func sharedClockToleranceSeconds(audioStepSeconds: Double) -> Double {
+        abs(audioStepSeconds) / 2
+    }
+
+    /// `sharedClockAudioShift` for this session: a live source that does not announce its
+    /// discontinuities, with picture and sound read by one demuxer. `audioStepSeconds` is the step the
+    /// audio packet made, nil for a packet behind a step the picture is known to have made.
+    private func sharedClockAudioShift(audioDts: Int64, audio: AudioConfig, audioStepSeconds: Double? = nil) -> Int64? {
+        guard isLive, !sourceAnnouncesDiscontinuities, sideAudioDemuxer == nil else { return nil }
+        return Self.sharedClockAudioShift(
+            audioDts: audioDts, videoShift: videoShiftPts, lastVideoSourceDts: lastVideoSourceDts,
+            videoTimeBase: sourceVideoTimeBase, audioTimeBase: audio.sourceTimeBase,
+            toleranceSeconds: audioStepSeconds.map(Self.sharedClockToleranceSeconds)
+                ?? Self.discontinuityThresholdSeconds)
+    }
+
     /// The shift a stream-copy audio rebase applies once a candidate (seam- or video-derived) is known.
     /// The candidate stands unless it would put the boundary packet more than 0.5 s before the last
     /// output, which reads as an implausible reset: then audio re-anchors one tick past that output
@@ -4490,13 +4542,20 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             packet.pointee.dts, SourceTimestampBounds.sum(lastOutputDts, max(audioFallbackDurationPts, 1)))
                         var newShift = measuredShift
                         var inherited = false
-                        if let p = pendingAudioInheritSeamOut,
-                           Date().timeIntervalSince(p.at) < Self.rebasePairingWindowSeconds {
+                        var videoDerivedShift: Int64?
+                        let stepSeconds = tb.den > 0 ? Double(jumpTicks) * Double(tb.num) / Double(tb.den) : 0
+                        if let shared = sharedClockAudioShift(audioDts: packet.pointee.dts, audio: audio,
+                                                              audioStepSeconds: stepSeconds) {
+                            videoDerivedShift = shared
+                        } else if let p = pendingAudioInheritSeamOut,
+                                  Date().timeIntervalSince(p.at) < Self.rebasePairingWindowSeconds {
                             // Snap audio onto video timeline via seam-derived shift to absorb differing source bases (amux ads).
-                            let candidate = Self.seamDerivedAudioShift(
+                            videoDerivedShift = Self.seamDerivedAudioShift(
                                 audioBoundarySrcDts: packet.pointee.dts,
                                 seamOutAudioTb: p.seamOutAudioTb
                             )
+                        }
+                        if let candidate = videoDerivedShift {
                             if let bridge = audio.bridge {
                                 // Bridge: free-running encoder restamps continuously; jump its timeline by the residual gap.
                                 let driftTicks = SourceTimestampBounds.difference(measuredShift, candidate)
@@ -4547,10 +4606,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     } else if let override_ = pendingAudioShiftOverride {
                         // Video rebase arrived after audio rebased independently; correct toward video-derived value.
                         pendingAudioShiftOverride = nil
-                        let derivedShift = Self.seamDerivedAudioShift(
-                            audioBoundarySrcDts: override_.boundarySrcDts,
-                            seamOutAudioTb: override_.seamOutAudioTb
-                        )
+                        let derivedShift = sharedClockAudioShift(audioDts: packet.pointee.dts, audio: audio)
+                            ?? Self.seamDerivedAudioShift(
+                                audioBoundarySrcDts: override_.boundarySrcDts,
+                                seamOutAudioTb: override_.seamOutAudioTb
+                            )
                         if Date().timeIntervalSince(override_.at) < Self.rebasePairingWindowSeconds {
                             if let bridge = audio.bridge {
                                 // Bridge: residual between applied and video-derived shift becomes an encoder-timeline jump.

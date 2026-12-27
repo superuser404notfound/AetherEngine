@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import AetherLibavcodec
 @testable import AetherEngine
 
 /// A live MPEG-TS source that starts its clock again from zero, on the native path. A source that
@@ -104,5 +105,60 @@ struct LiveClockRestartTests {
                                                      timeBaseSeconds: tb) == -1)
         #expect(NoCutStallWatchdog.ptsAdvanceSeconds(first: Int64.min, last: Int64.min, beforeSeam: before,
                                                      timeBaseSeconds: tb) == 4)
+    }
+
+    // MARK: Sound that starts late after the step
+
+    @Test("sound that starts seconds after a clock step keeps its place against the picture")
+    func lateSoundKeepsItsPlace() {
+        let tb = AVRational(num: 1, den: 90_000)
+        // The picture restarted at 1.48 s of the new clock and is 12 s in; the step put it at 40 s of output.
+        let videoShift: Int64 = 8_589_934_592 + 133_200 - 3_600_000
+        let lastVideo: Int64 = 8_589_934_592 + 133_200 + 1_080_000
+        // The sound starts at 11.38 s of the new clock: silent until then, or a stream followed late.
+        let firstSound: Int64 = 8_589_934_592 + 1_024_200
+        let shift = HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: firstSound, videoShift: videoShift, lastVideoSourceDts: lastVideo,
+            videoTimeBase: tb, audioTimeBase: tb, toleranceSeconds: 10)
+        #expect(shift == videoShift)
+        // Snapped onto the step itself, that packet would play 9.9 s before the picture it belongs to.
+        #expect(HLSSegmentProducer.seamDerivedAudioShift(audioBoundarySrcDts: firstSound, seamOutAudioTb: 3_600_000)
+                - videoShift == 891_000)
+        // A stream that first appears behind the restart is not lifted by 2^33: same clock, one wrap lower.
+        #expect(HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: 1_024_200, videoShift: videoShift, lastVideoSourceDts: lastVideo,
+            videoTimeBase: tb, audioTimeBase: tb, toleranceSeconds: 10) == videoShift - 8_589_934_592)
+        // Sound that crosses a step of a few seconds first lands the step away from a picture still before
+        // it. Half the step is the most it may be off to count as next to the picture.
+        #expect(HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: 3) == 1.5)
+        #expect(HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: -5) == 2.5)
+        #expect(HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: 94_100) == 47_050)
+        let before: Int64 = 100 * 90_000, shiftBefore: Int64 = 40 * 90_000
+        #expect(HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: before + 3 * 90_000, videoShift: shiftBefore, lastVideoSourceDts: before,
+            videoTimeBase: tb, audioTimeBase: tb, toleranceSeconds: 1.5) == nil)
+        #expect(HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: before + 3 * 90_000, videoShift: shiftBefore + 3 * 90_000,
+            lastVideoSourceDts: before + 3 * 90_000 + 3_000, videoTimeBase: tb, audioTimeBase: tb,
+            toleranceSeconds: 1.5) == shiftBefore + 3 * 90_000)
+        // An audio packet that is across a step the picture has not reached is not on its clock yet.
+        #expect(HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: firstSound, videoShift: 117_564_919, lastVideoSourceDts: 120_984_585,
+            videoTimeBase: tb, audioTimeBase: tb, toleranceSeconds: 10) == nil)
+    }
+
+    @Test("sound that is first across a step to a higher clock waits for the picture")
+    func soundFirstOntoAHigherClock() {
+        let tb = AVRational(num: 1, den: 90_000)
+        // The picture is at the end of a program libavformat lifted by one wrap. The next one starts at 1321 s.
+        let step = Double(118_924_080 - 8_597_258_672) / 90_000
+        #expect(HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: 118_924_080, videoShift: 8_566_661_636, lastVideoSourceDts: 8_597_258_451, videoTimeBase: tb, audioTimeBase: tb,
+            toleranceSeconds: HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: step)) == nil)
+        // The step back when libavformat ends its correction is one wrap exactly, and needs no picture.
+        let wrap: Int64 = 8_589_934_592
+        #expect(HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: 3_990_000, videoShift: 8_587_170_205, lastVideoSourceDts: wrap + 3_988_000, videoTimeBase: tb, audioTimeBase: tb,
+            toleranceSeconds: HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: -95_443.7)) == 8_587_170_205 - wrap)
     }
 }
