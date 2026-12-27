@@ -438,6 +438,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
             acrossWrap: !sourceAnnouncesDiscontinuities)
     }
 
+    /// How far a bridge's timeline has to jump at a seam for its output to land where `wantedShift` puts the
+    /// packet. `leadTicks` is what it has jumped before: leaving that out applied every jump again at the
+    /// next seam, and the sound fell further behind each time. Negative when it is ahead already, which the
+    /// bridge cannot take back.
+    static func bridgeJumpTicks(fedShift: Int64, wantedShift: Int64, leadTicks: Int64) -> Int64 {
+        SourceTimestampBounds.difference(SourceTimestampBounds.difference(fedShift, wantedShift), leadTicks)
+    }
+
     /// The shift a stream-copy audio rebase applies once a candidate (seam- or video-derived) is known.
     /// The candidate stands unless it would put the boundary packet more than 0.5 s before the last
     /// output, which reads as an implausible reset: then audio re-anchors one tick past that output
@@ -1097,6 +1105,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// Dynamic PTS shift = firstActualDts - desiredFirstTfdt; Int64.min = not yet computed.
     private var videoShiftPts: Int64 = Int64.min
     private var audioShiftPts: Int64 = Int64.min
+    /// How far the bridge's output runs ahead of the times it is fed, in the audio time base. `audioShiftPts` keeps
+    /// what it is fed continuous, and the jumps of `AudioBridge.noteTimelineJump` come on top.
+    private var bridgeLeadTicks: Int64 = 0
     /// AE#1109: set once this producer adopted a segment; the first one opened its epoch.
     private var adoptedFirstSegment = false
 
@@ -4706,7 +4717,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         if let candidate = videoDerivedShift {
                             if let bridge = audio.bridge {
                                 // Bridge: free-running encoder restamps continuously; jump its timeline by the residual gap.
-                                let driftTicks = SourceTimestampBounds.difference(measuredShift, candidate)
+                                let driftTicks = Self.bridgeJumpTicks(
+                                    fedShift: measuredShift, wantedShift: candidate, leadTicks: bridgeLeadTicks)
+                                bridgeLeadTicks += max(0, driftTicks)
                                 let tbSec = tb.den > 0
                                     ? Double(tb.num) / Double(tb.den) : 0
                                 bridge.noteTimelineJump(
@@ -4762,7 +4775,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         if Date().timeIntervalSince(override_.at) < Self.rebasePairingWindowSeconds {
                             if let bridge = audio.bridge {
                                 // Bridge: residual between applied and video-derived shift becomes an encoder-timeline jump.
-                                let driftTicks = SourceTimestampBounds.difference(audioShiftPts, derivedShift)
+                                let driftTicks = Self.bridgeJumpTicks(
+                                    fedShift: audioShiftPts, wantedShift: derivedShift, leadTicks: bridgeLeadTicks)
+                                bridgeLeadTicks += max(0, driftTicks)
                                 let tbSec = tb.den > 0
                                     ? Double(tb.num) / Double(tb.den) : 0
                                 bridge.noteTimelineJump(

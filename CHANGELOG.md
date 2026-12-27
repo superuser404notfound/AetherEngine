@@ -185,6 +185,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   the track the session opened with. When that one was gone, a repeat never ended for it and every packet was held for
   minutes. When it was only not the played one, the played track's repeat passed. The guard now goes by the picture then,
   and the repeat is taken out of every audio track.
+- **Bridged sound no longer falls further behind at every live discontinuity (native path).** When sound the engine
+  encodes again had to skip ahead at a discontinuity, the skip was applied again at each one that followed. A channel
+  with MPEG-1 Layer II or HE-AAC sound lost a little sync at every program change.
 - **A connection that resumes in the past is no longer shown twice when the sound is bridged (native path).** When a live
   connection ends and the next one starts some seconds back with the same packets, a guard removes what was already
   played. The native path left it out for sound it has to decode and encode again (MPEG-1 Layer II, HE-AAC in ADTS), took

@@ -179,6 +179,17 @@ struct LiveClockRestartTests {
         #expect(tolerance(94_100, false) == 47_050)
     }
 
+    @Test("a jump of a bridge's timeline is not applied again at the next seam")
+    func bridgeJumpIsAppliedOnce() {
+        // The new program's sound starts 2 s late: the bridge is fed on without a gap and jumps by 2 s.
+        let first = HLSSegmentProducer.bridgeJumpTicks(fedShift: 1_180_000, wantedShift: 1_000_000, leadTicks: 0)
+        #expect(first == 180_000)
+        // The next seam moves picture and sound alike. What it is fed is still 2 s short, and it has jumped those.
+        #expect(HLSSegmentProducer.bridgeJumpTicks(fedShift: 5_180_000, wantedShift: 5_000_000, leadTicks: first) == 0)
+        #expect(HLSSegmentProducer.bridgeJumpTicks(fedShift: 5_198_000, wantedShift: 5_000_000, leadTicks: first) == 18_000)
+        #expect(HLSSegmentProducer.bridgeJumpTicks(fedShift: 5_100_000, wantedShift: 5_000_000, leadTicks: first) < 0)
+    }
+
     @Test("sound one 33-bit wrap from the picture has a clock of its own where discontinuities are announced")
     func announcedWrap() {
         let tb = AVRational(num: 1, den: 90_000), wrap: Int64 = 8_589_934_592
