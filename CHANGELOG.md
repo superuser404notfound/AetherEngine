@@ -148,6 +148,12 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   ended more than a second before its picture, or started seconds after it in the new program, missed that, and stayed
   that far off the picture until the next restart. A stream that reads next to the other one after its step now takes
   that stream's offset.
+- **A DVR window survives a live clock restart and the step that follows it (software path).** A software live session
+  with a DVR window stores the audio tracks it does not play, and gave them the watched track's offset. A stored track
+  that crossed a clock step at another moment than that track landed 26.5 hours ahead in the ring, and everything real
+  was evicted again and again (`DVR eviction recovery`, `live source underrun`). It happened at the restart when the
+  stored track crossed first, minutes later when libavformat took its wrap correction back, and whenever the watched
+  track was absent from the new program. Stored tracks now find their own steps.
 - **tvOS: a paused session kept through a suspension finds its loopback server again (follow-up to AE#1373, by @Enf0).**
   With `retainsVideoPipelineWhenBackgrounded` the player came back to a port that refused every connection (`-1004`),
   because the check on return to the foreground only ran on iOS. The picture stood still until the stall recovery

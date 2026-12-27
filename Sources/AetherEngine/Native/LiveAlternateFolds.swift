@@ -4,7 +4,8 @@ import Foundation
 ///
 /// The playing track's offset moves only when that track crosses a seam. A kept track that crosses it earlier
 /// would be timed with the old offset, a whole jump away from its last packet, and lose its backlog. So each one
-/// finds its own seams against the same video, by the same rule for short jumps. Demux thread only.
+/// finds its own seams against the same video, by the same rule for short jumps. Both live loops use it: the
+/// read loop without a ring for its backlog, and the DVR reader for the tracks it stores. Demux thread only.
 struct LiveAlternateFolds {
     private var folds: [Int32: LiveTimelineFold]
 
@@ -16,12 +17,25 @@ struct LiveAlternateFolds {
         for stream in folds.keys { folds[stream]?.observe(.video, rawSeconds: rawSeconds) }
     }
 
-    /// The offset for this packet of `stream`. It is the playing track's own whenever the two agree, so a switch
-    /// starts the track exactly on the timeline the picture is on.
-    mutating func offsetSeconds(for stream: Int32, rawSeconds: Double, playing: Double) -> Double {
-        folds[stream, default: LiveTimelineFold(foldsShortForwardJumps: true)].observe(.audio, rawSeconds: rawSeconds)
-        let own = folds[stream]?.offsetSeconds(for: .audio) ?? playing
-        return abs(own - playing) < LiveTimelineFold.adoptToleranceSeconds ? playing : own
+    /// The offset for this packet of `stream`, where `playing` is the fold of the picture and the playing track.
+    ///
+    /// A packet that reads next to the picture or the playing track on the source's clock takes that stream's
+    /// offset, so a switch starts the track exactly on the timeline the picture is on. That also holds for a
+    /// track that crossed a clock restart first, whose own estimate is off by however early its sound ended,
+    /// and for one a reconnect stepped back alone: the replay guard does not look at kept tracks.
+    /// A packet across a jump the others have not reached keeps the track's own fold.
+    mutating func offsetSeconds(for stream: Int32, rawSeconds: Double, playing: LiveTimelineFold) -> Double {
+        var fold = folds[stream] ?? LiveTimelineFold(foldsShortForwardJumps: true)
+        defer { folds[stream] = fold }
+        fold.observe(.audio, rawSeconds: rawSeconds)
+        let own = fold.offsetSeconds(for: .audio)
+        if fold.isPastShortJumps(.audio, rawSeconds: rawSeconds),
+           let shared = playing.offsetOnSharedClock(rawSeconds: rawSeconds) {
+            if own != shared { fold.seat(.audio, onOffset: shared) }
+            return shared
+        }
+        let played = playing.offsetSeconds(for: .audio)
+        return abs(own - played) < LiveTimelineFold.adoptToleranceSeconds ? played : own
     }
 
     /// `playing` leaves the kept tracks and `outgoing` joins them, with the fold it was played on.

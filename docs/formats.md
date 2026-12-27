@@ -2864,6 +2864,7 @@ A live MPEG-TS source is one long connection, and what it carries can break off 
 
 - **The clock restarts near zero.** The native path keeps one continuous timeline and reopens the source only when the source really repeats itself. See [the native path](architecture-native.md#a-live-mpeg-ts-clock-that-starts-again-from-zero). The software path folds the step ([the fold](architecture-software.md#timestamp-jumps-the-discontinuity-fold)).
 - **Sound and picture cross the step apart.** The old program's sound can end a second before its picture, and the new program's sound can begin seconds after its picture. Each stream keeps its place against the other: the native path moves the audio track by what the picture moved by, and the software fold puts a stream that reads next to the other one on that stream's offset.
+- **libavformat takes its correction back.** libavformat reads the restart as a 33-bit wrap and adds 2^33 ticks. Minutes later, once the source's own time passes the session's wrap reference, it stops, and every timestamp steps back by exactly 2^33 ticks (95443.7 s) with nothing in the stream to cause it. Both paths treat that as one more step. On the software path each stored audio track finds the step by itself, so none of them lands a step away in the DVR ring.
 
 ### Live AC-3 that changes layout
 

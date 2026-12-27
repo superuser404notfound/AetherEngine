@@ -87,7 +87,7 @@ struct LiveAudioSwitchWithoutRingTests {
         for index in 0..<400 {
             let time = Double(index) * 0.032
             let raw = 1000 + time + (time >= 6 ? jump : 0)
-            let offset = kept.offsetSeconds(for: 2, rawSeconds: raw, playing: playing.offsetSeconds(for: .audio))
+            let offset = kept.offsetSeconds(for: 2, rawSeconds: raw, playing: playing)
             if index > 0 { largestStep = max(largestStep, abs(raw - offset - last)) }
             last = raw - offset
             // The picture and the playing track reach the jump later in the file.
@@ -99,7 +99,7 @@ struct LiveAudioSwitchWithoutRingTests {
         }
         #expect(largestStep < 0.2)
         let end = 1000 + 399 * 0.032 + jump
-        #expect(kept.offsetSeconds(for: 2, rawSeconds: end + 0.032, playing: playing.offsetSeconds(for: .audio))
+        #expect(kept.offsetSeconds(for: 2, rawSeconds: end + 0.032, playing: playing)
                 == playing.offsetSeconds(for: .audio))
     }
 

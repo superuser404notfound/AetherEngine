@@ -4146,6 +4146,8 @@ final class SoftwarePlaybackHost {
         playedMedia: PlayedMediaLedger? = nil
     ) {
         var timelineFold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var storedTrackOffsets: [Int32: Double] = [:]
+        var alternateFolds = LiveAlternateFolds(streams: Array(alternateAudioStreams.keys))
         var loggedSeamCount = 0
         var lastSeenExtradata: Data? = nil
         let replayReader = LiveReplayPacketReader(videoIndex: videoStreamIndex, audioIndex: audioStreamIndex,
@@ -4237,13 +4239,18 @@ final class SoftwarePlaybackHost {
                 packet.pointee.pts = packet.pointee.dts
             }
 
-            // Live PTS-discontinuity, per stream (AE#1053): same fold as the combined loop. The other
-            // audio tracks share the programme clock, so they take the fold of the track it watches.
+            // Live PTS-discontinuity, per stream (AE#1053): same fold as the combined loop. Each stored
+            // audio track finds its own jumps too (`LiveAlternateFolds`). On the watched track's offset a
+            // stored packet that crosses a clock step first, or after it, lands a whole step away in the
+            // ring: one 26.5 hours ahead becomes the ring's newest time and everything real is evicted.
             let foldStream: LiveTimelineFold.Stream =
                 streamIdx == audioStreamIndex || alternateAudioTb != nil ? .audio : .video
             if streamIdx == videoStreamIndex || streamIdx == audioStreamIndex,
                packet.pointee.pts != Int64.min {
                 let tbSec = foldStream == .video ? videoTimeBaseSeconds : audioTimeBaseSeconds
+                if tbSec > 0, foldStream == .video {
+                    alternateFolds.observeVideo(rawSeconds: Double(packet.pointee.pts) * tbSec)
+                }
                 if tbSec > 0, let seam = timelineFold.observe(foldStream, rawSeconds: Double(packet.pointee.pts) * tbSec),
                    loggedSeamCount < LiveTimelineFold.loggedSeamCap {
                     loggedSeamCount += 1
@@ -4256,7 +4263,24 @@ final class SoftwarePlaybackHost {
                 recordingFoldAxis?.note(offset: timelineFold.offsetSeconds(for: videoStreamIndex >= 0 ? .video : .audio),
                                         rawSeconds: Double(packet.pointee.pts) * tbSec)
             }
-            let discontinuityOffsetSec = timelineFold.offsetSeconds(for: foldStream)
+            let discontinuityOffsetSec: Double
+            if let tbSec = alternateAudioTb, tbSec > 0, packet.pointee.pts != Int64.min {
+                let rawSeconds = Double(packet.pointee.pts) * tbSec
+                discontinuityOffsetSec = alternateFolds.offsetSeconds(
+                    for: streamIdx, rawSeconds: rawSeconds, playing: timelineFold)
+                let before = storedTrackOffsets.updateValue(discontinuityOffsetSec, forKey: streamIdx) ?? 0
+                if abs(discontinuityOffsetSec - before) >= LiveTimelineFold.adoptToleranceSeconds,
+                   loggedSeamCount < LiveTimelineFold.loggedSeamCap {
+                    loggedSeamCount += 1
+                    EngineLog.emit(
+                        "[SWHost] PTS discontinuity #\(loggedSeamCount) (reader, stored audio \(streamIdx)): "
+                        + "rawPts=\(String(format: "%.2f", rawSeconds))s -> "
+                        + "offset=\(String(format: "%.2f", discontinuityOffsetSec))s (timeline held continuous)",
+                        category: .swPlayback)
+                }
+            } else {
+                discontinuityOffsetSec = timelineFold.offsetSeconds(for: foldStream)
+            }
             if discontinuityOffsetSec != 0 {
                 let tbSec = (streamIdx == videoStreamIndex)
                     ? videoTimeBaseSeconds : (alternateAudioTb ?? audioTimeBaseSeconds)
@@ -5709,7 +5733,7 @@ final class SoftwarePlaybackHost {
                 if ticks != Int64.min, tbSec > 0 {
                     let offset = foldTimeline
                         ? alternateFolds.offsetSeconds(for: streamIdx, rawSeconds: Double(ticks) * tbSec,
-                                                       playing: timelineFold.offsetSeconds(for: .audio))
+                                                       playing: timelineFold)
                         : 0
                     soundBacklog.keep(packet, stream: streamIdx, seconds: Double(ticks) * tbSec - offset,
                                       offsetTicks: SourceTimestampBounds.roundedTicks(offset / tbSec))

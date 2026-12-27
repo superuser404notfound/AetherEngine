@@ -92,6 +92,14 @@ struct LiveTimelineFold: Sendable {
             interval = delta
         }
         var pending: ShortFold? { short.flatMap { $0.provisional ? $0 : nil } }
+        func isPastShortJump(at rawSeconds: Double) -> Bool {
+            short.map { abs(rawSeconds - $0.resumedAt) >= LiveTimelineFold.thresholdSeconds } ?? true
+        }
+        /// A packet at `rawSeconds` of another stream reads next to this stream's newest one.
+        func isOnClock(of rawSeconds: Double) -> Bool {
+            interval > 0 && spacing < LiveTimelineFold.denseIntervalSeconds && isPastShortJump(at: rawSeconds)
+                && abs(rawSeconds - previousRaw) < LiveTimelineFold.sharedClockSeconds
+        }
     }
 
     private var video = Track()
@@ -120,6 +128,25 @@ struct LiveTimelineFold: Sendable {
 
     func offsetSeconds(for stream: Stream) -> Double {
         stream == .video ? video.offset : audio.offset
+    }
+
+    /// The offset of the stream a kept track's packet at `rawSeconds` reads next to, the picture first
+    /// (`LiveAlternateFolds`). One program stamps every stream from one clock, so that offset is the packet's
+    /// too. Nil when neither stream is that close: the kept track is across a jump they have not reached,
+    /// or behind one. Nil too around a short jump, which the kept track has to make itself.
+    func offsetOnSharedClock(rawSeconds: Double) -> Double? {
+        for track in [video, audio] where track.isOnClock(of: rawSeconds) { return track.offset }
+        return nil
+    }
+
+    /// Puts `stream` on `offset`: a kept track that reads on the playing streams' clock again.
+    mutating func seat(_ stream: Stream, onOffset offset: Double) {
+        if stream == .video { video.offset = offset; video.short = nil } else { audio.offset = offset; audio.short = nil }
+    }
+
+    /// No short jump of `stream` is recent enough at `rawSeconds` for another stream to be still before it.
+    func isPastShortJumps(_ stream: Stream, rawSeconds: Double) -> Bool {
+        (stream == .video ? video : audio).isPastShortJump(at: rawSeconds)
     }
 
     /// Whether the audio sits on a short fold that the video has not confirmed. After a hole in the audio
