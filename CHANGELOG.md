@@ -35,6 +35,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **Playback no longer skips good film after a damaged stretch (by @playovahq).** Since 7.79.0 a stretch both tracks lost
+  is skipped, but the skip went to the next plan segment and not to where the picture is back. In a file with four holes of
+  1.3 s each it cost about 4 s of film at every hole. Playback now resumes on the first keyframe behind the hole.
+
 - **A seek while paused is no longer undone by the next pause or play (#1474, by @playovahq).** On the software path, a `pause()` right after such a seek
   read the clock before it had taken the new position over, and wrote the old one back: `seek(to:)` reported its landing,
   and `play()` went on from where the film had stood before. Measured on an iPhone SE (2nd generation). See

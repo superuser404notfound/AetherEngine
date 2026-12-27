@@ -133,6 +133,38 @@ struct DamagedStretchSkipTests {
         #expect(HLSVideoEngine.resumeSourceSeconds(after: 1741, segmentStarts: starts) == nil)
     }
 
+    @Test("Playback resumes at the keyframe the picture comes back on, not a segment later")
+    func resumesWhereThePictureIsBack() {
+        func resume(_ back: Double, _ end: Double, _ keyframes: [Double], _ starts: [Double]) -> Double? {
+            HLSVideoEngine.resumeSourceSeconds(pictureBack: back, holeEnd: end, keyframes: keyframes,
+                                               segmentStarts: starts)
+        }
+        // The keyframe at 14.348 follows the one before it too closely to open a plan segment.
+        #expect(resume(14.348, 14.390, [8.008, 12.012, 14.348, 18.352], [8.008, 12.012, 18.352]) == 14.348)
+        // A plan start 42 ms before the sound is back.
+        #expect(resume(28.696, 28.738, [26.360, 28.696, 32.700], [26.360, 28.696, 32.700]) == 28.696)
+        // The damage took the keyframe: the next one, never one inside the hole.
+        #expect(resume(1717.4, 1717.568, [1712, 1716, 1718, 1720], [1712, 1716, 1720]) == 1718)
+        // No index, and an index that ends before the hole.
+        #expect(resume(1717.4, 1717.568, [], [1716, 1720]) == 1720)
+        #expect(resume(1717.4, 1717.568, [1712], [1716, 1720]) == 1720)
+        #expect(resume(1741, 1741, [1712], [1716, 1720]) == nil)
+    }
+
+    @Test("The picture is back on the keyframe written across the gap, else at the gap's end")
+    func pictureBack() {
+        func back(_ gaps: [(Double, Double)], _ keyframes: [Double]) -> Double {
+            HLSSegmentProducer.pictureBack(from: 13.109, to: 14.369, videoGaps: gaps, keyframes: keyframes)
+        }
+        // Matroska: the keyframe at 14.348 carries a decode time from before the gap, so the gap is
+        // measured to the frame after it.
+        #expect(back([(6, 7), (13.4, 14.514)], [8.008, 12.012, 14.348]) == 14.348)
+        #expect(back([(13.347, 14.348)], [12.012, 14.348]) == 14.348)
+        // The damage took the keyframe.
+        #expect(back([(13.4, 14.514)], [8.008, 12.012]) == 14.514)
+        #expect(back([(6, 7)], [12.012]) == 14.369)
+    }
+
     @Test("The skip is taken a quarter second before the hole, and only until the resume point")
     func reachedWindow() {
         let stretch = AetherEngine.DamagedStretch(from: 1714.517, resume: 1720)
