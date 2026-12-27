@@ -2976,7 +2976,7 @@ It never touches the playback pipeline, the HLS loopback server or the engine's 
 - `makeFrameExtractor()` builds one for the loaded session. It is nil when nothing is loaded, or when a custom reader cannot give an independent clone.
 - On a disc it follows the title playing when it is built, for a URL and a custom reader alike. After `selectTitle(id:)`, build a new one.
 - The engine does not retain it, so the caller owns its lifecycle.
-- `makeFrameExtractor(url:httpHeaders:)` takes a URL you choose, for example the original file beside a transcode. When it is the loaded URL, it reuses the bytes of a session with [`sharesSourceBytes`](#sharessourcebytes).
+- `makeFrameExtractor(url:httpHeaders:)` takes a URL you choose, for example the original file beside a transcode. When it is the loaded URL with the same headers, it reuses the bytes of a session with [`sharesSourceBytes`](#sharessourcebytes).
 - For an item with no session (a Recents row), create one directly.
 
 ```swift
@@ -3737,7 +3737,7 @@ Ask the source **once** and keep pulling from that connection (AE#377). Without 
 
 Readers of an HTTP(S) VOD source reuse bytes the session still holds. Concurrent random-access misses can each fetch the same range. The option is off by default.
 
-**What shares.** The playback reader, the subtitle forward prefetcher and its landing reader, the scrub restart, every reopen of the source, the native subtitle readers, the attachment read, the Atmos confirmation pass (`confirmAtmos`), the I-frame reader and the extractor `makeFrameExtractor()` returns. `makeFrameExtractor(url:)` shares too while its URL is exactly the one the session loaded, also when the host built it before `load()`. They read from one in-memory store of source bytes in 4 MiB blocks and fetch only what it does not hold, the head and the tail an open reads included. An extractor built on a URL with `FrameExtractor(url:)`, and every custom reader, keeps its own requests.
+**What shares.** The playback reader, the subtitle forward prefetcher and its landing reader, the scrub restart, every reopen of the source, the native subtitle readers, the attachment read, the Atmos confirmation pass (`confirmAtmos`), the I-frame reader and the extractor `makeFrameExtractor()` returns. `makeFrameExtractor(url:httpHeaders:)` shares too while its URL and headers are exactly the ones the session loaded with, also when the host built it before `load()`. They read from one in-memory store of source bytes in 4 MiB blocks and fetch only what it does not hold, the head and the tail an open reads included. An extractor built on a URL with `FrameExtractor(url:)`, and every custom reader, keeps its own requests.
 
 **Two readers, one stretch.** Before a reader asks the origin for a range it claims it. A second reader that wants bytes inside a claim follows the claim's bytes from the store instead of asking again, as long as the claim gets there within 10 s. A recovery open reuses held bytes but can fetch a range still claimed by the stalled playback reader. The playback reader never waits on a side reader: it takes the stretch over, the side reader's request ends, and the side reader follows the playback reader's bytes. A reader stops its request once the next 8 MiB are already held, and continues from the store.
 
@@ -3757,6 +3757,7 @@ What a side reader does there:
 - While its demuxer is still opening, it waits only for bytes up to 32 MiB ahead of the playback reader. A container's open reads its trailing elements (Matroska keeps Tags and Cues near the end), and on a sequential origin the playback reader gets there only after the whole file. Such a read ends at once with end of file, as on a truncated file, and the open goes on without them. The same holds while a subtitle reader prewarms its index right after the open. On a sequential origin that side reader then seeks by byte estimate instead of the Matroska index.
 - When no playback reader is at or before its position (it has passed, or a restart has not registered the new one yet), it waits 2 seconds before it gives up.
 - Giving up after the open is an I/O error, not end of file, until a seek moves the reader. So a subtitle reader restarts later instead of taking the track for finished. During the open it is end of file.
+- An extractor from `makeFrameExtractor(url:httpHeaders:)` is the exception. It does not share here and sends its own requests, as without the option.
 - A side reader whose open finds neither the source's length nor its head in the store does not open.
 
 A sequential origin's GET is kept only when its answer states the length (`Content-Length`). Once the session ends, a reader that outlives it (an extractor `makeFrameExtractor()` returned and the host kept) reads the origin again. A session that ends in an error keeps the ban until `stop()` or the next load, because its readers may still be mounted and would otherwise all ask the origin at once.

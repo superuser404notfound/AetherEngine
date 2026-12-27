@@ -579,12 +579,12 @@ final class SourceByteStore: @unchecked Sendable {
         return purgeLocked()
     }
 
-    /// The session ended: frees every byte, drops claims and ends every feed.
     /// Lifts a ban an `end(keepsSideFetchBan: true)` kept, once the failed session's readers are gone.
     func liftSideFetchBan() {
         lock.withLock { sideFetchBanOutlivesEnd = false }
     }
 
+    /// The session ended: frees every byte, drops claims and ends every feed.
     func end(keepsSideFetchBan: Bool = false) {
         let (cleanup, summary): (PurgeCleanup, String) = lock.withLock {
             guard !ended else { return (PurgeCleanup(), "") }

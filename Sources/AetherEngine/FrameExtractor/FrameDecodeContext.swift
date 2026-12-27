@@ -39,8 +39,12 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// Shared source bytes: the session's store, for an extractor over the session's own
     /// URL. Keyframes the session already fetched are store hits. Nil for every other extractor.
     private let sourceByteStore: SourceByteStore?
-    /// For an extractor on a URL the host chose: asked at every open for the store of that URL.
+    /// For an extractor on a URL the host chose: asked at every request for the store of that URL.
     private let sessionByteStores: SessionByteStoreLookup?
+    /// The looked-up store the open demuxer reads. A load, a background teardown or an origin found to
+    /// take one request changes the answer, and `ensureOpen` then opens again.
+    private var openedSessionStore: SourceByteStore?
+    private var sessionStore: SourceByteStore? { sessionByteStores?.store(for: url, headers: httpHeaders) }
     /// Keeps the HDR tone-map graph between stills. A context makes its own and frees the graph in
     /// `close()`; one handed in at init is shared with other contexts and outlives this one.
     private let toneMapper: HDRToneMapper
@@ -262,7 +266,10 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// context fully closed (no partial state to leak). After a permanent failure
     /// (`isPermanentOpenFailure`) it throws that error again without touching the source.
     func ensureOpen(control: ProbeControl? = nil) throws {
-        guard !isOpen else { return }
+        if isOpen {
+            guard sessionByteStores != nil, openedSessionStore !== sessionStore else { return }
+            close()
+        }
         if let permanentOpenFailure { throw permanentOpenFailure }
         do {
             try openInternal(control: control)
@@ -297,6 +304,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         demuxer = nil
         boundedReader?.close()
         boundedReader = nil
+        openedSessionStore = nil
         videoStreamIndex = -1
         isHDR = false
         isDolbyVisionNoBaseLayer = false
@@ -340,9 +348,10 @@ final class FrameDecodeContext: @unchecked Sendable {
             try demuxer.open(reader: reader, formatHint: formatHint, profile: profile,
                              selectTitleID: selectTitleID)
         } else {
+            openedSessionStore = sessionStore
             try demuxer.open(url: url, extraHeaders: httpHeaders,
                              profile: profile.withRequestHeaders(requestHeaderStore)
-                                .withSourceByteStore(sourceByteStore ?? sessionByteStores?.store(for: url)),
+                                .withSourceByteStore(sourceByteStore ?? openedSessionStore),
                              selectTitleID: selectTitleID)
         }
         self.demuxer = demuxer

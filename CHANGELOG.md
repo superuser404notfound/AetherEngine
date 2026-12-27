@@ -36,8 +36,8 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 ### Changed
 
 - **`makeFrameExtractor(url:)` reuses the bytes the session already fetched.** With `sharesSourceBytes`, an extractor on
-  the loaded URL no longer downloads its keyframes a second time. It also works when the host builds it before `load()`.
-  Any other URL keeps its own requests. See [api.md › sharesSourceBytes](docs/api.md#sharessourcebytes).
+  the loaded URL (and with the same headers) reads what the session still holds instead of downloading it again. It also
+  works when the host builds it before `load()`. Any other URL, and a one-request origin, keeps its own requests. See [api.md › sharesSourceBytes](docs/api.md#sharessourcebytes).
 - **FFmpeg comes from FFmpegBuild-SPM (FFmpegBuild#20, reported by @altaywtf).** A fresh clone of FFmpegBuild carries
   every binary ever released, about 890 MB. The new package downloads the ZIPs of one release, about 90 MB, with the
   same frameworks. **If your app lists FFmpegBuild itself, change that line to
