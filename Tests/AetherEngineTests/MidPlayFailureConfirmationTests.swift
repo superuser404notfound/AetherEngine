@@ -298,15 +298,20 @@ private final class DyingSession {
 
     static func remote(dies: Bool = true) async throws -> DyingSession {
         let session = try DyingSession(dies: dies)
+        var isUp = false
+        defer { if !isUp { session.close() } }
         try await session.loadRemote()
         try await session.waitUntilPlayed()
         if dies { session.refuseLaterSegments() }
+        isUp = true
         return session
     }
 
     /// The loopback session's own source stays healthy: the item that dies is swapped in under its sinks.
     static func loopback(dies: Bool = true, escalates: Bool = true) async throws -> DyingSession {
         let session = try DyingSession(dies: dies)
+        var isUp = false
+        defer { if !isUp { session.close() } }
         var options = LoadOptions()
         options.escalatesToSoftwarePath = escalates
         options.suppressDisplayCriteria = true
@@ -325,6 +330,7 @@ private final class DyingSession {
         }
         try await session.waitUntilPlayed()
         if dies { session.refuseLaterSegments() }
+        isUp = true
         return session
     }
 
@@ -378,7 +384,7 @@ private final class DyingSession {
             Issue.record("""
             stopped at "\(name)": \(error), phases \(phases), seeking \(engine.isSeeking), \
             phase \(engine.playbackPhase), state \(engine.state), buffering \(engine.isBuffering), \
-            rolled \(engine.hasTransportRolled), same host \(engine.nativeHost.map { "\($0.timeControlStatus.rawValue)" } ?? "-"), \
+            rolled \(engine.hasTransportRolled), host status \(host.map { "\($0.timeControlStatus.rawValue)" } ?? "-"), \
             played \(host?.hasEverPlayed ?? false), confirmation \(host.map { "\($0.failureConfirmation)" } ?? "no host"), \
             player status \(player?.timeControlStatus.rawValue ?? -1), \
             waiting for \(player?.reasonForWaitingToPlay?.rawValue ?? "nothing"), \

@@ -1,8 +1,9 @@
 import Foundation
 
 /// A 30 s fMP4 HLS VOD in 2 s segments with silent audio. AVPlayer starts it on what it has and plays that
-/// out, so an origin that refuses the later segments lets it play and then fail. (Without an audio track
-/// AVPlayer fails such a stream before its first picture.) 16x16 gray H.264 at 4 fps, mono AAC. Built with:
+/// out, so an origin that refuses the later segments once it plays lets it run dry and then fail. (Without
+/// an audio track AVPlayer fails such a stream before its first picture.) 16x16 gray H.264 at 4 fps, mono
+/// AAC. Built with:
 ///
 /// ```
 /// ffmpeg -f lavfi -i color=c=gray:size=16x16:rate=4 -f lavfi -i anullsrc=r=8000:cl=mono -t 30 \
