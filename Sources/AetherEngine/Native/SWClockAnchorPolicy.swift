@@ -27,9 +27,17 @@ enum SWClockAnchorPolicy {
         let sessionZeroSeconds: Double
     }
 
+    /// A live join behind a zero anchor moves it too. FFmpeg puts an MPEG-TS whose first timestamp lies
+    /// within 60 s below the 33-bit wrap 2^33 ticks lower, so the stream starts at up to -60 s, and a
+    /// clock at zero stands still until the broadcast gets there. The live position counts from the
+    /// first packet, so it needs no session zero.
     static func resolve(initialSeconds: Double,
                         firstSampleSeconds: Double,
+                        isLive: Bool = false,
                         toleranceSeconds: Double = SWClockAnchorPolicy.toleranceSeconds) -> Resolution {
+        if isLive, initialSeconds == 0, firstSampleSeconds.isFinite, firstSampleSeconds < -toleranceSeconds {
+            return Resolution(anchorSeconds: firstSampleSeconds, sessionZeroSeconds: 0)
+        }
         guard firstSampleSeconds.isFinite,
               firstSampleSeconds - initialSeconds > toleranceSeconds else {
             return Resolution(anchorSeconds: initialSeconds, sessionZeroSeconds: 0)

@@ -35,6 +35,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **A live channel joined just before its timestamps wrap no longer stands still at the start (by @playovahq).** FFmpeg
+  gives an MPEG-TS joined within 60 s of the 33-bit wrap negative timestamps. On the software path the clock started at
+  zero and waited until the broadcast got there, up to a minute. It now starts on the first sample. See
+  [architecture-software.md](docs/architecture-software.md#clock-and-transport). Covered by `SWClockAnchorPolicyTests`.
 - **A seek while paused is no longer undone by the next pause or play (#1474, by @playovahq).** On the software path, a `pause()` right after such a seek
   read the clock before it had taken the new position over, and wrote the old one back: `seek(to:)` reported its landing,
   and `play()` went on from where the film had stood before. Measured on an iPhone SE (2nd generation). See

@@ -82,6 +82,15 @@ struct SWClockAnchorPolicyTests {
         #expect(r.sessionZeroSeconds == 0)
     }
 
+    @Test("a live join below the 33-bit wrap starts the clock on its first sample")
+    func liveJoinBelowWrap() {
+        let r = SWClockAnchorPolicy.resolve(initialSeconds: 0, firstSampleSeconds: -15, isLive: true)
+        #expect(r.anchorSeconds == -15)
+        #expect(r.sessionZeroSeconds == 0)
+        let small = SWClockAnchorPolicy.resolve(initialSeconds: 0, firstSampleSeconds: -0.3, isLive: true)
+        #expect(small.anchorSeconds == 0)
+    }
+
     @Test("a large negative first PTS on a cold start keeps the zero anchor")
     func largeNegativeFirstPts() {
         let r = SWClockAnchorPolicy.resolve(initialSeconds: 0, firstSampleSeconds: -5)
