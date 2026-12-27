@@ -4975,6 +4975,8 @@ final class SoftwarePlaybackHost {
         var clockAtLastDrain = Double.nan
         /// AE#1152: the last video packet read, by PTS or else DTS, for the time bound past the cap.
         var lastReadVideoAnySec = Double.nan
+        /// The newest video PTS read since the last seek or live start.
+        var newestReadVideoPtsSec = Double.nan
         var terminalGeneration = SoftwareTerminalGeneration()
         var lastEnqueuedAudioPtsSec = Double.nan
         var rebuffering = false
@@ -5025,6 +5027,7 @@ final class SoftwarePlaybackHost {
             pastCapBoundLogged = false
             clockAtLastDrain = .nan
             lastReadVideoAnySec = .nan
+            newestReadVideoPtsSec = .nan
             // Freed pointers can come back from the allocator; a stale mark would flush on a stranger.
             // Every caller (seek, background, recovery) flushes the decoder itself, so a pending seam
             // goes with the packets.
@@ -5314,6 +5317,7 @@ final class SoftwarePlaybackHost {
                     rebuffering: rebuffering,
                     clockRunning: aOut.isCommandedToRun,
                     lastFedAudioPTS: lastEnqueuedAudioPtsSec,
+                    newestVideoPTS: newestReadVideoPtsSec,
                     clockSeconds: aOut.currentTimeSeconds,
                     sourceDry: { directLiveSource.packets.queuedPacketCount == 0 })
             } else {
@@ -5799,6 +5803,10 @@ final class SoftwarePlaybackHost {
                     let readTs = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
                     if readTs != Int64.min, videoTimeBaseSeconds > 0 {
                         lastReadVideoAnySec = Double(readTs) * videoTimeBaseSeconds
+                        if packet.pointee.pts != Int64.min {
+                            newestReadVideoPtsSec = newestReadVideoPtsSec.isNaN
+                                ? lastReadVideoAnySec : max(newestReadVideoPtsSec, lastReadVideoAnySec)
+                        }
                     }
                     if videoSeamPending {
                         videoSeamPending = false

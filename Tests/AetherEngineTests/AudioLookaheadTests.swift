@@ -194,6 +194,27 @@ struct AudioLookaheadStateTests {
         #expect(directLive(rebuffering: true, running: true, fed: 15.9 + AudioLookaheadPolicy.underrunPauseLeadSeconds + 0.001, dry: true) == .resume)
     }
 
+    private func hole(rebuffering: Bool, running: Bool, audio: Double, video: Double) -> AudioLookaheadPolicy.ClockAction {
+        AudioLookaheadPolicy.directLiveClockAction(
+            rebuffering: rebuffering, clockRunning: running, lastFedAudioPTS: audio,
+            newestVideoPTS: video, clockSeconds: 10, sourceDry: { true })
+    }
+
+    @Test("a source that keeps sending video through an audio hole is not held")
+    func directLivePlaysOnThroughAnAudioHole() {
+        #expect(hole(rebuffering: false, running: true, audio: 10.1, video: 11.8) == .none)
+        #expect(hole(rebuffering: false, running: true, audio: 7.0, video: 10.2) == .none)
+        #expect(hole(rebuffering: true, running: false, audio: 10.14, video: 11.14) == .resume)
+        #expect(hole(rebuffering: true, running: false, audio: 10.14, video: 10.9) == .none)
+    }
+
+    @Test("a source that stops both tracks is held, inside an audio hole too")
+    func directLiveHoldsWhenVideoStopsToo() {
+        #expect(hole(rebuffering: false, running: true, audio: 10.1, video: 10.3) == .pauseForRebuffer)
+        #expect(hole(rebuffering: false, running: true, audio: 7.0, video: 10.1) == .pauseForRebuffer)
+        #expect(hole(rebuffering: true, running: false, audio: 7.0, video: 10.1) == .none)
+    }
+
     @Test("AE#1121: a clock armed off video (no audio buffer yet) never pauses for audio")
     func directLiveWithoutFedAudioNeverPauses() {
         #expect(directLive(fed: .nan, clock: 3.0, dry: true) == .none)

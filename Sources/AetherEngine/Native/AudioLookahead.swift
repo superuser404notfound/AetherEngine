@@ -104,6 +104,10 @@ enum AudioLookaheadPolicy {
     /// underrun lead with nothing queued is about to chop either way. A session whose audio never
     /// produced a buffer (the clock armed off video, #337) has no lead to lose and never pauses.
     ///
+    /// A source that keeps sending video while its audio stops is not dry: no wait brings the missing
+    /// audio, so the picture plays on through the hole, and a hold that began before the hole showed
+    /// ends as soon as it does. `newestVideoPTS` is the newest video read, NaN when none is known.
+    ///
     /// `clockRunning` is whether the output last commanded a running clock (`AudioOutput.isCommandedToRun`),
     /// not the synchronizer's own rate. That one can still read as running just after the pause that began
     /// the hold, and the hold would then end at the underrun point with no host call. A host `play()` or
@@ -116,18 +120,27 @@ enum AudioLookaheadPolicy {
         rebuffering: Bool,
         clockRunning: Bool,
         lastFedAudioPTS: Double,
+        newestVideoPTS: Double = .nan,
         clockSeconds: Double,
         sourceDry: () -> Bool
     ) -> ClockAction {
         guard lastFedAudioPTS.isFinite, clockSeconds.isFinite else { return .none }
         let lead = lastFedAudioPTS - clockSeconds
+        let videoLead = newestVideoPTS - clockSeconds
+        let audioIsMissing = newestVideoPTS - lastFedAudioPTS >= missingAudioSeconds
         if rebuffering {
             if lead >= rebufferResumeLeadSeconds { return .resume }
+            if audioIsMissing, videoLead >= missingAudioSeconds { return .resume }
             guard clockRunning else { return .none }
             if lead >= underrunPauseLeadSeconds { return .resume }
         }
+        if audioIsMissing, videoLead >= underrunPauseLeadSeconds { return .none }
         return lead < underrunPauseLeadSeconds && sourceDry() ? .pauseForRebuffer : .none
     }
+
+    /// Video read this far past the last audio means the source has no audio for that stretch, rather
+    /// than audio that is late: a muxer interleaves the two tracks more tightly than this.
+    static let missingAudioSeconds = 1.0
 
     /// The shortest source wait `sourceWaitSeconds` hands out, so a clock that is already
     /// under the underrun lead costs at most this many wakes a second until the pause lands.

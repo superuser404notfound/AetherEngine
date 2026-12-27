@@ -35,6 +35,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **A live channel whose audio stops for a few seconds keeps its picture moving (by @playovahq).** On the software path
+  without a DVR window the clock paused when the audio lead ran out, also when the broadcast went on with video alone, and
+  the picture stood still until 2 s of new audio had arrived. See
+  [architecture-software.md](docs/architecture-software.md#live-audio-look-ahead-and-edge-rebuffer).
 - **Subtitles come back after a seek to before the resume point on the software path (AE#1480, reported and analysed by
   @SuperHangman).** With a text track selected while a resumed film was still loading, a later seek to in front of the
   resume point showed no lines until the first one the session had already stored, 27 s in the report. The engine had
