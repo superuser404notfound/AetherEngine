@@ -251,7 +251,7 @@ extension AetherEngine: SharedNowPlayingClient {
 
     func seekFromRemoteCommand(to seconds: Double, departure: Double) async {
         guard seconds.isFinite else { return }
-        await startForegroundVideoRestore(playing: false)?.value
+        guard await foregroundRestoreLetsSeekThrough() else { return }
         await seek(to: seconds, origin: .remoteCommand, departure: departure)
     }
 

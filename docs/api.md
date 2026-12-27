@@ -1610,7 +1610,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | `failureDisposition(of:event:)`, `ItemFailureDisposition`, `ItemFailureEvent` | Whether a failure of an item the host observes is the engine's to recover or the host's. See [A host that watches its own items](#a-host-that-watches-its-own-items). |
 | `$currentAVPlayer`, `$currentAVPlayerItem` | The live AVFoundation objects, re-emitted on every reload. Both nil on `.software`, which renders into its own layer. A host that only hands `currentAVPlayer` to an `AVPlayerViewController` gets audio over an empty video plane on that route (#298). |
 | `$airPlayPictureStaysLocal` | iOS: true while a wireless AirPlay receiver holds the audio route but the session runs on the software host. See [AirPlay and the software host](#airplay-and-the-software-host). |
-| `$airPlayActive` | iOS, macOS: true while a native loopback session plays to a wireless AirPlay receiver (AE#1484). It stays true across the short drop AVPlayer reports while an item is replaced, so it needs no debounce. Always false on the remote-HLS bypass, where the engine has nothing to switch for a receiver. |
+| `$airPlayActive` | iOS, macOS: true while AVPlayer plays to a wireless AirPlay receiver, on the remote-HLS bypass too (AE#1484). It stays true across the short drop AVPlayer reports while an item is replaced, so it needs no debounce. A wired display does not count. |
 | `$airPlayPictureCanMoveToReceiver` | iOS: true while the picture stays local and `setAirPlayReceiverShowsVideo(true)` would move it to the receiver. |
 | `$airPlayRouteAwaitsLoad` | iOS: true while the session's route was decided for a receiver answer that no longer holds and only the host's next `load()` moves it (interlaced H.264, an upscaled title or a transcode-route source, on a custom source). |
 | `$airPlayPictureFollowsReceiver` | iOS: true while the picture stays local only because no video receiver was reported at this load; reporting one moves it, on a custom source at the host's next load. |
@@ -1958,6 +1958,7 @@ What each setting reads over HTTP, measured: [measurements.md › Subtitle offse
 
 - It is a standing request: it holds until called with `false` or until the session ends, and survives the engine's own AirPlay reload.
 - The engine makes the same request by itself for a wireless AirPlay receiver (AE#955) and for the open window of a `PictureInPictureSession` (AE#1485). A host using that class does not have to call this for PiP. A host with its own PiP controller does.
+- Both need `LoadOptions.prepareNativeSubtitles`, without which there is no rendition. A rendition you selected yourself with `setNativeSubtitleSelected(track:)` stays as it is.
 - The requests of the host, the receiver and the window stand next to each other. The rendition stays selected until the last one is withdrawn. So `false` after PiP does not take the subtitles off a receiver that still shows the picture.
 - A bitmap track (PGS / DVB / DVD) gets an OCR-fed rendition, selected once the recognized cues cover AVKit's fetch window ([formats](formats.md#native-subtitle-renditions-webvtt-for-pip-airplay-and-external-display)).
 - No-op for a track added after load, which has no rendition until the next reload.
@@ -2663,12 +2664,13 @@ The engine finds a dead listener by connecting to its own port (AE#1373). It ask
 
 #### Letting the engine restore the video
 
-With `automaticallyRestoresForegroundVideo = true` a host needs no code of its own for a released session (AE#1486).
+With `automaticallyRestoresForegroundVideo = true` the engine rebuilds a released session itself (AE#1486).
 
 - When the app comes back, the session is rebuilt paused at its position. Live rejoins at the live edge.
 - A `play()` or `seek(to:)` on a released session rebuilds it first and is then carried out. That covers the engine's own remote commands. `play()` returns at once, `seek(to:)` when it has landed.
-- In the background a `play()`, from the lock screen for example, rebuilds the session only on iOS with `backgroundPlaybackEnabled` on. Otherwise the policy would release it again.
-- A forward-only custom source cannot be reopened. It is left alone and `needsForegroundVideoRestore` stays true, so the host loads again.
+- Of several seeks made while the session is being rebuilt, the last one counts. A load of another item drops them.
+- In the background a `play()` or a seek, from the lock screen for example, rebuilds the session only on iOS with `backgroundPlaybackEnabled` on. Otherwise the policy would release it again.
+- A forward-only custom source cannot be reopened, and neither can a live playlist the engine moved onto its own ingest. Such a session is left alone and `needsForegroundVideoRestore` stays true, so the host loads again.
 - A rebuild that fails shows in `state` and `errorInfo`, like any failed load.
 - Leave it off when the host restores by itself, for example with `reloadAtCurrentPosition(applying:)` and a fresh token.
 
@@ -2764,7 +2766,7 @@ Routes published through an `MPNowPlayingSession` take no part: the system arbit
 
 - Off by default, and independent of `ownsVideoNowPlayingSession`, so the native path is untouched. A secondary role never takes it.
 - Identity comes from `setExternalMetadata`, overlaid by `setNowPlayingInfo` (or `setVideoNowPlayingInfo`).
-- The engine never fills the card from the file's own tags, which are often empty or wrong for video. A host that wants them passes them on: `engine.$metadata.sink { engine.setNowPlayingMetadata($0) }`.
+- The engine never fills the card from the file's own tags, which are often empty or wrong for video. A host that wants them passes them on: `engine.$metadata.compactMap { $0 }.sink { engine.setNowPlayingMetadata($0) }`. Without the `compactMap` a reload blanks the card for a moment, because it clears `metadata`.
 - `softwareNowPlayingActive` is true while the engine is publishing for the software host. It turns true once the engine's command targets are on `MPRemoteCommandCenter.shared()`, so a host may replace some of them from its observer. It is false while the engine waits behind another one for the shared surface, and turns false again when it loses the surface or stops.
 - To answer a command yourself, `nowPlayingCommandInterceptor` is the simpler route: it sees each command before the engine and never fights over targets.
 

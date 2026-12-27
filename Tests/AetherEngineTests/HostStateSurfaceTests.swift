@@ -102,6 +102,61 @@ struct HostStateSurfaceTests {
         engine.stop()
     }
 
+    @Test("of two seeks during the restore the newer one wins")
+    func newestSeekWins() async throws {
+        let movie = try await ItemSwapStillTests.fixtureURL()
+        defer { try? FileManager.default.removeItem(at: movie) }
+        let engine = try await releasedEngine(movie)
+        defer { engine.stop() }
+        let first = Task { @MainActor in await engine.seek(to: 1) }
+        while engine.needsForegroundVideoRestore { await Task.yield() }
+        await engine.seek(to: 3)
+        await first.value
+        #expect(engine.foregroundRestoreSeekCount == 2)
+        for _ in 0..<200 where abs(engine.currentTime - 3) > 0.3 { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(abs(engine.currentTime - 3) <= 0.3)
+    }
+
+    @Test("a seek that waited for the restore does not land in the next item")
+    func seekDoesNotReachTheNextItem() async throws {
+        let movie = try await ItemSwapStillTests.fixtureURL()
+        defer { try? FileManager.default.removeItem(at: movie) }
+        let engine = try await releasedEngine(movie)
+        defer { engine.stop() }
+        let seek = Task { @MainActor in await engine.seek(to: 3) }
+        while engine.needsForegroundVideoRestore { await Task.yield() }
+        var options = LoadOptions()
+        options.autoplay = false
+        try await engine.load(url: movie, options: options)
+        await seek.value
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(engine.currentTime < 1)
+    }
+
+    private func releasedEngine(_ movie: URL) async throws -> AetherEngine {
+        let engine = try AetherEngine()
+        engine.automaticallyRestoresForegroundVideo = true
+        var options = LoadOptions()
+        options.autoplay = false
+        try await engine.load(url: movie, options: options)
+        engine.captureBackgroundTeardownSelection()
+        engine.stopInternal(resetDisplayCriteria: false, keepNativeHost: true, keepCustomReader: true)
+        engine.state = .paused
+        return engine
+    }
+
+    @Test("a sink may set the speed in answer to a new limit")
+    func setRateFromASink() throws {
+        let engine = try AetherEngine()
+        let subscription = engine.$maxSupportedRate.sink { [unowned engine] in engine.setRate($0) }
+        defer { subscription.cancel() }
+        engine.audioAVPlayerActive = true
+        #expect(engine.maxSupportedRate == 3)
+        #expect(engine.playbackRate == 3)
+        engine.audioAVPlayerActive = false
+        #expect(engine.playbackRate == 2)
+    }
+
     @Test("a rebuild does not show the lower speed limit in between")
     func rateHoldsAcrossRebuild() throws {
         let engine = try AetherEngine()

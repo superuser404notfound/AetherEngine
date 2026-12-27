@@ -5316,7 +5316,17 @@ public final class AetherEngine: ObservableObject {
     /// `setNativeSubtitleRendering` calls landing in this window are latched into
     /// `pendingNativeRenderingRequest` (the mid-reload active track is transiently nil and would
     /// misread as deselect) and applied by `restoreSubtitleSelection`.
-    var sessionPreservingReloadInFlight = false { didSet { publishRateState() } }
+    var sessionPreservingReloadInFlight = false {
+        didSet {
+            publishRateState()
+            // A rendering request that came during the rebuild. An audio switch had nobody to apply it, so
+            // the end of PiP in that moment was lost.
+            if oldValue, !sessionPreservingReloadInFlight, let pending = pendingNativeRenderingRequest {
+                pendingNativeRenderingRequest = nil
+                applyNativeSubtitleRendering(pending)
+            }
+        }
+    }
     var pendingNativeRenderingRequest: Bool? = nil
 
     /// Sodalite#156: the host's standing "the picture is not on my layer" request, from
@@ -5329,6 +5339,8 @@ public final class AetherEngine: ObservableObject {
     /// another: `.host` is the host's call, `.airPlay` a wireless receiver (AE#955), `.pictureInPicture`
     /// the window of a `PictureInPictureSession`.
     var nativeRenderingReasons: NativeRenderingReasons = []
+    /// AE#1487: the engine's language pick on the remote-HLS bypass set AVPlayer to manual selection.
+    var remoteHLSPickPinnedSelection = false
     var nativeSubtitleRenderingRequested: Bool { !nativeRenderingReasons.isEmpty }
 
     /// AE#464 round 2: the position the load currently in flight was handed, parked across the window
@@ -5466,7 +5478,9 @@ public final class AetherEngine: ObservableObject {
     /// `needsForegroundVideoRestore` stays true. A failed rebuild shows in `state` and `errorInfo`, like any
     /// failed load. Off by default, for a host that picks the moment itself.
     public var automaticallyRestoresForegroundVideo = false
-    var foregroundRestoreTask: Task<Void, Never>?
+    var foregroundRestoreTask: Task<UInt64?, Never>?
+    /// Counts the seeks from outside, so one that waited for a restore can tell a newer one came.
+    var foregroundRestoreSeekCount: UInt64 = 0
 
     /// Detached reader that decodes ALL embedded text subtitle streams in one side-demuxer pass into their
     /// ordinal's NativeSubtitleCueStore (#55, all-tracks). Parallel to the packet-store drainer (which drives
@@ -8306,7 +8320,9 @@ public final class AetherEngine: ObservableObject {
     }
 
     public func play() {
-        if startForegroundVideoRestore(playing: true) != nil { return }
+        // A title parked at its last frame goes on to the rewind below, whose seek restores the session.
+        if !Self.shouldRewindBeforePlay(state: state, currentTime: currentTime, duration: duration, isLive: isLive),
+           startForegroundVideoRestore(playing: true) != nil { return }
         recordTransportDuringRebuild(playing: true)
         // AE#1288: the item ended and the next one is still preparing. It starts playing once it is there.
         if noteTransportDuringEndOfItemWait(playing: true) { return }
@@ -8544,7 +8560,7 @@ public final class AetherEngine: ObservableObject {
             EngineLog.emit("[AetherEngine] seek(to:\(seconds)) ignored: not a finite position", category: .engine)
             return
         }
-        await startForegroundVideoRestore(playing: false)?.value
+        guard await foregroundRestoreLetsSeekThrough() else { return }
         await seek(to: seconds, origin: .host, exact: exact)
     }
 
@@ -9731,7 +9747,7 @@ public final class AetherEngine: ObservableObject {
     /// serve the loopback over the device's LAN IP (the receiver can't reach 127.0.0.1), and for an HDR/DV
     /// source also to force the MEDIA playlist (AVPlayer rejects a DV/HDR MASTER playlist on an SDR receiver
     /// and won't auto-switch, DrHurt). An SDR master is kept so its subtitle renditions travel (#227).
-    /// Loopback native path only; a remote-HLS source is already receiver-reachable, so it's left untouched.
+    /// Set on the remote-HLS bypass as well, whose own URL a receiver reaches without that change.
     ///
     /// Public since AE#1484, for a host that shows an AirPlay view or moves its overlays. It stays true across
     /// the short drop AVPlayer reports while an item is replaced, so it needs no debounce of the host's own.
@@ -10921,11 +10937,23 @@ public final class AetherEngine: ObservableObject {
     /// Not in the middle of a rebuild: its old host is gone before the new one stands, and a speed of 3.0
     /// would show as 2.0 for that moment.
     private func publishRateState() {
-        let cap = sessionPreservingReloadInFlight ? maxSupportedRate : currentRateCap
-        if maxSupportedRate != cap { maxSupportedRate = cap }
-        let rate = min(desiredRate ?? 1, cap)
-        if playbackRate != rate { playbackRate = rate }
+        // A sink gets the value before it is stored, and may call `setRate(_:)` right there.
+        guard !isPublishingRateState else {
+            rateStateChangedWhilePublishing = true
+            return
+        }
+        isPublishingRateState = true
+        defer { isPublishingRateState = false }
+        repeat {
+            rateStateChangedWhilePublishing = false
+            let cap = sessionPreservingReloadInFlight ? maxSupportedRate : currentRateCap
+            if maxSupportedRate != cap { maxSupportedRate = cap }
+            let rate = min(desiredRate ?? 1, cap)
+            if playbackRate != rate { playbackRate = rate }
+        } while rateStateChangedWhilePublishing
     }
+    private var isPublishingRateState = false
+    private var rateStateChangedWhilePublishing = false
 
     func applyDesiredRate(to host: any TransportControllable) {
         // Seeded on every host the load builds, including the "no speed set" case: the native and

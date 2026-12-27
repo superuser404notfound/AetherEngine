@@ -198,6 +198,8 @@ extension AetherEngine {
         var anchor = max(0, startAnchor ?? 0)
         if let duration = sourceDuration, duration > 0 { anchor = min(anchor, duration) }
         selectSubtitleTrack(index: Int(index), startAt: anchor > 0 ? anchor : sourceTime)
+        // A receiver or a PiP window that was there before this pick needs its rendition.
+        if nativeSubtitleRenderingRequested, servesOwnSubtitleRenditions { applyNativeSubtitleRendering(true) }
     }
 
     /// Activate an embedded subtitle stream as the secondary companion track (issue #47).
@@ -3307,7 +3309,13 @@ extension AetherEngine {
         // Sodalite#156: a request is a STANDING one, not a one-shot. It says where the
         // picture is, and it holds until the picture comes back or the session ends, which is what
         // lets a later track pick or a subtitles-off know that the rendition is the display.
+        // Never raised, see below.
+        if !active, reason != .host, !nativeRenderingReasons.contains(reason) { return }
         let wasRequested = nativeSubtitleRenderingRequested
+        // The host shows a rendition it picked itself (`setNativeSubtitleSelected`). It travels along, and
+        // mapping the active track instead would deselect it.
+        if active, reason != .host, !wasRequested, let shown = nativeSubtitleReapplyOrdinal,
+           shown != nativeSubtitleMarkerOrdinal { return }
         if active { nativeRenderingReasons.insert(reason) } else { nativeRenderingReasons.remove(reason) }
         // Another display needs it and has it selected.
         if active, wasRequested, reason != .host { return }
@@ -3608,6 +3616,11 @@ extension AetherEngine {
     func publishRemoteHLSSubtitleTracks(host: NativeAVPlayerHost) {
         remoteHLSSubtitleDiscoveryTask?.cancel()
         guard let item = host.avPlayer.currentItem else { return }
+        // The player outlives the item. A language picked for the last one turned the system's own choice off.
+        if remoteHLSPickPinnedSelection, !hostExplicitSubtitleAction {
+            remoteHLSPickPinnedSelection = false
+            host.avPlayer.appliesMediaSelectionCriteriaAutomatically = true
+        }
         remoteHLSSubtitleDiscoveryTask = Task { @MainActor [weak self] in
             var group = try? await item.asset.loadMediaSelectionGroup(for: .legible)
             if group?.options.isEmpty ?? true {
@@ -3652,7 +3665,10 @@ extension AetherEngine {
             if let selected = item.currentMediaSelection.selectedMediaOption(in: group) {
                 autoSelected = group.options.firstIndex(of: selected)
             }
-            if !self.isSubtitleActive,
+            // A rendition restored by a reload may have met a group that was still empty, so it is picked again.
+            let activeIsRendition = self.activeSubtitleTrackIndex
+                .map { RemoteHLSMediaSelection.ordinal(forTrackID: $0) != nil } ?? false
+            if !self.isSubtitleActive || activeIsRendition,
                let wanted = Self.resolveInitialSubtitleIndex(
                    tracks: self.subtitleTracks,
                    initialTrackID: self.loadedOptions.initialSubtitleTrackID,
@@ -3665,6 +3681,7 @@ extension AetherEngine {
                     + "AVPlayer had \(autoSelected.map { "ordinal \($0)" } ?? "none")",
                     category: .engine)
                 self.selectSubtitleTrack(index: wanted, startAt: self.sourceTime)
+                self.remoteHLSPickPinnedSelection = true
                 return
             }
             if let ordinal = autoSelected,

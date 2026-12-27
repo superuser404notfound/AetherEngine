@@ -13,9 +13,10 @@ extension AetherEngine {
 
     /// Rebuilds the session the background policy released, when the host left that to the engine. nil when
     /// there is nothing to do, so the caller goes on as usual. While a rebuild runs, a `play()` or `pause()`
-    /// reaches it through `recordTransportDuringRebuild`.
+    /// reaches it through `recordTransportDuringRebuild`. The task's value is the generation of the session
+    /// it brought back, nil when it brought none.
     @discardableResult
-    func startForegroundVideoRestore(playing: Bool) -> Task<Void, Never>? {
+    func startForegroundVideoRestore(playing: Bool) -> Task<UInt64?, Never>? {
         guard Self.restoresForegroundVideo(
             automatic: automaticallyRestoresForegroundVideo, owed: needsForegroundVideoRestore,
             reopenable: sessionReloadRefusal == nil, inBackground: systemSaysBackground,
@@ -28,18 +29,31 @@ extension AetherEngine {
         EngineLog.emit("[AetherEngine] AE#1486 restoring the released video session (playing=\(playing))", category: .engine)
         // A torn-down session has no transport left to read, the reload replays the mount flag.
         setLoadedAutoplay(playing)
-        let task = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] () -> UInt64? in
             defer { self?.foregroundRestoreTask = nil }
             // The host stopped it, loaded something else or reloaded it itself meanwhile.
-            guard let self, self.needsForegroundVideoRestore else { return }
+            guard let self, self.needsForegroundVideoRestore else { return nil }
             do {
                 try await self.reloadAtCurrentPosition()
+                return self.loadGeneration
             } catch {
                 EngineLog.emit("[AetherEngine] AE#1486 restore failed: \(error)", category: .engine)
+                return nil
             }
         }
         foregroundRestoreTask = task
         return task
+    }
+
+    /// Restores a released session ahead of a seek. False when the seek has nothing left to do: the restore
+    /// failed, another item was loaded, or a newer seek came while this one waited. That one goes straight
+    /// to the load and would lose to the older target otherwise.
+    func foregroundRestoreLetsSeekThrough() async -> Bool {
+        foregroundRestoreSeekCount &+= 1
+        let count = foregroundRestoreSeekCount
+        guard let restore = startForegroundVideoRestore(playing: false) else { return true }
+        guard let restored = await restore.value else { return false }
+        return restored == loadGeneration && count == foregroundRestoreSeekCount
     }
 
     /// Asks UIKit, not `isBackgrounded`: that one is cleared a turn after `didBecomeActive`, and a host's

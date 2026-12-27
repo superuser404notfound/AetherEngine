@@ -96,6 +96,35 @@ struct SubtitleOCRLazyArmingTests {
     }
 
     @MainActor
+    @Test("a rendition the host picked itself outlives a receiver, a marker gives way")
+    func hostPickedRenditionStays() throws {
+        let engine = try engineWithBitmapTrack()
+        defer { engine.cancelSubtitleOCRWorker() }
+        engine.setNativeSubtitleSelected(track: 0)
+        engine.requestNativeSubtitleRendering(true, for: .airPlay)
+        engine.requestNativeSubtitleRendering(false, for: .airPlay)
+        #expect(engine.nativeSubtitleReapplyOrdinal == 0)
+        engine.setNativeSubtitleSelected(track: 0, markerOnly: true)
+        engine.requestNativeSubtitleRendering(true, for: .airPlay)
+        #expect(engine.nativeSubtitleRenderingRequested)
+    }
+
+    @MainActor
+    @Test("a request that ends during a rebuild is applied after it")
+    func requestEndsDuringRebuild() throws {
+        let engine = try engineWithBitmapTrack()
+        defer { engine.cancelSubtitleOCRWorker() }
+        engine.activeSubtitleTrackIndex = 3
+        engine.setNativeSubtitleRendering(true)
+        #expect(engine.nativeSubtitleReapplyOrdinal != nil)
+        engine.sessionPreservingReloadInFlight = true
+        engine.setNativeSubtitleRendering(false)
+        engine.sessionPreservingReloadInFlight = false
+        #expect(engine.nativeSubtitleReapplyOrdinal == nil)
+        #expect(engine.pendingNativeRenderingRequest == nil)
+    }
+
+    @MainActor
     @Test("the end of one display leaves the rendition to the others (AE#1485)", arguments: [true, false])
     func requestsStandNextToEachOther(hostEndsFirst: Bool) throws {
         let engine = try engineWithBitmapTrack()

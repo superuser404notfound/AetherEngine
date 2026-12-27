@@ -46,7 +46,7 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 - **Subtitles stay on the AirPlay receiver when PiP ends, and show in the engine's PiP window by themselves (AE#1485,
   reported by @jihongboo).** `setNativeSubtitleRendering(false)` after PiP also took them off a receiver that was still
-  showing the picture. The host, the receiver and the window of a `PictureInPictureSession` now ask separately.
+  showing the picture. Needs `prepareNativeSubtitles`. The host, the receiver and the window of a `PictureInPictureSession` now ask separately.
 - **`preferredSubtitleLanguages` and `initialSubtitleTrackID` work on the remote-HLS bypass (AE#1487, reported by
   @jihongboo).** AVPlayer picked by the system language there, or nothing at all.
 - **A live start after a hole in the audio no longer shows a still picture for seconds (#1481, by @playovahq).** On the software
