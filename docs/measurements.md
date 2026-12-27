@@ -1346,6 +1346,18 @@ Measured on 2026-12-10, Apple M1 (7 GPU cores), macOS 27.2. **The answer first: 
 | A15: 1280x720 | 33.9 ms | 16.7 ms | 2.5 ms | 5.3 ms |
 | A15: 1920x1080 | | | 2.8 ms | 6.0 ms |
 
+**Cost on an A19.** Savahd ran `runPerFrameBenchmarks` on an Apple TV 4K (4th generation, tvOS 27.3) with a Release build of `b738f9c7a` ([AE#1473](https://github.com/superuser404notfound/AetherEngine/issues/1473), 2026-12-27). Median of three runs, wall time per frame back to back:
+
+| Source to 3840x2160 | Automatic | Lanczos-3 | `ewa_lanczos` |
+|---|---|---|---|
+| 720x480 | 2.0 ms (ML 2x, then Lanczos-3) | 0.7 ms | 11.4 ms, any-ratio kernel |
+| 1280x720 | 4.8 ms (ML 1.5x, then Lanczos-3) | 0.8 ms | 0.8 ms |
+| 1920x1080 | | 0.9 ms | 0.8 ms |
+
+- The automatic column is not comparable with the A15 row above, which still had MetalFX after the ML pass. The 720p case is there for comparison only: playback takes a 720p source straight to Lanczos-3 (AE#1229).
+- Paced by a clock the same work reads higher. The stage's median for 1080p with Lanczos-3 was about 3.5 ms at 24 to 60 fps, and 14.5 to 15.3 ms for 720p with ML 1.5x then Lanczos-3. That test kept one frame in flight at a time.
+- VideoToolbox offers no ML factor for 1920x1080 on the A19 either (`supportedScaleFactors` is empty). It lists 1.5x for 1280x720, and 1.5x and 2x for 720x480.
+
 **Lanczos finishes the SD plan since 2026-12-12.** The table above already holds the answer, so no new run was made:
 
 - After the ML pass the final scaler does not matter: on the 480p MPEG-2 frames ML then Lanczos-3 scored 49.26 and ML then MetalFX 49.23.

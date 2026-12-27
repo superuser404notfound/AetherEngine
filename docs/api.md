@@ -4378,18 +4378,20 @@ There is no way to load custom GLSL. The networks are generated from Anime4K's G
 
 Measured, 1080p to 2160p, GPU time per frame with the GPU at full clock:
 
-| Rung | A15 (Apple TV 4K, 3rd generation) | M1 (8-core GPU) |
-| --- | --- | --- |
-| upscale only, small | 8.6 ms | 4.2 ms |
-| restore, small (default) | 15.6 ms | 8.0 ms |
-| upscale only, medium | 20.6 ms\* | 8.8 ms |
-| restore, medium | 39.2 ms\* | 18.2 ms |
-| upscale only, large | 30.5 ms\* | 15.2 ms |
-| restore, large | not measured | 30.4 ms |
+| Rung | A15 (Apple TV 4K, 3rd generation) | A19 (Apple TV 4K, 4th generation) | M1 (8-core GPU) |
+| --- | --- | --- | --- |
+| upscale only, small | 8.6 ms | 2.2 ms | 4.2 ms |
+| restore, small (default) | 15.6 ms | 4.5 ms | 8.0 ms |
+| upscale only, medium | 20.6 ms\* | 4.5 ms | 8.8 ms |
+| restore, medium | 39.2 ms\* | 9.2 ms | 18.2 ms |
+| upscale only, large | 30.5 ms\* | 9.1 ms | 15.2 ms |
+| restore, large | not measured | 18.3 ms | 30.4 ms |
+
+The A19 column is the first of three runs by Savahd on 2026-12-27, tvOS 27.3 ([AE#1473](https://github.com/superuser404notfound/AetherEngine/issues/1473)). It has the faster kernels too.
 
 The M1 column is from 2026-12-25, with the faster kernels of AE#1363 ([measurements](measurements.md#line-art-kernels-on-a-base-m1)). The A15 column is older than those kernels, so an A15 should now read lower; nobody has timed it yet. On the A15 the small rungs are the engine's own; the starred ones come from an earlier test app that still went through a 2x RGB texture, which costs the small upscale 11.6 ms instead of 8.6, so they read high. A 720p source costs about half: mode A large takes 13.8 ms on the M1.
 
-The frame budget is 90% of the frame interval: 37.5 ms at 24 fps, 15 ms at 60 fps. On an Apple TV only the small rungs fit in playback, where the GPU's clock runs lower than in these numbers. A base M1 runs every rung at film rates on paper: mode A large takes 30.4 ms of the 37.5 ms for 1080p. In playback the lower clock can still use that up. A host that wants more on a stronger device asks for it there, and the ladder catches a device that cannot keep up.
+The frame budget is 90% of the frame interval: 37.5 ms at 24 fps, 15 ms at 60 fps. On an A15 Apple TV only the small rungs fit in playback, where the GPU's clock runs lower than in these numbers. A base M1 runs every rung at film rates on paper: mode A large takes 30.4 ms of the 37.5 ms for 1080p. In playback the lower clock can still use that up. A host that wants more on a stronger device asks for it there, and the ladder catches a device that cannot keep up.
 
 **The ladder.** A rung that overruns the frame budget gives way to the next one down:
 
