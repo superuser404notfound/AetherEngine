@@ -1855,7 +1855,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         EngineLog.emit(
             "[HLSSegmentProducer] live source AXIS RESET detected on \(stream): "
             + "srcDts=\(newDts) (wrap-corrected raw=\(newDts % Self.mpegTSWrapTicks)) "
-            + "firstSeenDts=\(firstSeenDts); two keyframes in a row repeat played ones, "
+            + "firstSeenDts=\(firstSeenDts); three keyframes in a row repeat played ones, "
             + "source renumbered its 33-bit clock from zero and is re-sending content already "
             + "played, exiting pump for host retune",
             category: .session

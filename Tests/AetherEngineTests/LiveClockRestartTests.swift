@@ -23,11 +23,11 @@ struct LiveClockRestartTests {
         #expect(Self.replayIndex(&check, behindRestart: (UInt8(200)..<220).map(Self.keyframe)) == nil)
     }
 
-    @Test("two keyframes in a row that were played in a row are the source repeating itself")
+    @Test("three keyframes in a row that were played in a row are the source repeating itself")
     func repeatedKeyframesAreAReplay() {
         var check = LiveClockRestartCheck()
         for value in UInt8(0)..<20 { Self.remember(&check, Self.keyframe(value)) }
-        #expect(Self.replayIndex(&check, behindRestart: (UInt8(12)..<20).map(Self.keyframe)) == 1)
+        #expect(Self.replayIndex(&check, behindRestart: (UInt8(12)..<20).map(Self.keyframe)) == 2)
     }
 
     @Test("files that all open on the same picture are new media at every restart")
@@ -42,12 +42,13 @@ struct LiveClockRestartTests {
     @Test("only the latest keyframes are remembered")
     func historyIsBounded() {
         func other(_ index: Int) -> [UInt8] { [UInt8(index & 0xFF), UInt8(index >> 8), 7] }
-        for (others, isRemembered) in [(LiveClockRestartCheck.rememberedKeyframes - 2, true), (LiveClockRestartCheck.rememberedKeyframes, false)] {
+        for (others, isRemembered) in [(LiveClockRestartCheck.rememberedKeyframes - 3, true), (LiveClockRestartCheck.rememberedKeyframes, false)] {
             var check = LiveClockRestartCheck()
             Self.remember(&check, Self.keyframe(1))
             Self.remember(&check, Self.keyframe(2))
+            Self.remember(&check, Self.keyframe(3))
             for index in 0..<others { Self.remember(&check, other(index)) }
-            #expect((Self.replayIndex(&check, behindRestart: [Self.keyframe(1), Self.keyframe(2)]) == 1) == isRemembered)
+            #expect((Self.replayIndex(&check, behindRestart: [Self.keyframe(1), Self.keyframe(2), Self.keyframe(3)]) == 2) == isRemembered)
         }
     }
 
@@ -61,12 +62,12 @@ struct LiveClockRestartTests {
         return nil
     }
 
-    @Test("an origin that restarts before the place where the session joined is a replay two keyframes later")
+    @Test("an origin that restarts before the place where the session joined is a replay three keyframes later")
     func replayFromBeforeTheJoin() {
         var check = LiveClockRestartCheck()
         for value in UInt8(2)..<20 { Self.remember(&check, Self.keyframe(value)) }
         // The origin starts again at 0. 0 and 1 were never played here, 2 and 3 were.
-        #expect(Self.replayIndex(&check, behindRestart: (UInt8(0)..<8).map(Self.keyframe)) == 3)
+        #expect(Self.replayIndex(&check, behindRestart: (UInt8(0)..<8).map(Self.keyframe)) == 4)
     }
 
     @Test("a repeated ident or a still picture behind a restart is not a replay")
@@ -76,6 +77,25 @@ struct LiveClockRestartTests {
         for bytes in [Self.keyframe(1), ident, Self.keyframe(2), still, still, still] { Self.remember(&check, bytes) }
         #expect(Self.replayIndex(&check, behindRestart: [Self.keyframe(200), ident, Self.keyframe(201), still, still,
                                                          still, Self.keyframe(202)]) == nil)
+    }
+
+    /// x264 flips `idr_pic_id` on every IDR, so the keyframes of one still picture come as two that alternate.
+    @Test("a still picture whose keyframes alternate is not a replay", arguments: [false, true], [2, 4, 9])
+    func alternatingStill(wasOnScreenBefore: Bool, length: Int) {
+        let still = (0..<length).map { Self.keyframe($0.isMultiple(of: 2) ? 100 : 150) }
+        var check = LiveClockRestartCheck()
+        for bytes in (UInt8(0)..<10).map(Self.keyframe) + (wasOnScreenBefore ? still : []) { Self.remember(&check, bytes) }
+        #expect(Self.replayIndex(&check, behindRestart: still + (UInt8(200)..<210).map(Self.keyframe)) == nil)
+    }
+
+    @Test("a program that repeats pictures of its own behind the restart is not a replay")
+    func programThatRepeatsItself() {
+        var check = LiveClockRestartCheck()
+        for value in UInt8(0)..<10 { Self.remember(&check, Self.keyframe(value)) }
+        let opening = (UInt8(100)..<104).map(Self.keyframe)
+        #expect(Self.replayIndex(&check, behindRestart: opening + opening + opening) == nil)
+        // Behind the next restart they were played before.
+        #expect(Self.replayIndex(&check, behindRestart: opening) == 2)
     }
 
     @Test("the comparison ends a few keyframes behind the restart, and without a restart it never runs")
