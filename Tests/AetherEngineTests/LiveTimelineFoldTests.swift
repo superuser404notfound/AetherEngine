@@ -358,6 +358,73 @@ struct LiveTimelineFoldTests {
         #expect(recorded.offsetSeconds(for: .video) == 0)
     }
 
+    // MARK: Streams that cross a clock restart apart
+
+    /// 2^33 ticks of 90 kHz: what libavformat adds when a live MPEG-TS clock starts again near zero.
+    private static let wrapSeconds = 8_589_934_592.0 / 90_000
+
+    /// The old program up to 1344.4 s with its sound ending `soundEndsEarly` before its picture, then a
+    /// program whose clock starts at 1.4 s (read as 1.4 s plus one wrap) and whose sound starts `soundStartsLate`
+    /// after its picture.
+    private static func clockRestart(soundEndsEarly: Double, soundStartsLate: Double) -> LiveTimelineFold {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var t = 1_334.0
+        while t < 1_344.4 {
+            fold.observe(.video, rawSeconds: t)
+            if t < 1_344.4 - soundEndsEarly { fold.observe(.audio, rawSeconds: t) }
+            t += 0.02
+        }
+        t = 1.4
+        while t < 21.4 {
+            fold.observe(.video, rawSeconds: t + wrapSeconds)
+            if t >= 1.4 + soundStartsLate { fold.observe(.audio, rawSeconds: t + wrapSeconds) }
+            t += 0.02
+        }
+        return fold
+    }
+
+    @Test("sound that ends before its picture at a clock restart lands on the picture's offset",
+          arguments: [0.0, 0.87, 0.99, 1.01, 1.07, 2.5])
+    func soundEndsBeforeThePictureAtARestart(early: Double) {
+        let fold = Self.clockRestart(soundEndsEarly: early, soundStartsLate: 0)
+        #expect(fold.offsetSeconds(for: .audio) == fold.offsetSeconds(for: .video))
+        #expect(abs(fold.offsetSeconds(for: .video) - (Self.wrapSeconds - 1_343.0)) < 0.1)
+    }
+
+    @Test("sound that starts seconds after the picture behind a clock restart lands on the picture's offset",
+          arguments: [2.0, 10.0])
+    func soundStartsLateBehindARestart(late: Double) {
+        let fold = Self.clockRestart(soundEndsEarly: 0.9, soundStartsLate: late)
+        #expect(fold.offsetSeconds(for: .audio) == fold.offsetSeconds(for: .video))
+    }
+
+    @Test("the correction libavformat takes back later moves both streams together")
+    func wrapCorrectionTakenBack() {
+        var fold = Self.clockRestart(soundEndsEarly: 1.07, soundStartsLate: 0)
+        // 21.4 s into the new program the wrap is no longer added: a step of exactly -2^33 ticks.
+        var t = 21.4
+        while t < 30 {
+            fold.observe(.video, rawSeconds: t)
+            fold.observe(.audio, rawSeconds: t - 0.1)
+            t += 0.02
+        }
+        #expect(fold.offsetSeconds(for: .audio) == fold.offsetSeconds(for: .video))
+        #expect(abs(fold.offsetSeconds(for: .video) + 1_343.0) < 0.1)
+    }
+
+    @Test("a stream whose own timestamps jump away from the other's keeps its own continuity")
+    func aLoneJumpIsNotShared() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var t = 100.0
+        while t < 110 {
+            fold.observe(.video, rawSeconds: t)
+            fold.observe(.audio, rawSeconds: t < 105 ? t : t + 600)
+            t += 0.02
+        }
+        #expect(fold.offsetSeconds(for: .video) == 0)
+        #expect(abs(fold.offsetSeconds(for: .audio) - 600) < 0.1)
+    }
+
     @Test("audio behind a hole is on an unconfirmed fold until the video has played past it")
     func audioBehindAHoleIsProvisional() {
         var fold = LiveTimelineFold(foldsShortForwardJumps: true)

@@ -13,6 +13,12 @@ import Foundation
 /// splice that moves both streams keeps them in sync to the tick; a stream whose timestamps jump on their
 /// own keeps its own continuity.
 ///
+/// The two streams do not always cross a seam next to each other. When a live MPEG-TS source restarts its
+/// clock, the old program's sound can end a second before its picture, and the new program's sound can start
+/// seconds after its picture. The second stream's own estimate is then off by that distance. One program
+/// stamps both streams from one clock, so a packet that reads within `sharedClockSeconds` of the other
+/// stream's newest raw time after its own jump is on that stream's clock and takes its offset.
+///
 /// A live source can also skip a few seconds ahead: a provider that reconnects upstream resumes 7 s later,
 /// and the clock then ran those 7 s over a frozen picture. With `foldsShortForwardJumps` a forward jump of
 /// `shortForwardSeconds` or more is folded too. A gap that short can also be loss in one stream alone, and
@@ -41,6 +47,10 @@ struct LiveTimelineFold: Sendable {
     /// seam. The estimate is off by one packet's spacing at most on a clean splice, and the
     /// shortest jump folded (`shortForwardSeconds`) is twice this, so a second leaves room either way.
     static let adoptToleranceSeconds = 1.0
+    /// How close a packet behind its jump has to read to the other stream's newest raw time for the two to be
+    /// on one raw clock again. Sound and picture of one program are interleaved well inside this, and it is
+    /// well under `thresholdSeconds`, so the first stream across a jump never matches one still before it.
+    static let sharedClockSeconds = 3.0
     /// The shortest forward jump folded under `foldsShortForwardJumps`.
     static let shortForwardSeconds = 2.0
     /// How far past the jump's starting point the other stream plays on without a jump before a short fold
@@ -167,7 +177,14 @@ struct LiveTimelineFold: Sendable {
         if let pending = track.pending { track.offset = pending.offsetBefore }
         track.short = nil
         let estimate = Self.estimate(track, rawSeconds: rawSeconds)
-        let adopted = !other.previousRaw.isNaN && abs(estimate - other.offset) < Self.adoptToleranceSeconds
+        // The other stream is past this jump when the estimate lands on its offset, or when this packet reads
+        // next to its newest one. The estimate alone misses a stream that stopped early or starts late: at a
+        // clock restart the old program's sound can end a second before its picture, and the new one's can
+        // begin seconds after it. Only a dense stream is read that way, a still picture's newest time is old.
+        let sameClock = other.interval > 0 && other.spacing < Self.denseIntervalSeconds
+            && abs(rawSeconds - other.previousRaw) < Self.sharedClockSeconds
+        let adopted = !other.previousRaw.isNaN
+            && (abs(estimate - other.offset) < Self.adoptToleranceSeconds || sameClock)
         track.offset = adopted ? other.offset : estimate
         return Seam(stream: stream, previousSeconds: track.previousRaw, rawSeconds: rawSeconds,
                     offsetSeconds: track.offset, adopted: adopted)
