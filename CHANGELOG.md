@@ -68,7 +68,8 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **A seek in a playlist that is still growing keeps its target (#1471, by @playovahq).** Such a playlist (`EVENT`, no
   `ENDLIST` yet) has no duration, which the engine publishes as 0, and the seek was clamped to that 0, so it landed at the
   start of the film. Measured on an iPhone SE (2nd generation), where a seek to 9 s logged `began target=0.00`. The end of
-  the range AVPlayer reports as seekable is the bound now, and `canSeek` no longer answers false there.
+  what the playlist lists is the bound now, and `canSeek` no longer answers false there. AVPlayer reports a range that
+  ends a hold-back earlier, which can be behind the playhead, so that hold-back is added.
 - **A live fragmented MP4 over HTTP opens, and a finite MP4 sent as live is refused at once (#1469, by @playovahq).**
   FFmpeg's `mp4` demuxer looks for the end of a source it believes is seekable, and a live feed has none, so the open
   never returned. A live body that begins with `ftyp` is now read as not seekable, on one connection. When that ends, the
