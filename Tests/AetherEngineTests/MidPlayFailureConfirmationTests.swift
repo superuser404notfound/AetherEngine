@@ -289,7 +289,7 @@ private final class DyingSession {
         origin.serve("/index.m3u8", Data(SilentHLSFixture.playlist.utf8),
                      contentType: "application/vnd.apple.mpegurl")
         serveEverySegment()
-        if dies { for index in 2..<SilentHLSFixture.segmentCount { origin.refuse("/s\(index).m4s") } }
+        if dies { for path in laterSegments { origin.withhold(path) } }
         observation = engine.$playbackPhase.sink { [weak self] phase in
             guard let self, !phases.isEmpty || phase == .playing else { return }
             phases.append(phase)
@@ -300,6 +300,7 @@ private final class DyingSession {
         let session = try DyingSession(dies: dies)
         try await session.loadRemote()
         try await session.waitUntilPlayed()
+        if dies { session.refuseLaterSegments() }
         return session
     }
 
@@ -323,8 +324,15 @@ private final class DyingSession {
             if confirmation == .running { engine.stallRecoveryReasserts = AetherEngine.maxStallRecoveryReasserts }
         }
         try await session.waitUntilPlayed()
+        if dies { session.refuseLaterSegments() }
         return session
     }
+
+    /// Withheld until the item has played, and refused only then. Refused from the start, they could fail
+    /// the item before its first frame, since AVPlayer asks for them while it is still starting (AE#1325).
+    private let laterSegments = (2..<SilentHLSFixture.segmentCount).map { "/s\($0).m4s" }
+
+    private func refuseLaterSegments() { for path in laterSegments { origin.refuse(path) } }
 
     private var playlistURL: URL { get throws { try #require(URL(string: "\(origin.baseURL)/index.m3u8")) } }
 

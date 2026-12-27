@@ -19,7 +19,7 @@ final class RangeFilesOrigin: @unchecked Sendable {
 
     let port: UInt16
     private let listener: LoopbackListener
-    private let lock = NSLock()
+    private let lock = NSCondition()
     private var _files: [String: File] = [:]
     private var _requests: [Request] = []
     private var _connections: Set<Int32> = []
@@ -27,6 +27,7 @@ final class RangeFilesOrigin: @unchecked Sendable {
     private var _ignoresRange = false
     private var _stalled: Set<String> = []
     private var _refused: Set<String> = []
+    private var _withheld: Set<String> = []
     private var _cuts: [String: Int] = [:]
     private var _holds: [String: Int] = [:]
 
@@ -43,6 +44,8 @@ final class RangeFilesOrigin: @unchecked Sendable {
         lock.withLock {
             _files[path] = File(data: data, contentType: contentType)
             _refused.remove(path)
+            _withheld.remove(path)
+            lock.broadcast()
         }
     }
 
@@ -54,7 +57,16 @@ final class RangeFilesOrigin: @unchecked Sendable {
     /// Requests to these paths are answered 403, as by an origin whose signed URL has expired, until the
     /// path is served again.
     func refuse(_ path: String) {
-        lock.withLock { _ = _refused.insert(path) }
+        lock.withLock {
+            _refused.insert(path)
+            _withheld.remove(path)
+            lock.broadcast()
+        }
+    }
+
+    /// Requests to these paths wait for their answer until the path is served or refused.
+    func withhold(_ path: String) {
+        lock.withLock { _ = _withheld.insert(path) }
     }
 
     /// Requests to these paths are read and never answered, until `stop()`.
@@ -88,6 +100,7 @@ final class RangeFilesOrigin: @unchecked Sendable {
         let alreadyStopped = _stopped
         _stopped = true
         for fd in _connections { shutdown(fd, SHUT_RDWR) }
+        lock.broadcast()
         lock.unlock()
         guard !alreadyStopped else { return }
         listener.stop()
@@ -133,6 +146,7 @@ final class RangeFilesOrigin: @unchecked Sendable {
         }
         let (file, ignoresRange, stalled, refused, hold) = lock.withLock { () -> (File?, Bool, Bool, Bool, Int?) in
             _requests.append(Request(path: path, range: headers["range"], headers: headers))
+            while _withheld.contains(path), !_stopped { lock.wait() }
             return (_files[path], _ignoresRange, _stalled.contains(path), _refused.contains(path), _holds[path])
         }
         if stalled {
