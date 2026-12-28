@@ -22,6 +22,8 @@ import Foundation
 /// WMV1/2 use depth 1: msmpeg4dec.c rejects pictures other than I/P for WMV1 and wmv2dec.c
 /// reads a one-bit I/P type. WMV3 is distinct and remains unqualified. Complete packets and valid
 /// PTS are still required; missing or late timestamps invalidate coverage for these codecs too.
+/// VP9 and AV1 use depth 1 as well: their packets come in presentation order, a hidden reference inside
+/// the packet of the picture shown with it.
 ///
 /// This metadata-only value neither owns packets nor synchronizes access. The owner must reset it
 /// together with its packet store on seek/flush/discard. Other codecs must keep their strict packet

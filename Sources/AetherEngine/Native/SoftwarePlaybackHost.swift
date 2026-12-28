@@ -28,7 +28,7 @@ final class SoftwarePlaybackHost {
         case AV_CODEC_ID_WMV1.rawValue, AV_CODEC_ID_WMV2.rawValue: return 1
         // VP9 and AV1 packets come in presentation order: a hidden reference shares the packet of the
         // picture shown with it (a VP9 superframe, an AV1 temporal unit). Matroska rounds a 60 fps
-        // picture to 16 ms over 16/17 ms timestamps, so the duration model split at every other one.
+        // picture to 16 ms over 16/17 ms timestamps, so the duration model split after two of three pictures.
         case AV_CODEC_ID_VP9.rawValue, AV_CODEC_ID_AV1.rawValue: return 1
         default: return nil
         }
