@@ -2229,6 +2229,7 @@ final class SoftwarePlaybackHost {
         #endif
         self.audioOutput = audioOutput
         if case .bitstream = audioRoute { audioOutput.keepsBurstsAcrossPause = true }
+        audioOutput.timeline.setLive(isLive)
         renderer.setTimeline(audioOutput.timeline)   // AE#395
         self.audioOutput?.volume = volume
         self.audioOutput?.setPresentationOffset(seconds: audioDelaySeconds)   // AE#464

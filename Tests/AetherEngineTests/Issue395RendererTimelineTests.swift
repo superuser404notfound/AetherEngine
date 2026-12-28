@@ -77,4 +77,54 @@ struct Issue395RendererTimelineTests {
         #expect(output.sourceTimebase === output.synchronizer.timebase)
         output.stop()
     }
+
+    @Test("a live start below zero is placed at the headroom; on demand it keeps origin 0")
+    func liveStartBelowZeroIsMoved() {
+        for first in [-59.9, -14.219, -0.5] {
+            let start = first - RendererTimelinePolicy.origin(firstSourceSeconds: first, isLive: true)
+            #expect(start >= RendererTimelinePolicy.headroomSeconds)
+            #expect(start < RendererTimelinePolicy.headroomSeconds + 1)
+            #expect(RendererTimelinePolicy.origin(firstSourceSeconds: first) == 0)
+        }
+        #expect(RendererTimelinePolicy.origin(firstSourceSeconds: 0, isLive: true) == 0)
+        #expect(RendererTimelinePolicy.origin(firstSourceSeconds: 599, isLive: true) == 0)
+        #expect(RendererTimelinePolicy.origin(firstSourceSeconds: -.infinity, isLive: true) == 0)
+    }
+
+    @Test("a live clock below zero stays positive on the synchronizer, across the wrap and on a rewind behind it")
+    func liveClockBelowZeroAcrossTheWrap() throws {
+        let output = AudioOutput()
+        defer { output.stop() }
+        output.timeline.setLive(true)
+        output.seekClock(to: CMTime(seconds: -14.219, preferredTimescale: 90000), rate: 0)
+        let origin = try #require(output.timeline.origin)
+        for source in [-14.219, 0, 5.5, -13] {
+            output.seekClock(to: CMTime(seconds: source, preferredTimescale: 90000), rate: 0)
+            #expect(abs(output.currentTimeSeconds - source) < 0.01)
+            #expect(output.synchronizer.currentTime().seconds > 0)
+            #expect(abs(output.synchronizer.currentTime().seconds - (source - origin)) < 0.01)
+            #expect(abs(CMTimebaseGetTime(output.sourceTimebase).seconds - source) < 0.01)
+        }
+    }
+
+    @MainActor
+    @Test("the layer's frames cross the wrap on positive, evenly spaced stamps, on the clock's own axis")
+    func layerStampsAcrossTheWrap() {
+        let output = AudioOutput()
+        defer { output.stop() }
+        output.timeline.setLive(true)
+        let renderer = SampleBufferRenderer()
+        renderer.setTimeline(output.timeline)
+        output.seekClock(to: CMTime(value: -90000, timescale: 90000), rate: 0)
+        let anchor = output.synchronizer.currentTime()
+        var previous: CMTime?
+        for frame in 0..<50 {
+            let source = CMTime(value: CMTimeValue(-90000 + frame * 3600), timescale: 90000)
+            let shown = renderer.sampleTiming(pts: source, nextPTS: nil).pts
+            #expect(shown.seconds > 0)
+            #expect(abs(CMTimeSubtract(shown, anchor).seconds - Double(frame) * 0.04) < 0.001)
+            if let previous { #expect(CMTimeSubtract(shown, previous) == CMTime(value: 3600, timescale: 90000)) }
+            previous = shown
+        }
+    }
 }

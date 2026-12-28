@@ -16,11 +16,24 @@ import CoreMedia
 /// audio buffer and the first video frame comes first, and holds for the whole session: buffers
 /// already queued keep the stamps they were given, so it can never move under them.
 ///
+/// A live session that starts below zero (a join just before the 33-bit PTS wrap) is moved as well.
+/// `AVSampleBufferDisplayLayer` on a screen does not hold its queue to a length while the stamps are
+/// negative: at 25 fps `isReadyForMoreMediaData` let it fill to 5.4 s instead of 0.24 s, and it dropped 58
+/// of 156 frames. The same frames from 6 s or 10794 s on lost none (macOS 27.3, 2026-12-28).
+///
 /// Varispeed bends the axis on top: while it runs, a second of the renderers is `factor` seconds of the source.
 final class RendererTimeline: @unchecked Sendable {
 
     private let lock = NSLock()
     private var _origin: Double?
+    private var isLive = false
+
+    /// Set by the software host before the session's first stamp.
+    func setLive(_ live: Bool) {
+        lock.lock()
+        isLive = live
+        lock.unlock()
+    }
 
     /// Source seconds the renderers call zero, nil until the first stamp.
     var origin: Double? {
@@ -66,7 +79,7 @@ final class RendererTimeline: @unchecked Sendable {
             origin = existing
             latchedNow = false
         } else {
-            origin = RendererTimelinePolicy.origin(firstSourceSeconds: seconds)
+            origin = RendererTimelinePolicy.origin(firstSourceSeconds: seconds, isLive: isLive)
             _origin = origin
             latchedNow = true
         }
@@ -174,13 +187,15 @@ final class RendererTimeline: @unchecked Sendable {
 /// A source that starts within `headroomSeconds` of zero keeps origin 0, so an ordinary file plays on
 /// exactly the stamps it always had. Anything later starts its renderers at `headroomSeconds`, which
 /// leaves that much room for a seek back (a DVR window) before the stamps go negative, and about 9.4
-/// hours of forward play before they reach the 44739 s line again.
+/// hours of forward play before they reach the 44739 s line again. A live session that starts below zero
+/// is placed the same way, so its stamps stay positive across the wrap and on a seek back in front of it.
+/// On demand such a start keeps origin 0: its clock starts at zero, and nothing before that is shown.
 enum RendererTimelinePolicy {
 
     static let headroomSeconds: Double = 3 * 3600
 
-    static func origin(firstSourceSeconds seconds: Double) -> Double {
-        guard seconds.isFinite, seconds > headroomSeconds else { return 0 }
+    static func origin(firstSourceSeconds seconds: Double, isLive: Bool = false) -> Double {
+        guard seconds.isFinite, seconds > headroomSeconds || (isLive && seconds < 0) else { return 0 }
         return (seconds - headroomSeconds).rounded(.down)
     }
 }
