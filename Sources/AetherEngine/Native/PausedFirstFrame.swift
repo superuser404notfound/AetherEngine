@@ -73,8 +73,19 @@ enum PausedFirstFrame {
     /// first AUDIO packet, which a mid-GOP join puts ahead of the first keyframe: the frame is decoded
     /// and would still never show. An unarmed clock is left alone, because the loop arms it at a sample
     /// it reads after this frame.
-    static func presentationAnchor(framePTS: Double, clockArmed: Bool, clockSeconds: Double) -> Double? {
+    ///
+    /// On demand the clock stands where the viewer asked to be, and the frame there is at most a frame
+    /// duration ahead. A frame further ahead means the picture itself begins later: a film whose video
+    /// starts 4.4 s after its audio, seeked to 0 while paused, had its clock moved to 4.4 and never
+    /// played the sound before it. Past `onDemandReachSeconds` the clock stays, and the frame shows when
+    /// playback reaches it, as it does from the start of the file.
+    static func presentationAnchor(framePTS: Double, clockArmed: Bool, clockSeconds: Double,
+                                   isLive: Bool) -> Double? {
         guard clockArmed, framePTS.isFinite, clockSeconds.isFinite, clockSeconds < framePTS else { return nil }
+        guard isLive || framePTS - clockSeconds <= onDemandReachSeconds else { return nil }
         return framePTS
     }
+
+    /// Wide enough for a one-picture-a-second source, narrower than a late video start worth hearing.
+    static let onDemandReachSeconds: Double = 1.0
 }

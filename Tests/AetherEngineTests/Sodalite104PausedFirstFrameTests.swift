@@ -42,20 +42,32 @@ struct Sodalite104PausedFirstFrameTests {
     @Test("the reporter's tune: armed on audio ahead of the keyframe, the stopped clock moves onto the frame")
     func anchorsAClockStandingBeforeTheFrame() {
         #expect(PausedFirstFrame.presentationAnchor(
-            framePTS: 26116.9, clockArmed: true, clockSeconds: 26115.74) == 26116.9)
+            framePTS: 26116.9, clockArmed: true, clockSeconds: 26115.74, isLive: true) == 26116.9)
+    }
+
+    @Test("on demand the clock moves onto the frame at the landing, and stays where the picture begins later")
+    func onDemandClockStaysBeforeALateVideoStart() {
+        #expect(PausedFirstFrame.presentationAnchor(
+            framePTS: 6.025, clockArmed: true, clockSeconds: 6, isLive: false) == 6.025)
+        #expect(PausedFirstFrame.presentationAnchor(
+            framePTS: 1, clockArmed: true, clockSeconds: 0, isLive: false) == 1)
+        #expect(PausedFirstFrame.presentationAnchor(
+            framePTS: 4.425, clockArmed: true, clockSeconds: 0, isLive: false) == nil)
+        #expect(PausedFirstFrame.presentationAnchor(
+            framePTS: 4.425, clockArmed: true, clockSeconds: 0, isLive: true) == 4.425)
     }
 
     @Test("a clock already at or past the frame presents it where it stands")
     func leavesAClockAtOrPastTheFrame() {
-        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: 10) == nil)
-        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: 12) == nil)
+        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: 10, isLive: true) == nil)
+        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: 12, isLive: true) == nil)
     }
 
     @Test("an unarmed or unreadable clock is left to the loop that arms it")
     func leavesAnUnarmedClock() {
-        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: false, clockSeconds: 0) == nil)
-        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: .nan) == nil)
-        #expect(PausedFirstFrame.presentationAnchor(framePTS: .nan, clockArmed: true, clockSeconds: 0) == nil)
+        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: false, clockSeconds: 0, isLive: true) == nil)
+        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: .nan, isLive: true) == nil)
+        #expect(PausedFirstFrame.presentationAnchor(framePTS: .nan, clockArmed: true, clockSeconds: 0, isLive: true) == nil)
     }
 
     @MainActor

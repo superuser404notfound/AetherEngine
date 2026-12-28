@@ -2737,7 +2737,7 @@ final class SoftwarePlaybackHost {
                   generation == self.seekGeneration, let aOut = self.audioOutput else { return }
             let clock = aOut.currentTimeSeconds
             let anchor = PausedFirstFrame.presentationAnchor(
-                framePTS: pts, clockArmed: self.clockArmed, clockSeconds: clock)
+                framePTS: pts, clockArmed: self.clockArmed, clockSeconds: clock, isLive: self.isLive)
             if let anchor {
                 aOut.seekClock(to: CMTime(seconds: anchor, preferredTimescale: 90000), rate: 0)
             }
