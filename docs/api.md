@@ -2859,7 +2859,7 @@ Two families: cache-backed stills from the active session (no second connection)
 **`supportsCacheBackedStills`** is true for any native session, a software live session, a software VOD session reading a remote source, and one playing a local file. A local `.mpd` counts as a remote source: its media is remote. False before load.
 
 - Show or hide the scrub-preview feature based on it. It reports capability, not whether a given frame is available. A brief nil from `scrubThumbnail` while a segment is still being produced, or for a position the cache does not hold, is expected and means "time only, no image".
-- A software session playing a local file keeps no packet cache, so a `FrameExtractor` decodes its stills from the file. No connection is opened. `scrubPreviewFrame` honours `isCancelled` and the 750 ms / 900 packet bound, and reports the decoded frame's own time as `actualSeconds`. A Dolby Vision Profile 7 title shows its base layer. A file URL on a network mount opens a second file handle to that mount.
+- A software session playing a local file keeps no packet cache, so a `FrameExtractor` decodes its stills from the file. No connection is opened. `scrubPreviewFrame` honours `isCancelled` and the 750 ms / 900 packet bound, and reports the decoded frame's own time as `actualSeconds`; a frame that carries no time returns nil there, while `scrubThumbnail` still shows it. A Dolby Vision Profile 7 title shows its base layer. A file URL on a network mount opens a second file handle to that mount.
 - A Dolby Vision Profile 5 / 10.0 source without the `DolbyVisionStillReshaping` trait reads false here; `scrubPreviewDrawsInView` is its preview.
 
 ### Timestamped scrub frames

@@ -108,6 +108,36 @@ struct TimedStillTests {
         await extractor.shutdown()
     }
 
+    /// AVI and VFW Matroska keyframes arrive without a presentation time. Playback takes the decoder's
+    /// own placement for those, and so does a still.
+    @Test("a keyframe the container stamps no presentation time on is timed the way playback times it")
+    func containerWithoutPresentationTimes() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("grey-steps-\(UUID().uuidString).avi")
+        try GreyStepsFixture.avi.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        try await engine.load(url: file, options: LoadOptions(autoplay: false))
+        #expect(engine.playbackBackend == .software)
+        let extractor = try #require(engine.makeFrameExtractor())
+
+        // `ffprobe -show_entries frame` stamps this keyframe 5.5 s, the clock playback shows it at.
+        let still = try await settledStill(engine, at: 4.7, from: extractor)
+        #expect(try GreyStepsFixture.step(of: #require(still.outcome.image)) == 2)
+        #expect(abs(try #require(still.actualSeconds) - 5.5) < 0.01)
+
+        // The session's own still reads the file too, and may not label the keyframe with the request.
+        let frame = try #require(await engine.scrubPreviewFrame(
+            atSeconds: 4.7, refined: false, maxWidth: 64, isCancelled: { false }))
+        #expect(abs(frame.actualSeconds - 5.5) < 0.01)
+
+        // Decoding on to a target needs the times as well: without them the first keyframe passed for it.
+        let exact = try #require(await engine.scrubPreviewFrame(
+            atSeconds: 1.5, refined: true, maxWidth: 64, isCancelled: { false }))
+        #expect(abs(exact.actualSeconds - 1.5) < 0.01)
+        await extractor.shutdown()
+    }
+
     @Test("without a session axis there is no still, and only a load in progress is worth asking again")
     func noAxis() async throws {
         let data = try #require(GreyStepsFixture.matroska[0])

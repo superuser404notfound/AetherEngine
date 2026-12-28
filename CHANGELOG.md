@@ -65,6 +65,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **Stills from AVI and VFW Matroska files know their time.** Such a file states no presentation times. Playback uses
+  the decoder's placement instead, but `FrameExtractor` did not: a frame-accurate still returned the first keyframe
+  after the seek, and `scrubPreviewFrame` on a local file labelled it with the requested time. A frame that
+  still carries no time now returns nil there; `scrubThumbnail` shows it as before.
 - **Playback no longer freezes minutes after a long source outage (AE#1494, reported and analysed by @samimt55).** With a
   deep buffer, the native path restarted its producer below the media it still held once the source was back. When it
   reached a segment it had to write again, nobody did, and the item failed about two minutes later. The engine now

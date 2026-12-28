@@ -781,6 +781,13 @@ final class FrameDecodeContext: @unchecked Sendable {
                     break                           // real error: try next packet
                 }
 
+                // #407: a frame the container stamped no presentation time on (AVI, VFW Matroska) gets the
+                // time playback gives it, before the target test and the reported time read it.
+                if let repaired = SoftwareVideoDecoder.repairedPTS(
+                    pts: f.pointee.pts, bestEffort: f.pointee.best_effort_timestamp) {
+                    f.pointee.pts = repaired
+                }
+
                 // AE#499: before the DV, tone-map and sws branches below read it, and before the
                 // hardware transfer copies its props onto the software frame.
                 ColorDescription.backfill(frame: f, container: containerColor)

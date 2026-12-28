@@ -92,7 +92,9 @@ extension AetherEngine {
             if softwareStillsFromLocalFile {
                 let result = await localSoftwareStill(atSessionSeconds: seconds, refined: refined,
                                                       maxWidth: maxWidth, isCancelled: isCancelled)
-                return gen == loadGeneration && !Task.isCancelled && !isCancelled() ? result : nil
+                guard gen == loadGeneration, !Task.isCancelled, !isCancelled(),
+                      let result, let actual = result.actualSeconds else { return nil }
+                return ScrubFrame(image: result.image, actualSeconds: actual, refined: refined)
             }
             let result = await host.scrubPreviewFrame(atSessionSeconds: seconds, refined: refined,
                                                      maxWidth: maxWidth, isCancelled: isCancelled)
@@ -315,9 +317,10 @@ extension AetherEngine {
     /// The still for a local-file software session. `refined` asks for the frame at the target, not
     /// the keyframe before it. The extractor takes the source axis, which `seek(to:)` also lands on
     /// after its session-to-source shift. It decodes the base layer, the same picture the host's
-    /// own decoder shows for a dual-layer Dolby Vision title.
+    /// own decoder shows for a dual-layer Dolby Vision title. `actualSeconds` is the decoded frame's time
+    /// on the session axis, nil when the source stamps none.
     func localSoftwareStill(atSessionSeconds seconds: Double, refined: Bool, maxWidth: Int,
-                            isCancelled: @escaping @Sendable () -> Bool) async -> ScrubFrame? {
+                            isCancelled: @escaping @Sendable () -> Bool) async -> (image: CGImage, actualSeconds: Double?)? {
         guard let host = softwareHost, softwareStillsFromLocalFile, seconds.isFinite, seconds >= 0 else { return nil }
         let gen = loadGeneration
         guard let extractor = scrubExtractor(key: Self.localSoftwareStillKey, make: { makeFrameExtractor() }) else {
@@ -329,11 +332,8 @@ extension AetherEngine {
                 await extractor.boundedLocalStill(at: source, refined: refined, maxWidth: maxWidth,
                                                   isCancelled: isCancelled)
             }) else { return nil }
-        // The time of the frame that was decoded, back on the session axis. A source that stamps no
-        // frame time can only be labelled with the request.
         let zero = host.sourceSeconds(forSession: 0)
-        let actual = still.decodedSeconds.map { max(0, $0 - zero) } ?? seconds
-        return ScrubFrame(image: still.image, actualSeconds: actual, refined: refined)
+        return (still.image, still.decodedSeconds.map { max(0, PresentationAxis.display(sourcePTS: $0, origin: zero)) })
     }
 
     /// True when the active session can serve cache-backed stills from `scrubThumbnail` with no
