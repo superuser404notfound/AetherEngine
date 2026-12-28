@@ -24,12 +24,15 @@ struct TimedStillTests {
     /// answer does not wait for the 1 Hz sampler.
     private func settledStill(_ engine: AetherEngine, at seconds: Double,
                               from extractor: FrameExtractor) async throws -> TimedStill {
-        while true {
+        var settled: TimedStill?
+        try await waitFor {
             for _ in 0..<FrameExtractor.yieldHealthyTicksRequired { engine.extractorYieldState.recordTick(healthy: true) }
             let still = await engine.timedStill(atSeconds: seconds, from: extractor, maxWidth: 64)
-            guard case .yielded = still.outcome else { return still }
-            try await Task.sleep(for: .milliseconds(20))
+            if case .yielded = still.outcome { return false }
+            settled = still
+            return true
         }
+        return try #require(settled)
     }
 
     /// The native route shows the container's start at 0 whatever it is. The software route does so only
@@ -58,9 +61,9 @@ struct TimedStillTests {
         // The stills from the session's own buffer were on the seek axis before, so they are the check
         // on the arithmetic above.
         var resident: ScrubFrame?
-        while resident == nil {
+        try await waitFor {
             resident = await engine.scrubPreviewFrame(atSeconds: 5, refined: false, maxWidth: 64, isCancelled: { false })
-            if resident == nil { try await Task.sleep(for: .milliseconds(20)) }
+            return resident != nil
         }
         let frame = try #require(resident)
         let still = try await settledStill(engine, at: frame.actualSeconds, from: extractor)
