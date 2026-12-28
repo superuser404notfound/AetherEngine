@@ -906,6 +906,49 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
                      failure.kind.rawValue))
     }
     defer { escalationSub.cancel() }
+    // `retune`: what a live host does with `liveSourceReset` (docs/api.md, the retune request). It
+    // backs off, asks for the in-engine recovery, and loads the channel again when that says no.
+    // One retune in flight, and 20 s between two of them, the spacing of the reference host
+    // (Examples/LiveHost).
+    let retuneOptions = options
+    let retuneInFlight = UncheckedBox(false)
+    let retunePending = UncheckedBox(false)
+    let retuneLastAt = UncheckedBox<Date?>(nil)
+    // Set once --audio-stats has its monitor: the tap is bound to the session it was installed on.
+    let retuneReinstallsAudioTap = UncheckedBox<(() -> Void)?>(nil)
+    let retuneSub = hostCalls.contains("retune") ? engine.liveSourceReset.sink { [weak engine] in
+        Task { @MainActor in
+            guard let engine else { return }
+            print("  HOSTCALL retune: liveSourceReset")
+            guard !retuneInFlight.value else {
+                retunePending.value = true
+                return
+            }
+            retuneInFlight.value = true
+            defer { retuneInFlight.value = false }
+            repeat {
+                retunePending.value = false
+                let sinceLast = retuneLastAt.value.map { Date().timeIntervalSince($0) } ?? .infinity
+                let wait = max(0.5, 20 - sinceLast)
+                if wait > 0.5 { print("  HOSTCALL retune: spacing, answering in \(String(format: "%.0f", wait)) s") }
+                do { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) } catch { return }
+                retuneLastAt.value = Date()
+                if engine.retryLiveSourceRecovery() {
+                    print("  HOSTCALL retune: the engine took the retry")
+                    continue
+                }
+                print("  HOSTCALL retune: loading the channel again")
+                do {
+                    _ = try await engine.load(url: url, options: retuneOptions)
+                    engine.play()
+                    retuneReinstallsAudioTap.value?()
+                } catch {
+                    print("  HOSTCALL retune: load failed: \(error.localizedDescription)")
+                }
+            } while retunePending.value
+        }
+    } : nil
+    defer { retuneSub?.cancel() }
     // `reloadnext`: every published state, because what a host reacts to at an episode seam is a
     // transition that lasts a millisecond and never shows up in the once-a-second status line.
     let stateTraceStart = Date()
@@ -1108,6 +1151,8 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
             // exists (the foreground retune's hold-paused policy). Resumed at tick 8.
             print("  HOSTCALL pause() right after load")
             engine.pause()
+        case "retune":
+            break  // subscribed before the load
         case "reloadlive", "reloadnext", "seekback", "overlapseek", "rescrub", "pauseseek", "pausehold", "still", "stallclock", "pausereload", "playreload", "extplayreload":
             break  // reloadlive and reloadnext handled at load time, the rest in the telemetry loop
         case "nativesubs":
@@ -1119,7 +1164,7 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
             || call.hasPrefix("stopreopen"):
             break  // #433 / Sodalite#156, all in the telemetry loop; `@N` picks the tick
         default:
-            print("  HOSTCALL unknown '\(call)' (use play,extractor,setrate,ratehold,pausestart,reloadlive,reloadnext,seekback,seekfar,overlapseek,rescrub,pauseseek,pausehold,still,stallclock,pausereload,playreload,extplayreload,nativesubs,nativerender,subsoff,subson,subsatload,lanreload,stopreopen)")
+            print("  HOSTCALL unknown '\(call)' (use play,extractor,setrate,ratehold,pausestart,retune,reloadlive,reloadnext,seekback,seekfar,overlapseek,rescrub,pauseseek,pausehold,still,stallclock,pausereload,playreload,extplayreload,nativesubs,nativerender,subsoff,subson,subsatload,lanreload,stopreopen)")
         }
     }
     defer { if let frameExtractor { Task { await frameExtractor.shutdown() } } }
@@ -1146,6 +1191,13 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
             // A finished stream and a stream that stopped yielding look identical from the
             // buffer counter, and they are different defects (#356).
             print("  AUDIOTAP stream finished (buffers=\(mon.bufferCount))")
+        }
+        retuneReinstallsAudioTap.value = {
+            let restream = engine.installAudioTap()
+            print("  AUDIOTAP re-installed after the retune (deliverySource=\(engine.audioTapHasDeliverySource))")
+            Task { @MainActor in
+                for await buf in restream { mon.consume(buf) }
+            }
         }
     }
 

@@ -343,19 +343,197 @@ struct LiveTimelineFoldTests {
         #expect(fold.offsetSeconds(for: .audio) == 0)
     }
 
-    @Test("a backward step, a single stream and a source that is not live keep the ten second threshold")
+    @Test("a single stream and a source that is not live keep the ten second threshold")
     func shortJumpsElsewhereAreLeftAlone() {
         var live = LiveTimelineFold(foldsShortForwardJumps: true)
-        for t in [10, 10.04, 10.08, 17.0] { live.observe(.video, rawSeconds: t) }
+        for t in [10, 10.04, 10.08, 17.0, 17.04, 12.0] { live.observe(.video, rawSeconds: t) }
         #expect(live.offsetSeconds(for: .video) == 0)
-        for t in [17.0, 17.03, 10.0] { live.observe(.audio, rawSeconds: t) }
-        #expect(live.offsetSeconds(for: .audio) == 0)
         var recorded = LiveTimelineFold()
         for t in [10, 10.04, 17.0] {
             recorded.observe(.audio, rawSeconds: t)
             recorded.observe(.video, rawSeconds: t)
         }
         #expect(recorded.offsetSeconds(for: .video) == 0)
+    }
+
+    // MARK: Streams that cross a clock restart apart
+
+    /// 2^33 ticks of 90 kHz: what libavformat adds when a live MPEG-TS clock starts again near zero.
+    private static let wrapSeconds = 8_589_934_592.0 / 90_000
+
+    /// The old program up to 1344.4 s with its sound ending `soundEndsEarly` before its picture, then a
+    /// program whose clock starts at 1.4 s (read as 1.4 s plus one wrap) and whose sound starts `soundStartsLate`
+    /// after its picture.
+    private static func clockRestart(soundEndsEarly: Double, soundStartsLate: Double) -> LiveTimelineFold {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var t = 1_334.0
+        while t < 1_344.4 {
+            fold.observe(.video, rawSeconds: t)
+            if t < 1_344.4 - soundEndsEarly { fold.observe(.audio, rawSeconds: t) }
+            t += 0.02
+        }
+        t = 1.4
+        while t < 21.4 {
+            fold.observe(.video, rawSeconds: t + wrapSeconds)
+            if t >= 1.4 + soundStartsLate { fold.observe(.audio, rawSeconds: t + wrapSeconds) }
+            t += 0.02
+        }
+        return fold
+    }
+
+    @Test("sound that ends before its picture at a clock restart lands on the picture's offset",
+          arguments: [0.0, 0.87, 0.99, 1.01, 1.07, 2.5])
+    func soundEndsBeforeThePictureAtARestart(early: Double) {
+        let fold = Self.clockRestart(soundEndsEarly: early, soundStartsLate: 0)
+        #expect(fold.offsetSeconds(for: .audio) == fold.offsetSeconds(for: .video))
+        #expect(abs(fold.offsetSeconds(for: .video) - (Self.wrapSeconds - 1_343.0)) < 0.1)
+    }
+
+    @Test("sound that starts seconds after the picture behind a clock restart lands on the picture's offset",
+          arguments: [2.0, 10.0])
+    func soundStartsLateBehindARestart(late: Double) {
+        let fold = Self.clockRestart(soundEndsEarly: 0.9, soundStartsLate: late)
+        #expect(fold.offsetSeconds(for: .audio) == fold.offsetSeconds(for: .video))
+    }
+
+    @Test("the correction libavformat takes back later moves both streams together")
+    func wrapCorrectionTakenBack() {
+        var fold = Self.clockRestart(soundEndsEarly: 1.07, soundStartsLate: 0)
+        // 21.4 s into the new program the wrap is no longer added: a step of exactly -2^33 ticks.
+        var t = 21.4
+        while t < 30 {
+            fold.observe(.video, rawSeconds: t)
+            fold.observe(.audio, rawSeconds: t - 0.1)
+            t += 0.02
+        }
+        #expect(fold.offsetSeconds(for: .audio) == fold.offsetSeconds(for: .video))
+        #expect(abs(fold.offsetSeconds(for: .video) + 1_343.0) < 0.1)
+    }
+
+    @Test("a stream whose own timestamps jump away from the other's keeps its own continuity")
+    func aLoneJumpIsNotShared() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var t = 100.0
+        while t < 110 {
+            fold.observe(.video, rawSeconds: t)
+            fold.observe(.audio, rawSeconds: t < 105 ? t : t + 600)
+            t += 0.02
+        }
+        #expect(fold.offsetSeconds(for: .video) == 0)
+        #expect(abs(fold.offsetSeconds(for: .audio) - 600) < 0.1)
+    }
+
+    // MARK: A clock that steps back a few seconds
+
+    @Test("a backward step in both streams folds whichever stream reaches it first, so the program carries on",
+          arguments: [-2.0, -5.0, -8.0], [-1.5, -0.8, 0, 0.8, 1.5])
+    func backwardStepInBothStreamsFolds(step: Double, audioLag: Double) {
+        let result = Self.liveFold(videoJump: step, audioJump: step, audioLag: audioLag)
+        #expect(Self.largestStep(result.video) < 0.1)
+        #expect(Self.largestStep(result.audio) < 0.1)
+        #expect(result.fold.offsetSeconds(for: .video) == result.fold.offsetSeconds(for: .audio))
+        #expect(abs(result.fold.offsetSeconds(for: .video) - step) < 0.1)
+    }
+
+    @Test("a backward step shorter than the threshold is left alone, one just over it folds")
+    func backwardThreshold() {
+        func offset(after step: Double) -> Double {
+            var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+            for packet in Self.readOrder(until: 20, shiftedIn: 10..<100, by: step) {
+                fold.observe(packet.stream, rawSeconds: packet.raw)
+            }
+            #expect(fold.offsetSeconds(for: .video) == fold.offsetSeconds(for: .audio))
+            return fold.offsetSeconds(for: .video)
+        }
+        #expect(offset(after: -(LiveTimelineFold.shortBackwardSeconds - 0.2)) == 0)
+        #expect(abs(offset(after: -(LiveTimelineFold.shortBackwardSeconds + 0.2))
+                    + LiveTimelineFold.shortBackwardSeconds + 0.2) < 0.1)
+    }
+
+    @Test("pictures in decode order step back by their reorder depth without opening a fold")
+    func reorderedPicturesAreNotAStep() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var seams = 0
+        // A 16 frame pyramid at 24 fps: the anchor comes first, the pictures before it follow.
+        for group in 0..<40 {
+            let start = Double(group * 16) / 24
+            for frame in [16, 8, 4, 2, 1, 3, 6, 5, 7, 12, 10, 9, 11, 14, 13, 15] {
+                if fold.observe(.video, rawSeconds: start + Double(frame) / 24) != nil { seams += 1 }
+            }
+            var t = start
+            while t < start + 16.0 / 24 {
+                if fold.observe(.audio, rawSeconds: t) != nil { seams += 1 }
+                t += 0.032
+            }
+        }
+        #expect(seams == 0)
+        #expect(fold.offsetSeconds(for: .video) == 0)
+    }
+
+    @Test("a backward step in one stream alone is taken back within about a second", arguments: [LiveTimelineFold.Stream.video, .audio])
+    func backwardStepInOneStreamIsTakenBack(stepping: LiveTimelineFold.Stream) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var seams: [LiveTimelineFold.Seam] = []
+        for packet in Self.readOrder(until: 20) {
+            let raw = packet.stream == stepping && packet.raw >= 10 ? packet.raw - 4 : packet.raw
+            if let seam = fold.observe(packet.stream, rawSeconds: raw) { seams.append(seam) }
+        }
+        #expect(seams.count == 2)
+        #expect(seams.last?.takenBack == true)
+        #expect(seams.last?.stream == stepping)
+        #expect(fold.offsetSeconds(for: .video) == 0)
+        #expect(fold.offsetSeconds(for: .audio) == 0)
+    }
+
+    @Test("a short run of packets stamped 5 s behind leaves no offset", arguments: [-0.3, 0, 0.3])
+    func shortRunStampedBehindReturns(audioLag: Double) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for packet in Self.readOrder(until: 20, shiftedIn: 10..<10.7, by: -5, audioLagSeconds: audioLag) {
+            fold.observe(packet.stream, rawSeconds: packet.raw)
+        }
+        #expect(fold.offsetSeconds(for: .video) == 0)
+        #expect(fold.offsetSeconds(for: .audio) == 0)
+    }
+
+    // MARK: Whether a jump flushes the decoders
+
+    @Test("decoders are flushed at a short jump only where media was lost")
+    func decodersAreFlushedOnlyOverDamage() {
+        func seam(_ stream: LiveTimelineFold.Stream = .video, to raw: Double, takenBack: Bool = false) -> LiveTimelineFold.Seam {
+            LiveTimelineFold.Seam(stream: stream, previousSeconds: 60, rawSeconds: raw, offsetSeconds: raw - 60.04,
+                                  adopted: false, takenBack: takenBack)
+        }
+        // The clock stepped under a picture that carries on, ahead or back.
+        #expect(!seam(to: 65.04).flushesDecoders(lastDamagedVideoSeconds: -.infinity))
+        #expect(!seam(to: 55.04).flushesDecoders(lastDamagedVideoSeconds: -.infinity))
+        // Damage well before the jump is another event.
+        #expect(!seam(to: 65.04).flushesDecoders(lastDamagedVideoSeconds: 60 - LiveTimelineFold.damageWindowSeconds))
+        // The demuxer marked a packet just ahead of the jump: media was lost.
+        #expect(seam(to: 63.04).flushesDecoders(lastDamagedVideoSeconds: 59.96))
+        // Other media follows a long jump, whatever came before.
+        #expect(seam(to: 60 + LiveTimelineFold.thresholdSeconds).flushesDecoders(lastDamagedVideoSeconds: -.infinity))
+        #expect(seam(to: 60 - LiveTimelineFold.thresholdSeconds).flushesDecoders(lastDamagedVideoSeconds: -.infinity))
+        // Only the picture's own jump does it, and not a fold that was taken back.
+        #expect(!seam(.audio, to: 660).flushesDecoders(lastDamagedVideoSeconds: 59.96))
+        #expect(!seam(to: 63.04, takenBack: true).flushesDecoders(lastDamagedVideoSeconds: 59.96))
+    }
+
+    @Test("a step back behind a new connection is not folded")
+    func stepBackBehindANewConnection() {
+        for isRecent in [false, true] {
+            var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+            for index in 0..<200 {
+                fold.observe(.video, rawSeconds: 100 + Double(index) * 0.04)
+                fold.observe(.audio, rawSeconds: 100 + Double(index) * 0.04)
+            }
+            fold.ignoresShortBackwardSteps = isRecent
+            for index in 0..<100 {
+                fold.observe(.video, rawSeconds: 102 + Double(index) * 0.04)
+                fold.observe(.audio, rawSeconds: 102 + Double(index) * 0.04)
+            }
+            #expect((abs(fold.offsetSeconds(for: .video)) < 0.01) == isRecent)
+            #expect((abs(fold.offsetSeconds(for: .audio)) < 0.01) == isRecent)
+        }
     }
 
     @Test("audio behind a hole is on an unconfirmed fold until the video has played past it")

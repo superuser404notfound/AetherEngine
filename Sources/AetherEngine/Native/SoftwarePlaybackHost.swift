@@ -800,6 +800,7 @@ final class SoftwarePlaybackHost {
         audioShapingApplied = audioShaping.isActive(forSourceChannels: stream.pointee.codecpar.pointee.ch_layout.nb_channels)
             && made.route.carriesShaping(audioShaping)
         selection.replace(streamIndex: index, decoder: made.producer, timeBaseSeconds: timeBaseSeconds)
+        liveReplayContext.playedAudioStream = index
         outgoing?.close()
         if dvrRing == nil {
             directLiveReadAhead?.packets.wakeConsumer()
@@ -882,6 +883,7 @@ final class SoftwarePlaybackHost {
     nonisolated(unsafe) var liveSourceEndedAtSeam: (@Sendable () -> Bool)?
     /// Called on the main actor in place of the end of media when `liveSourceEndedAtSeam` is true.
     var onLiveSourceSeam: (() -> Void)?
+    nonisolated let liveReplayContext = LiveReplayContext()
     /// `LoadOptions.liveEdgeCushionSeconds`. Set by the engine before `load()`.
     nonisolated(unsafe) var liveEdgeCushionSeconds: Double?
     /// The origin this live session's rhythm is remembered under (`LiveSourceCadenceMemory`), nil when
@@ -2378,9 +2380,10 @@ final class SoftwarePlaybackHost {
         if isLive, dvrRing == nil, audioDecoder != nil {
             let videoIndex = videoStreamIndex
             let audioIndex = audioStreamIndex
+            let replayContext = liveReplayContext
             let result = await BlockingWork.detached(priority: .userInitiated) {
                 try DirectLiveAudioReadAhead(
-                    demuxer: dem, videoIndex: videoIndex, audioIndex: audioIndex
+                    demuxer: dem, videoIndex: videoIndex, audioIndex: audioIndex, replayContext: replayContext
                 )
             }.result
             let source: DirectLiveAudioReadAhead?
@@ -3878,6 +3881,7 @@ final class SoftwarePlaybackHost {
             self?.onClockSessionZero?(zero)
         }
 
+        let replayContext = liveReplayContext
         if liveSession, let ring {
             let alternateAudio = Self.alternateAudioStreams(of: dem, reference: aIdx)
             let audioSelection = LiveAudioSelection(streamIndex: aIdx, decoder: aDec, timeBaseSeconds: aTbSec)
@@ -3982,7 +3986,8 @@ final class SoftwarePlaybackHost {
                     subtitleTapSink: getSubtitleTapSink,
                     recordingTap: recordingTap,
                     recordingFoldAxis: recordingFoldAxis,
-                    playedMedia: playedMediaLedger
+                    playedMedia: playedMediaLedger,
+                    replayContext: replayContext
                 )
             }
             let lookahead = audioLookahead
@@ -4107,7 +4112,8 @@ final class SoftwarePlaybackHost {
                 noteRebuffering: noteRebuffering,
                 noteRebufferProgress: noteRebufferProgress,
                 audioSelection: audioSelectionForLoop,
-                alternateAudioStreams: alternateAudioForLoop
+                alternateAudioStreams: alternateAudioForLoop,
+                replayContext: replayContext
             )
         }
     }
@@ -4147,13 +4153,17 @@ final class SoftwarePlaybackHost {
         subtitleTapSink: @Sendable () -> ((@Sendable (Int32, UnsafeMutablePointer<AVPacket>, AVRational, Bool) -> Void)?) = { nil },
         recordingTap: @escaping @Sendable (UnsafeMutablePointer<AVPacket>) -> Void = { _ in },
         recordingFoldAxis: LiveFoldAxis? = nil,
-        playedMedia: PlayedMediaLedger? = nil
+        playedMedia: PlayedMediaLedger? = nil,
+        replayContext: LiveReplayContext = LiveReplayContext()
     ) {
         var timelineFold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var storedTrackOffsets: [Int32: Double] = [:]
+        var alternateFolds = LiveAlternateFolds(streams: Array(alternateAudioStreams.keys))
         var loggedSeamCount = 0
         var lastSeenExtradata: Data? = nil
         let replayReader = LiveReplayPacketReader(videoIndex: videoStreamIndex, audioIndex: audioStreamIndex,
-            videoTimeBase: videoTimeBaseSeconds, audioTimeBase: audioTimeBaseSeconds)
+            videoTimeBase: videoTimeBaseSeconds, audioTimeBase: audioTimeBaseSeconds,
+            reconnectedAt: { demuxer.liveConnectionReplacedAt }, context: replayContext)
 
         func awaitReaderAdmission() -> Bool {
             condition.lock()
@@ -4241,13 +4251,20 @@ final class SoftwarePlaybackHost {
                 packet.pointee.pts = packet.pointee.dts
             }
 
-            // Live PTS-discontinuity, per stream (AE#1053): same fold as the combined loop. The other
-            // audio tracks share the programme clock, so they take the fold of the track it watches.
+            // Live PTS-discontinuity, per stream (AE#1053): same fold as the combined loop. Each stored
+            // audio track finds its own jumps too (`LiveAlternateFolds`). On the watched track's offset a
+            // stored packet that crosses a clock step first, or after it, lands a whole step away in the
+            // ring: one 26.5 hours ahead becomes the ring's newest time and everything real is evicted.
             let foldStream: LiveTimelineFold.Stream =
                 streamIdx == audioStreamIndex || alternateAudioTb != nil ? .audio : .video
+            timelineFold.ignoresShortBackwardSteps = replayContext.isConnectionRecent()
+            alternateFolds.ignoresShortBackwardSteps = timelineFold.ignoresShortBackwardSteps
             if streamIdx == videoStreamIndex || streamIdx == audioStreamIndex,
                packet.pointee.pts != Int64.min {
                 let tbSec = foldStream == .video ? videoTimeBaseSeconds : audioTimeBaseSeconds
+                if tbSec > 0, foldStream == .video {
+                    alternateFolds.observeVideo(rawSeconds: Double(packet.pointee.pts) * tbSec)
+                }
                 if tbSec > 0, let seam = timelineFold.observe(foldStream, rawSeconds: Double(packet.pointee.pts) * tbSec),
                    loggedSeamCount < LiveTimelineFold.loggedSeamCap {
                     loggedSeamCount += 1
@@ -4260,7 +4277,24 @@ final class SoftwarePlaybackHost {
                 recordingFoldAxis?.note(offset: timelineFold.offsetSeconds(for: videoStreamIndex >= 0 ? .video : .audio),
                                         rawSeconds: Double(packet.pointee.pts) * tbSec)
             }
-            let discontinuityOffsetSec = timelineFold.offsetSeconds(for: foldStream)
+            let discontinuityOffsetSec: Double
+            if let tbSec = alternateAudioTb, tbSec > 0, packet.pointee.pts != Int64.min {
+                let rawSeconds = Double(packet.pointee.pts) * tbSec
+                discontinuityOffsetSec = alternateFolds.offsetSeconds(
+                    for: streamIdx, rawSeconds: rawSeconds, playing: timelineFold)
+                let before = storedTrackOffsets.updateValue(discontinuityOffsetSec, forKey: streamIdx) ?? 0
+                if abs(discontinuityOffsetSec - before) >= LiveTimelineFold.adoptToleranceSeconds,
+                   loggedSeamCount < LiveTimelineFold.loggedSeamCap {
+                    loggedSeamCount += 1
+                    EngineLog.emit(
+                        "[SWHost] PTS discontinuity #\(loggedSeamCount) (reader, stored audio \(streamIdx)): "
+                        + "rawPts=\(String(format: "%.2f", rawSeconds))s -> "
+                        + "offset=\(String(format: "%.2f", discontinuityOffsetSec))s (timeline held continuous)",
+                        category: .swPlayback)
+                }
+            } else {
+                discontinuityOffsetSec = timelineFold.offsetSeconds(for: foldStream)
+            }
             if discontinuityOffsetSec != 0 {
                 let tbSec = (streamIdx == videoStreamIndex)
                     ? videoTimeBaseSeconds : (alternateAudioTb ?? audioTimeBaseSeconds)
@@ -4884,7 +4918,8 @@ final class SoftwarePlaybackHost {
         noteRebuffering: @Sendable (Bool) -> Void = { _ in },
         noteRebufferProgress: @Sendable (RebufferProgress, Bool?) -> Void = { _, _ in },
         audioSelection: LiveAudioSelection? = nil,
-        alternateAudioStreams: [Int32: Double] = [:]
+        alternateAudioStreams: [Int32: Double] = [:],
+        replayContext: LiveReplayContext = LiveReplayContext()
     ) {
         var audioDecoder = audioDecoder
         var audioStreamIndex = audioStreamIndex
@@ -4929,10 +4964,11 @@ final class SoftwarePlaybackHost {
         // -12080). Seekable VOD keeps the fold off: its timeline is trusted, and a threshold-sized
         // jump there is a container seek artifact the native path also leaves alone.
         var timelineFold = LiveTimelineFold(foldsShortForwardJumps: isLive)
+        var lastDamagedVideoSeconds = -Double.infinity
         var loggedSeamCount = 0
         let replayReader = isLive && directLiveSource == nil ? LiveReplayPacketReader(videoIndex: videoStreamIndex,
             audioIndex: audioStreamIndex, videoTimeBase: videoTimeBaseSeconds,
-            audioTimeBase: audioTimeBaseSeconds) : nil
+            audioTimeBase: audioTimeBaseSeconds, reconnectedAt: { demuxer.liveConnectionReplacedAt }, context: replayContext) : nil
         var replayGeneration = seekGeneration()
 
         // Clock-arming fallback bookkeeping: a declared audio track whose
@@ -5708,12 +5744,16 @@ final class SoftwarePlaybackHost {
 
             let streamIdx = packet.pointee.stream_index
 
+            if isLive {
+                timelineFold.ignoresShortBackwardSteps = replayContext.isConnectionRecent()
+                alternateFolds.ignoresShortBackwardSteps = timelineFold.ignoresShortBackwardSteps
+            }
             if streamIdx != audioStreamIndex, let tbSec = alternateAudioStreams[streamIdx] {
                 let ticks = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
                 if ticks != Int64.min, tbSec > 0 {
                     let offset = foldTimeline
                         ? alternateFolds.offsetSeconds(for: streamIdx, rawSeconds: Double(ticks) * tbSec,
-                                                       playing: timelineFold.offsetSeconds(for: .audio))
+                                                       playing: timelineFold)
                         : 0
                     soundBacklog.keep(packet, stream: streamIdx, seconds: Double(ticks) * tbSec - offset,
                                       offsetTicks: SourceTimestampBounds.roundedTicks(offset / tbSec))
@@ -5725,6 +5765,10 @@ final class SoftwarePlaybackHost {
 
             // Discontinuity runs before any timestamp read. Each stream folds its own seams (AE#1053).
             let foldStream: LiveTimelineFold.Stream = streamIdx == audioStreamIndex ? .audio : .video
+            if foldTimeline, streamIdx == videoStreamIndex, packet.pointee.pts != Int64.min,
+               (packet.pointee.flags & AV_PKT_FLAG_CORRUPT) != 0 {
+                lastDamagedVideoSeconds = Double(packet.pointee.pts) * videoTimeBaseSeconds
+            }
             if foldTimeline, streamIdx == videoStreamIndex || streamIdx == audioStreamIndex,
                packet.pointee.pts != Int64.min {
                 let tbSec = foldStream == .video ? videoTimeBaseSeconds : audioTimeBaseSeconds
@@ -5732,7 +5776,7 @@ final class SoftwarePlaybackHost {
                     alternateFolds.observeVideo(rawSeconds: Double(packet.pointee.pts) * tbSec)
                 }
                 if tbSec > 0, let seam = timelineFold.observe(foldStream, rawSeconds: Double(packet.pointee.pts) * tbSec) {
-                    if seam.stream == .video, !seam.takenBack {
+                    if seam.flushesDecoders(lastDamagedVideoSeconds: lastDamagedVideoSeconds) {
                         // The video decoder is flushed where the first post-seam packet reaches it, not
                         // here: the parked pre-seam tail has to be decoded first, and waiting for it on
                         // this thread read no audio for as long as the FIFO held (~3.5 s on a 4 s lead,

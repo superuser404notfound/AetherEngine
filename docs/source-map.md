@@ -520,7 +520,7 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 | `LiveBurstCadenceMeter.swift` | How a raw live source on the software ring reader really delivers: the wall-clock gaps between moments its newest media moved forward. The longest recent gap of 2 s or more is the delivery unit the holdback is sized from. |
 | `LiveSourceCadenceMemory.swift` | The burst rhythm each live origin (scheme, host, port) showed, kept for the process, so the next software join on that origin starts at the right depth without waiting to find out. |
 | `DirectLiveAudioReadAhead.swift` | Software live without a DVR feeder: a forward-only read-ahead on the one existing source connection. |
-| `LiveAlternateFolds.swift` | Finds a timestamp jump in each audio track that is not playing, so its kept packets stay on the session's timeline. |
+| `LiveAlternateFolds.swift` | Finds a timestamp jump in each audio track that is not playing (the DVR reader's stored tracks, the backlog of the loop without a ring), so its kept packets stay on the session's timeline. |
 | `LiveSoundBacklog.swift` | The last seconds of every audio track of a software live session without a ring, so an audio pick switches in place. |
 | `SoftwareStillExtractor.swift` | #544: decodes one still from the software live path's packet window with a real `SoftwareVideoDecoder`. |
 | `PausedFirstFrame.swift` | Sodalite#104: a pause before the first frame still decodes and shows that frame instead of black. |
@@ -691,10 +691,14 @@ Notes:
 | `H264PartialCompositionRepair.swift` | A mixed MP4 whose later IDR sequences lose their ctts: restores display ownership of the original timestamp slots. |
 | `H264PartialCompositionRepairSession.swift` | The per-session state of that repair, zero-hold for healthy packets. |
 | `VideoConfigRecord+InBand.swift` | Rebuilds an `hvcC` with empty arrays from in-band parameter sets for consumers that need them in the record. |
+| `LiveClockRestartCheck.swift` | Tells a live MPEG-TS clock that restarts and carries on with new media from a source that repeats itself, by the keyframes played before. |
+| `LiveShortJumpCheck.swift` | Tells a live clock that steps a few seconds ahead in both streams from media one stream alone has lost, for the native pump's read-ahead. |
 | `LivePacketReplayGuard.swift` | Removes packets a live origin resends after a reconnect, matched on timestamps and payload. |
+| `LiveProgramReplayFilter.swift` | Drops what a new live connection sends again from the program before a clock restart, the second restart included. |
 | `LiveReplayPacketReader.swift` | Demux-thread admission through that guard, before clock folding, recording and DVR storage. |
 | `LiveFoldAxis.swift` | Maps a session position to the source's own timestamps across short live jumps, for the recording lookback. |
-| `LiveTimelineFold.swift` | AE#1053: the software path's timestamp-jump fold, per stream, with the second stream of a splice adopting the first one's offset. |
+| `LiveReplayContext.swift` | What the software live path's replay admission and its read loops tell each other: the played audio stream and the last new connection. |
+| `LiveTimelineFold.swift` | AE#1053: the software path's timestamp-jump fold, per stream, with the second stream of a splice adopting the first one's offset, also when the two cross it apart. |
 | `LiveReadHead.swift` | AE#936: how far and how fast the cutter reads into the open live segment, for the fastZap grace and the connect-backlog hold of a live join. |
 | `LiveDVRLimits.swift` | `LiveDVRLimits`: caller-selected DVR retention (window, bytes, free-space floor), and its policy. |
 | `SoftwareDVRRetentionOptions.swift` | `SoftwareDVRRetentionOptions`: opt-in storage bounds for a software live spool. |

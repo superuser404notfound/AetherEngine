@@ -373,6 +373,79 @@ final class HLSSegmentProducer: @unchecked Sendable {
         SourceTimestampBounds.difference(audioBoundarySrcDts, seamOutAudioTb)
     }
 
+    /// The video shift in the audio time base, when it puts an audio packet next to the picture.
+    ///
+    /// One transport stream stamps picture and sound from one clock, so across a seam the sound moves
+    /// by what the picture moved by. Snapping the first audio packet after the seam onto the seam
+    /// (`seamDerivedAudioShift`) assumes that packet belongs there. On a channel made of files it
+    /// may not: a track that is silent for the first seconds of the new file, or one the producer
+    /// follows a few seconds in, was pulled ahead of the picture by exactly that wait, for the rest
+    /// of the session. nil when the packet would land `toleranceSeconds` or more from the last
+    /// picture: the video has not crossed this seam yet, or the stream has a clock of its own.
+    static func sharedClockAudioShift(
+        audioDts: Int64, videoShift: Int64, lastVideoSourceDts: Int64,
+        videoTimeBase: AVRational, audioTimeBase: AVRational, toleranceSeconds: Double, acrossWrap: Bool = true
+    ) -> Int64? {
+        guard videoShift != Int64.min, lastVideoSourceDts != Int64.min, audioDts != Int64.min,
+              audioTimeBase.num > 0, audioTimeBase.den > 0 else { return nil }
+        let shift = av_rescale_q(videoShift, videoTimeBase, audioTimeBase)
+        let picture = av_rescale_q(SourceTimestampBounds.difference(lastVideoSourceDts, videoShift),
+                                   videoTimeBase, audioTimeBase)
+        let tolerance = Int64(toleranceSeconds * Double(audioTimeBase.den) / Double(audioTimeBase.num))
+        // libavformat corrects the 33-bit wrap per stream. A stream that first appears behind a clock restart
+        // is not lifted by 2^33 the way the streams read before it are, so the same clock can read one wrap
+        // apart in the two streams.
+        let wrap = av_rescale_q(mpegTSWrapTicks, AVRational(num: 1, den: 90_000), audioTimeBase)
+        // One wrap apart they still read next to each other. `tolerance` is half the step, which can be hours: with
+        // the picture still before the step, a program on a higher clock came within that and landed minutes off.
+        let acrossTolerance = min(tolerance, Int64(discontinuityThresholdSeconds * Double(audioTimeBase.den) / Double(audioTimeBase.num)))
+        for candidate in [shift, SourceTimestampBounds.difference(shift, wrap), SourceTimestampBounds.sum(shift, wrap)] {
+            let sound = SourceTimestampBounds.difference(audioDts, candidate)
+            if abs(SourceTimestampBounds.difference(sound, picture)) < (candidate == shift ? tolerance : acrossTolerance) { return candidate }
+            if !acrossWrap { break }
+        }
+        return nil
+    }
+
+    /// How close to the picture an audio packet has to land for the picture to be across the same step.
+    /// Half the step: a picture that is still before the step lies the whole step away, one that is
+    /// across it lies next to the sound, however late the sound starts behind the step.
+    static func sharedClockToleranceSeconds(audioStepSeconds: Double) -> Double {
+        abs(audioStepSeconds) / 2
+    }
+
+    /// How close to the picture the sound of a source that announces its discontinuities has to land to count as
+    /// being on its clock. An ad creative there can stamp its sound from a clock of its own, and that one is
+    /// snapped onto the seam.
+    static let announcedSharedClockSeconds = 2.0
+
+    static func sharedClockToleranceSeconds(audioStepSeconds: Double?, sourceAnnouncesDiscontinuities: Bool) -> Double {
+        let tolerance = audioStepSeconds.map(sharedClockToleranceSeconds) ?? discontinuityThresholdSeconds
+        return sourceAnnouncesDiscontinuities ? min(tolerance, announcedSharedClockSeconds) : tolerance
+    }
+
+    /// `sharedClockAudioShift` for this session: a live source with picture and sound read by one demuxer.
+    /// `audioStepSeconds` is the step the audio packet made, nil for a packet behind a step the picture is
+    /// known to have made.
+    private func sharedClockAudioShift(audioDts: Int64, audio: AudioConfig, audioStepSeconds: Double? = nil) -> Int64? {
+        guard isLive, sideAudioDemuxer == nil else { return nil }
+        return Self.sharedClockAudioShift(
+            audioDts: audioDts, videoShift: videoShiftPts, lastVideoSourceDts: lastVideoSourceDts,
+            videoTimeBase: sourceVideoTimeBase, audioTimeBase: audio.sourceTimeBase,
+            toleranceSeconds: Self.sharedClockToleranceSeconds(
+                audioStepSeconds: audioStepSeconds, sourceAnnouncesDiscontinuities: sourceAnnouncesDiscontinuities),
+            // A creative with its picture near zero and its sound near 2^33 has two clocks.
+            acrossWrap: !sourceAnnouncesDiscontinuities)
+    }
+
+    /// How far a bridge's timeline has to jump at a seam for its output to land where `wantedShift` puts the
+    /// packet. `leadTicks` is what it has jumped before: leaving that out applied every jump again at the
+    /// next seam, and the sound fell further behind each time. Negative when it is ahead already, which the
+    /// bridge cannot take back.
+    static func bridgeJumpTicks(fedShift: Int64, wantedShift: Int64, leadTicks: Int64) -> Int64 {
+        SourceTimestampBounds.difference(SourceTimestampBounds.difference(fedShift, wantedShift), leadTicks)
+    }
+
     /// The shift a stream-copy audio rebase applies once a candidate (seam- or video-derived) is known.
     /// The candidate stands unless it would put the boundary packet more than 0.5 s before the last
     /// output, which reads as an implausible reset: then audio re-anchors one tick past that output
@@ -534,6 +607,21 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// Pump-thread-only packet history for exact overlap after a live source reconnect.
     var liveReplayGuard = LivePacketReplayGuard()
     var interruptedReplayHistory: LivePacketReplayGuard?
+    /// A bridged session looks for a replay only behind a new connection, or while one is being checked. A short
+    /// file that airs over and over repeats itself exactly too, and with nothing new in between the guard
+    /// would hold it back for good. Stream copy keeps looking at all times, as it always has.
+    private var checksForReplay: Bool {
+        audioConfig?.bridge == nil || !bridgedReplayNeedsReconnect || programReplay.isSearching || !replayPending.isEmpty
+            || liveReplayGuard.isAtWork
+    }
+    /// Off in tests that feed a replay without a connection.
+    var bridgedReplayNeedsReconnect = true
+
+    /// What the source sends again from before a clock restart. In front of the guard, which starts over there.
+    private(set) lazy var programReplay = LiveProgramReplayFilter<(packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin)>(
+        isTransportClock: isLive && !sourceAnnouncesDiscontinuities && sideAudioDemuxer == nil
+            && sourceVideoTimeBase.num == 1 && sourceVideoTimeBase.den == 90_000,
+        mainStream: videoStreamIndex, packet: { $0.packet })
 
     /// Called only after the predecessor pump finished and before this pump starts.
     /// Cache continuation owns the admitted frontier, including media not rendered yet;
@@ -547,6 +635,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
               audioConfig?.sourceTimeBase.num == predecessor.audioConfig?.sourceTimeBase.num,
               audioConfig?.sourceTimeBase.den == predecessor.audioConfig?.sourceTimeBase.den else { return }
         liveReplayGuard = (predecessor.interruptedReplayHistory ?? predecessor.liveReplayGuard).sourceContinuation()
+        var accepted = [videoStreamIndex: predecessor.lastVideoSourceDts]
+        if let audio = predecessor.audioConfig { accepted[audio.sourceStreamIndex] = predecessor.lastAudioSourceDts }
+        programReplay.continueHistory(from: predecessor.programReplay, accepted: accepted)
         lastVideoSourceDts = predecessor.lastVideoSourceDts
         lastAudioSourceDts = predecessor.lastAudioSourceDts
         EngineLog.emit("[HLSSegmentProducer] live source replay history continued: entries=\(liveReplayGuard.historyEntryCount)",
@@ -578,6 +669,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// First dts ever seen per stream; replay detection: backward rebase landing near this + recent reconnect = server replay.
     private var firstSeenVideoSourceDts: Int64 = Int64.min
     private var firstSeenAudioSourceDts: Int64 = Int64.min
+    /// The keyframes played lately, so a clock restart can be told from a source that repeats itself.
+    private var clockRestartCheck = LiveClockRestartCheck()
 
     private static let sourceReplayReconnectWindowSeconds: TimeInterval = 30
     private static let sourceReplayStartWindowSeconds: Double = 10
@@ -1012,6 +1105,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// Dynamic PTS shift = firstActualDts - desiredFirstTfdt; Int64.min = not yet computed.
     private var videoShiftPts: Int64 = Int64.min
     private var audioShiftPts: Int64 = Int64.min
+    /// How far the bridge's output runs ahead of the times it is fed, in the audio time base. `audioShiftPts` keeps
+    /// what it is fed continuous, and the jumps of `AudioBridge.noteTimelineJump` come on top.
+    private var bridgeLeadTicks: Int64 = 0
+    /// How long the last audio packet plays, in the audio time base. 0 until one said so.
+    private var lastAudioDurationTicks: Int64 = 0
     /// AE#1109: set once this producer adopted a segment; the first one opened its epoch.
     private var adoptedFirstSegment = false
 
@@ -1444,6 +1542,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         lastVideoSourceDts = Int64.min
         lastAudioSourceDts = Int64.min
         liveReplayGuard.reset()
+        programReplay.reset()
         freeMergeLookaheads()
         packetCounterLock.lock()
         _lastPregateDroppedKeyframePts = Int64.min
@@ -1710,6 +1809,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// `reconnects=0`); a programme boundary inside one transport stream keeps its PCR axis running,
     /// and a genuine 33-bit wrap after ~26.5 h is a continuous correction, not a jump over the
     /// discontinuity threshold.
+    ///
+    /// The axis reset alone does not say so. A source that goes on to new media restarts its clock the
+    /// same way: at a file boundary on a channel made of files, or in the middle of a program when the
+    /// origin's encoder or muxer starts again. Ending the pump there reopened the source at every
+    /// restart. So the timeline is rebased, and the read loop compares the video keyframes that follow
+    /// with the ones played before (`LiveClockRestartCheck`).
     private func isSourceReplay(newDts: Int64,
                                 jumpTicks: Int64,
                                 firstSeenDts: Int64,
@@ -1735,16 +1840,35 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 category: .session
             )
         case .axisReset:
+            let raw = newDts % Self.mpegTSWrapTicks
+            if stream == "video" { clockRestartCheck.restartSeen() }
             EngineLog.emit(
-                "[HLSSegmentProducer] live source AXIS RESET detected on \(stream): "
-                + "srcDts=\(newDts) (wrap-corrected raw=\(newDts % Self.mpegTSWrapTicks)) "
-                + "firstSeenDts=\(firstSeenDts) jumpTicks=+\(jumpTicks); "
-                + "source renumbered its 33-bit clock from zero and is re-sending content already "
-                + "played, exiting pump for host retune",
+                "[HLSSegmentProducer] live source clock restart on \(stream): srcDts=\(newDts) "
+                + "(wrap-corrected raw=\(raw)) jumpTicks=+\(jumpTicks); the timeline is rebased in place, "
+                + "the next video keyframes say whether the source repeats itself",
                 category: .session
             )
+            return false
         }
         return true
+    }
+
+    private func logAxisReset(stream: String, newDts: Int64, firstSeenDts: Int64) {
+        EngineLog.emit(
+            "[HLSSegmentProducer] live source AXIS RESET detected on \(stream): "
+            + "srcDts=\(newDts) (wrap-corrected raw=\(newDts % Self.mpegTSWrapTicks)) "
+            + "firstSeenDts=\(firstSeenDts); three keyframes in a row repeat played ones, "
+            + "source renumbered its 33-bit clock from zero and is re-sending content already "
+            + "played, exiting pump for host retune",
+            category: .session
+        )
+    }
+
+    /// The payload of a packet that is a video keyframe, for `LiveClockRestartCheck`.
+    private func keyframePayload(_ packet: UnsafeMutablePointer<AVPacket>) -> UnsafeRawBufferPointer? {
+        guard (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0, packet.pointee.size > 0,
+              let bytes = packet.pointee.data else { return nil }
+        return UnsafeRawBufferPointer(start: bytes, count: Int(packet.pointee.size))
     }
 
     // MARK: - Init
@@ -3415,12 +3539,102 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     struct InterruptedSourceReplay: Error {}
 
+    /// Packets read ahead of the pump to decide a short forward jump, handed out again in read order,
+    /// and a read failure met on the way.
+    private var shortJumpLookahead: [(packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin,
+                                      replaySample: LiveReplaySample?)] = []
+    private var shortJumpLookaheadError: Error?
+    /// The length of a short jump that both streams make: set when the first stream's is confirmed,
+    /// until the second stream's arrives.
+    private var shortJumpAwaitedSeconds: Double?
+
+    private func freeShortJumpLookahead() {
+        for entry in shortJumpLookahead {
+            var packet: UnsafeMutablePointer<AVPacket>? = entry.packet
+            trackedPacketFree(&packet)
+        }
+        shortJumpLookahead.removeAll()
+        shortJumpLookaheadError = nil
+    }
+
+    /// Audit SEG-104 for the read-ahead of `otherStreamMakesShortJump`: it can park on the network too, and a stop
+    /// that landed meanwhile means the session has replaced this pump. The packet that jumped is not its to act on.
+    private func stoppedDuringReadAhead(jumpSeconds: Double) -> Bool {
+        LiveShortJumpCheck.isShortJump(jumpSeconds) && checkShouldStop()
+    }
+
+    /// Whether the other stream makes the forward jump of `jumpSeconds` this stream just made
+    /// (`LiveShortJumpCheck`). The pump cannot take a rebase back once it has written the packet, so
+    /// the answer is read ahead: the packets stay queued and reach the pump in their order.
+    ///
+    /// Only for a live source with one clock and no announced discontinuities, with sound. A jump of
+    /// `discontinuityThresholdSeconds` or more never gets here: it is rebased as before.
+    private func otherStreamMakesShortJump(_ jumpSeconds: Double, isVideo: Bool) -> Bool {
+        guard isLive, !sourceAnnouncesDiscontinuities, sideAudioDemuxer == nil, let audio = audioConfig,
+              LiveShortJumpCheck.isShortJump(jumpSeconds) else { return false }
+        if let awaited = shortJumpAwaitedSeconds {
+            shortJumpAwaitedSeconds = nil
+            if abs(awaited - jumpSeconds) < LiveShortJumpCheck.sameJumpToleranceSeconds { return true }
+        }
+        let audioTb = audio.sourceTimeBase
+        let otherTbSeconds = isVideo
+            ? (audioTb.den > 0 ? Double(audioTb.num) / Double(audioTb.den) : 0) : sourceVideoTbSeconds
+        guard otherTbSeconds > 0 else { return false }
+        let otherStream = isVideo ? audio.sourceStreamIndex : videoStreamIndex
+        let otherNewest = isVideo ? lastAudioSourceDts : lastVideoSourceDts
+        var check = LiveShortJumpCheck(
+            jumpSeconds: jumpSeconds,
+            otherStreamSeconds: otherNewest == Int64.min ? .nan : Double(otherNewest) * otherTbSeconds)
+        var index = 0
+        while index < LiveShortJumpCheck.maximumLookaheadPackets {
+            if index == shortJumpLookahead.count {
+                do {
+                    guard let read = try readNextSourcePacketMergedTapped() else { return false }
+                    shortJumpLookahead.append(read)
+                } catch {
+                    shortJumpLookaheadError = error
+                    return false
+                }
+            }
+            let packet = shortJumpLookahead[index].packet
+            let origin = shortJumpLookahead[index].origin
+            index += 1
+            guard origin == .main, packet.pointee.dts != Int64.min else { continue }
+            if packet.pointee.stream_index == (isVideo ? videoStreamIndex : audio.sourceStreamIndex) {
+                let tbSeconds = isVideo ? sourceVideoTbSeconds : Double(audioTb.num) / Double(max(audioTb.den, 1))
+                if check.jumpedStreamPacket(atSeconds: Double(packet.pointee.dts) * tbSeconds) == .oneStream { return false }
+                continue
+            }
+            guard packet.pointee.stream_index == otherStream else { continue }
+            switch check.otherStreamPacket(atSeconds: Double(packet.pointee.dts) * otherTbSeconds) {
+            case .bothStreams:
+                EngineLog.emit(
+                    "[HLSSegmentProducer] live source clock jumps \(String(format: "%.2f", jumpSeconds))s ahead "
+                    + "in both streams (\(isVideo ? "video" : "audio") first); rebasing the timeline instead of "
+                    + "leaving a hole",
+                    category: .session)
+                shortJumpAwaitedSeconds = jumpSeconds
+                return true
+            case .oneStream:
+                return false
+            case .undecided:
+                continue
+            }
+        }
+        return false
+    }
+
     /// Returns next packet in global decode order. Single-demuxer fast path; dual-demuxer yields lower-DTS first.
     /// #93 restart latency: the FIRST read of a producer is timed (one line; info when it exceeded
     /// 1 s), because rrgomes' trace shows exactly that read waiting 19-46 s client-side while a
     /// fresh side reader overtakes it in 300 ms.
     private func readNextSourcePacket() throws -> (packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin,
                                                    replaySample: LiveReplaySample?)? {
+        if !shortJumpLookahead.isEmpty { return shortJumpLookahead.removeFirst() }
+        if let error = shortJumpLookaheadError {
+            shortJumpLookaheadError = nil
+            throw error
+        }
         guard !pumpFirstReadLogged else { return try readNextSourcePacketMergedTapped() }
         pumpFirstReadLogged = true
         let t0 = DispatchTime.now()
@@ -3432,6 +3646,31 @@ final class HLSSegmentProducer: @unchecked Sendable {
             )
         }
         return try readNextSourcePacketMergedTapped()
+    }
+
+    /// The next packet the source has not sent before a clock restart already (`LiveProgramReplayFilter`).
+    private func readPastRepeatedProgram() throws -> (packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin)? {
+        while true {
+            if let ready = programReplay.nextReady() { return ready }
+            let read: (packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin)?
+            do { read = try readNextSourcePacketMerged() } catch {
+                // The source fails again on the next read, behind the packets that were held.
+                if programReplay.flush() { continue }
+                throw error
+            }
+            guard let read else {
+                if programReplay.flush() { continue }
+                return nil
+            }
+            let wasWorking = programReplay.isWorking
+            programReplay.guardedStream = audioConfig?.sourceStreamIndex ?? -1
+            let passed = programReplay.offer(read, reconnectedAt: demuxer.liveConnectionReplacedAt)
+            if programReplay.isWorking != wasWorking {
+                noCutWatchdog?.setReplayChecking(programReplay.isWorking || !replayPending.isEmpty, at: Date())
+            }
+            if programReplay.isWorking { noCutWatchdog?.noteReplayPacketRead(at: Date()) }
+            if let passed { return passed }
+        }
     }
 
     /// AE#560: the one place every source packet of this route passes through on its way to the
@@ -3473,7 +3712,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             }
             let read: (packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin)?
             do {
-                read = try readNextSourcePacketMerged()
+                read = try readPastRepeatedProgram()
             } catch {
                 if !replayPending.isEmpty {
                     replayDeferredError = error
@@ -3490,7 +3729,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 return nil
             }
             let sample = liveReplaySample(packet: read.packet, origin: read.origin)
-            if let sample {
+            if let sample, checksForReplay {
                 let wasCheckingReplay = liveReplayGuard.isDroppingReplay
                 let decision = liveReplayGuard.inspect(
                     sample.signature, sourceSeconds: sample.seconds,
@@ -4355,7 +4594,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     let thresholdTicks = sourceVideoTbSeconds > 0
                         ? Int64(thresholdSeconds / sourceVideoTbSeconds)
                         : Int64.max
-                    if abs(jumpTicks) >= thresholdTicks {
+                    let isSeam = abs(jumpTicks) >= thresholdTicks
+                        || (jumpTicks > 0 && otherStreamMakesShortJump(Double(jumpTicks) * sourceVideoTbSeconds,
+                                                                       isVideo: true))
+                    if stoppedDuringReadAhead(jumpSeconds: Double(jumpTicks) * sourceVideoTbSeconds) {
+                        exitReason = .stopRequested
+                        break readLoop
+                    }
+                    if isSeam {
                         if isSourceReplay(newDts: packet.pointee.dts,
                                           jumpTicks: jumpTicks,
                                           firstSeenDts: firstSeenVideoSourceDts,
@@ -4364,7 +4610,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             exitReason = .sourceReplay
                             break readLoop
                         }
-                        resetLiveReplayGuardAtSeam(isVideoSeam: true)
+                        // Behind a short jump ahead, what the guard holds was read past it (`otherStreamMakesShortJump`).
+                        resetLiveReplayGuardAtSeam(isVideoSeam: true, holdsNewPictures: jumpTicks > 0
+                            && Double(jumpTicks) * sourceVideoTbSeconds < Self.discontinuityThresholdSeconds)
                         let (newShift, continuationDts) = Self.rebasedVideoShift(
                             srcDts: packet.pointee.dts,
                             lastSrcDts: lastVideoSourceDts,
@@ -4389,6 +4637,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             )
                         }
                         videoShiftPts = newShift
+                        noCutWatchdog?.noteVideoSeam()
                         audioFollowSeamSinceBound = true
                         lastVideoSourceDts = packet.pointee.dts - 1  // dts-1 so monotonic gate is a no-op for this packet
                         // Re-anchor leading-B-frame gate to the new program (otherwise every reset-timeline packet drops).
@@ -4438,7 +4687,15 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     let thresholdTicks = tb.num > 0
                         ? Int64(thresholdSeconds * Double(tb.den) / Double(tb.num))
                         : Int64.max
-                    if abs(jumpTicks) >= thresholdTicks {
+                    let isSeam = abs(jumpTicks) >= thresholdTicks
+                        || (jumpTicks > 0 && tb.den > 0
+                            && otherStreamMakesShortJump(Double(jumpTicks) * Double(tb.num) / Double(tb.den),
+                                                         isVideo: false))
+                    if tb.den > 0, stoppedDuringReadAhead(jumpSeconds: Double(jumpTicks) * Double(tb.num) / Double(tb.den)) {
+                        exitReason = .stopRequested
+                        break readLoop
+                    }
+                    if isSeam {
                         if isSourceReplay(newDts: packet.pointee.dts,
                                           jumpTicks: jumpTicks,
                                           firstSeenDts: firstSeenAudioSourceDts,
@@ -4459,19 +4716,29 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         let lastOutputDts = SourceTimestampBounds.difference(lastAudioSourceDts, audioShiftPts)
                         // Independent measurement (audio-first boundary): used directly only when no video-derived shift available.
                         let measuredShift = SourceTimestampBounds.difference(
-                            packet.pointee.dts, SourceTimestampBounds.sum(lastOutputDts, max(audioFallbackDurationPts, 1)))
+                            packet.pointee.dts, SourceTimestampBounds.sum(
+                                lastOutputDts, max(lastAudioDurationTicks, audioFallbackDurationPts, 1)))
                         var newShift = measuredShift
                         var inherited = false
-                        if let p = pendingAudioInheritSeamOut,
-                           Date().timeIntervalSince(p.at) < Self.rebasePairingWindowSeconds {
+                        var videoDerivedShift: Int64?
+                        let stepSeconds = tb.den > 0 ? Double(jumpTicks) * Double(tb.num) / Double(tb.den) : 0
+                        if let shared = sharedClockAudioShift(audioDts: packet.pointee.dts, audio: audio,
+                                                              audioStepSeconds: stepSeconds) {
+                            videoDerivedShift = shared
+                        } else if let p = pendingAudioInheritSeamOut,
+                                  Date().timeIntervalSince(p.at) < Self.rebasePairingWindowSeconds {
                             // Snap audio onto video timeline via seam-derived shift to absorb differing source bases (amux ads).
-                            let candidate = Self.seamDerivedAudioShift(
+                            videoDerivedShift = Self.seamDerivedAudioShift(
                                 audioBoundarySrcDts: packet.pointee.dts,
                                 seamOutAudioTb: p.seamOutAudioTb
                             )
+                        }
+                        if let candidate = videoDerivedShift {
                             if let bridge = audio.bridge {
                                 // Bridge: free-running encoder restamps continuously; jump its timeline by the residual gap.
-                                let driftTicks = SourceTimestampBounds.difference(measuredShift, candidate)
+                                let driftTicks = Self.bridgeJumpTicks(
+                                    fedShift: measuredShift, wantedShift: candidate, leadTicks: bridgeLeadTicks)
+                                bridgeLeadTicks += max(0, driftTicks)
                                 let tbSec = tb.den > 0
                                     ? Double(tb.num) / Double(tb.den) : 0
                                 bridge.noteTimelineJump(
@@ -4519,14 +4786,17 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     } else if let override_ = pendingAudioShiftOverride {
                         // Video rebase arrived after audio rebased independently; correct toward video-derived value.
                         pendingAudioShiftOverride = nil
-                        let derivedShift = Self.seamDerivedAudioShift(
-                            audioBoundarySrcDts: override_.boundarySrcDts,
-                            seamOutAudioTb: override_.seamOutAudioTb
-                        )
+                        let derivedShift = sharedClockAudioShift(audioDts: packet.pointee.dts, audio: audio)
+                            ?? Self.seamDerivedAudioShift(
+                                audioBoundarySrcDts: override_.boundarySrcDts,
+                                seamOutAudioTb: override_.seamOutAudioTb
+                            )
                         if Date().timeIntervalSince(override_.at) < Self.rebasePairingWindowSeconds {
                             if let bridge = audio.bridge {
                                 // Bridge: residual between applied and video-derived shift becomes an encoder-timeline jump.
-                                let driftTicks = SourceTimestampBounds.difference(audioShiftPts, derivedShift)
+                                let driftTicks = Self.bridgeJumpTicks(
+                                    fedShift: audioShiftPts, wantedShift: derivedShift, leadTicks: bridgeLeadTicks)
+                                bridgeLeadTicks += max(0, driftTicks)
                                 let tbSec = tb.den > 0
                                     ? Double(tb.num) / Double(tb.den) : 0
                                 bridge.noteTimelineJump(
@@ -4635,11 +4905,22 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         firstSeenVideoSourceDts = packet.pointee.dts
                     }
                     lastVideoSourceDts = packet.pointee.dts
+                    if isLive, let keyframe = keyframePayload(packet) {
+                        // Behind a clock restart: does the source repeat itself?
+                        if clockRestartCheck.repeatsPlayedMedia(keyframe: keyframe) {
+                            logAxisReset(stream: "video", newDts: packet.pointee.dts,
+                                         firstSeenDts: firstSeenVideoSourceDts)
+                            exitReason = .sourceReplay
+                            break readLoop
+                        }
+                        clockRestartCheck.remember(keyframe: keyframe)
+                    }
                 } else if isAudioPkt {
                     noCutWatchdog?.noteAudioPacket()
                     if firstSeenAudioSourceDts == Int64.min {
                         firstSeenAudioSourceDts = packet.pointee.dts
                     }
+                    if packet.pointee.duration > 0 { lastAudioDurationTicks = packet.pointee.duration }
                     lastAudioSourceDts = packet.pointee.dts
                 }
 
@@ -5417,6 +5698,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         }
 
         freeReplayPackets()
+        freeShortJumpLookahead()
         freeMergeLookaheads()
         transcodeStage?.close()
         transcodeStage = nil

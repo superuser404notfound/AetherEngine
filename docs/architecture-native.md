@@ -1311,7 +1311,7 @@ A session with a DVR window keeps its place: there the held position is rewind t
 
 ### Exact overlap after a live source reconnect
 
-After a reconnect a live source often re-sends media the engine already has. On the single-demuxer stream-copy path the engine removes that overlap only on proof.
+After a reconnect a live source often re-sends media the engine already has. On the single-demuxer path the engine removes that overlap only on proof.
 
 **Proof of replay.**
 
@@ -1324,17 +1324,29 @@ After a reconnect a live source often re-sends media the engine already has. On 
 - A short unmatched run that includes the first packet of either track is quarantined, within a bounded source-time interval and a bounded unmatched-packet count per track.
 - Before any exact match on a track, the first unmatched timestamp anchors that bound.
 - Untimed packets stay under the producer's overall byte/packet limits and the source watchdog.
+- A damaged picture at the end of a program is let go when the next program starts on a lower clock. Held across that step, it gave the next overlap an end in the old program's time, and every packet was held until the clock came by there again.
 - Later exact matches, or crossing that track's old frontier, complete the interval. Discarding a candidate with gaps also requires distinct matching timestamps on every participating track.
 - Prolonged divergence, EOF, a read failure, or the scan limits still interrupt a confirmed prefix without forwarding it.
 - A short unconfirmed programme boundary keeps normal discontinuity handling.
 - A source clock reset with different content is never classified as replay on its timestamps alone.
+
+**A new connection that starts before a clock restart.** A connection that is replaced shortly after a clock restart can resume in the program before it, on that program's clock, and then cross the restart a second time. The guard above only looks behind the current clock position and starts over at every restart, so the end of the old program and the start of the new one played again. `LiveProgramReplayFilter` sits in front of it, on both paths:
+
+- It logs `historySeconds` of what was read, per stream and in read order, by timestamps modulo 2^33 and SHA-256. libavformat can present one source time with or without its wrap correction.
+- A repeat is that log read a second time. The filter finds the place where the new connection landed and only moves forward from there, so every match lies behind the one before it. The log has an end, and so has a repeat.
+- A source that airs the same file again sends the same packets as one that steps back. When the newest keyframe has aired before at the same source time, less than `loopSeconds` ago, the source is looping and nothing is dropped. And an origin sends what is past in one piece: when the repeat runs less than `minimumPace` times faster than live over `paceSeconds`, it is let go.
+- It acts only within `reconnectWindowSeconds` of a replaced connection (`AVIOReader.liveConnectionReplacedAt`), and only until that connection has delivered `maximumOutgoingPictures` new pictures. A file that comes again later is left alone. The time counts from the new connection's first byte, not from the request.
+- A packet that lands in an earlier program starts a check. Two pictures have to match exactly before anything is dropped. Until then every packet is held, for at most `checkSeconds`, and all of them go on when the proof does not come. A landing in the program being read is the guard's matter, unless another stream has crossed the restart already: the connection can be cut before one whole picture of the new program was read.
+- A picture of the repeat that is not in the log is held together with what follows it. The next match proves the first connection had lost it. Without one for `missingSeconds` it is other media, and all of it goes on.
+- A producer that takes over from another one gets the log up to the last packet that was used. What comes behind the filter sees one continuous stream and one restart. The log line is `[LiveReplay] the new connection resumed in the program before the last clock restart`.
 
 **Reopen.** A supported source reopens inside the same cache. Its fresh producer receives the bounded history of accepted packets and the source frontiers.
 
 - A seek, channel change or independent load starts without that history.
 - The failed socket is retired before the replacement opens.
 - Changed track layouts ask for fresh host negotiation.
-- Bridged audio and separate side-audio sources are excluded from paired replay recognition.
+- Bridged audio takes part. The guard reads the source's packets before the bridge, with the source's timestamps and payload, so the encoder's own clock plays no role. It used to be excluded, and a session with MPEG-1 Layer II or HE-AAC sound showed the overlap again. With bridged audio the guard looks for a replay only behind a new connection, because a short file that airs over and over repeats itself exactly too.
+- Separate side-audio sources are excluded from paired replay recognition, because they have a clock of their own.
 
 **Watchdog and host retry.**
 
@@ -1370,6 +1382,28 @@ Live packet admission also protects the outgoing transport boundary: the last pa
 **Limits.** The lookahead covers sparse-video cadence as well as the bounded source interval. The held-video packet count is capped, and it and the source interval bound the lookahead. The transport and no-cut watchdog deadlines handle a source that stops delivering.
 
 **Tests.** Encoded long-GOP H.264/AAC replay tests decode both the admitted software packets and the remuxed fragments, and compare every picture with the original.
+
+### A live MPEG-TS clock that starts again from zero
+
+A live MPEG-TS source can start its clock again near zero on the connection it holds and carry on with new media. It happens at a file boundary on a channel made of files, and in the middle of a program when the origin's encoder or muxer starts again. libavformat reads the step back as a 33-bit wrap and adds 2^33 ticks, so the media after the restart arrives about 26.5 hours ahead. An origin that restarted its stream and sends media again looks the same in the timestamps (#405). The pictures tell the two apart.
+
+- **The check.** The timeline is rebased in place at once, and `LiveClockRestartCheck` compares the next `followedKeyframes` video keyframes with the latest ones the pump accepted, by SHA-256. Three different ones in a row that repeat three played in a row before the restart are a replay: the pump ends with `sourceReplay`, as before. Anything else is new media, and the session carries on without reopening the source. The log line is `live source clock restart on video`.
+- **Why three.** One keyframe alone proves nothing, because files often open on the same black picture or station ident. Neither does a still picture. Its keyframes are all the same, or two that alternate, because x264 flips `idr_pic_id` on every IDR. Keyframes behind the restart are never compared with each other. In a real replay the first keyframes can be unknown, when the origin starts before the place where the session joined.
+- **Where the sound lands.** One transport stream stamps picture and sound from one clock. So the audio track moves by exactly what the picture moved by (`sharedClockAudioShift`). The first audio packet behind the step used to be snapped onto the step. When the new program's sound starts after its picture, or the producer follows another stream a few seconds in, that pulled the sound ahead of the picture by the wait, for the rest of the session. A stream that first appears behind the restart reads one 33-bit wrap below the streams read before it, and is matched with that taken into account. A source that announces its discontinuities (HLS ingest) can carry ad creatives whose sound has a clock of its own. There the picture's step counts only when it puts the sound within `announcedSharedClockSeconds` of the picture, and any other sound is snapped onto the step.
+- **Audio never decides.** Silent frames repeat byte for byte, so an audio packet that crosses the restart is rebased and the picture is waited for.
+- **When the correction ends.** libavformat stops adding 2^33 once the source's own time passes the session's wrap reference, which is the first timestamp the demuxer read minus 60 s. That is a second step, backwards, and it is rebased like any other.
+- **The no-cut watchdog.** `NoCutStallWatchdog` reads how much video time a window covered from its first and last picture. Across a clock step that difference is the step, and a backward one read as a cutter that is fed and cannot cut. The time is now counted on each side of the step (`noteVideoSeam`).
+- **The limit.** A real replay shows two keyframe intervals again before it is recognized. A file that opens on three different keyframes in a row of the file before it is still taken for a replay, and the source is reopened as before.
+
+### A clock that steps a few seconds ahead
+
+A live MPEG-TS clock can step a few seconds ahead in the middle of a program, with no discontinuity flag and nothing missing. A burst of every stream lost on the way looks the same: both streams resume the same distance ahead. The pump rebases a forward step only from `discontinuityThresholdSeconds` on, so a shorter one was written out as it came, and AVPlayer stood still for its length, picture and sound.
+
+- **Both streams, or one.** A gap in one stream alone must stay: the other stream plays on through it, and closing it would leave the two apart for good. `LiveShortJumpCheck` tells the cases apart by what the other stream does next. It makes the same step within its next packets, or it plays on for `playedOnSeconds`.
+- **Decided before it is written.** The pump cannot take a rebase back once a packet is in a segment. So on a step of `LiveShortJumpCheck.shortestSeconds` or more in one stream it reads ahead, up to `maximumLookaheadPackets`, until the other stream has answered or the one that jumped has run on for `longestWaitSeconds`. The packets it read stay queued and reach the pump in their order.
+- **Then the usual rebase.** A step both streams make is rebased like a long one: the timeline carries on, the segment is cut with `EXT-X-DISCONTINUITY`, and the sound moves by what the picture moved by. The log line is `live source clock jumps N s ahead in both streams`.
+- **Lost media.** After a burst loss the hole is closed the same way. The pictures between the end of the loss and the next keyframe cannot be decoded, so the picture still waits for that keyframe while the sound plays on.
+- **Where it applies.** A live source with one clock, sound, and no announced discontinuities. An HLS ingest announces its own.
 
 ### Native video output diagnostics
 

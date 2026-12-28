@@ -111,6 +111,11 @@ struct LivePacketReplayGuard {
 
     var isDroppingReplay: Bool { overlap != nil }
     var isHoldingDamagedBoundary: Bool { damagedBoundary != nil }
+    /// A check is running or settling, or this session continues another one's.
+    var isAtWork: Bool {
+        overlap != nil || damagedBoundary != nil || isSourceContinuation
+            || replayTailVideoFrontier != nil || replayTailAudioFrontier != nil
+    }
     var historyEntryCount: Int { entries.count - firstEntry }
 
     /// Untimed corrupt packets provide no proof. A completed scan containing one must
@@ -225,8 +230,12 @@ struct LivePacketReplayGuard {
                     // damaged one. Admit that picture/audio now; only hold the video boundary.
                     // A clean outgoing straggler is not proof of fresh source progression.
                     // Cover two frame intervals on sparse video without an unbounded scan.
+                    // A picture far behind it that was never seen before is the next program on a clock that
+                    // starts lower. Kept across that, the boundary gave the next overlap an end in the
+                    // old program's time, and every packet was held until the clock came by there again.
                     if (signature.stream == .video
-                        && sourceSeconds - boundary.sourceSeconds > boundary.maximumSeconds + timeBaseSeconds)
+                        && (sourceSeconds - boundary.sourceSeconds > boundary.maximumSeconds + timeBaseSeconds
+                            || boundary.sourceSeconds - sourceSeconds >= Self.backwardTriggerSeconds))
                         || boundary.packets >= Self.maximumUnmatchedPackets {
                         damagedBoundary = nil
                         return Decision(drop: false, event: .damagedBoundaryForwarded)
@@ -288,6 +297,17 @@ struct LivePacketReplayGuard {
                 else { current.pendingVideoSignatures.insert(signature) }
                 overlap = current
                 return Decision(drop: false, event: nil)
+            }
+            if sourceSeconds >= start {
+                // The picture has run on past its frontier for longer than an outgoing tail can, and none
+                // of it was seen before, so sound alone opened this scan. Silence or a steady tone repeats
+                // bit for bit, and after a backward clock step by a whole number of audio frames it does
+                // so at the same timestamps. A source that sends itself again repeats its pictures too.
+                // Without this the scan could not end: video counts as across the replay only after a
+                // match, and every packet was held until the quarantine filled up.
+                overlap = nil
+                return Decision(drop: false, event: .mismatch(
+                    videoPackets: current.videoPackets, audioPackets: current.audioPackets))
             }
         }
         if signature.stream == .video, signature.dts > current.admittedVideoFrontier,

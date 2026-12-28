@@ -22,7 +22,8 @@ final class DirectLiveAudioReadAhead: @unchecked Sendable {
     init(
         demuxer: Demuxer,
         videoIndex: Int32,
-        audioIndex: Int32
+        audioIndex: Int32,
+        replayContext: LiveReplayContext? = nil
     ) throws {
         guard
             let vb = demuxer.withStream(at: videoIndex, { $0.pointee.time_base }),
@@ -32,7 +33,8 @@ final class DirectLiveAudioReadAhead: @unchecked Sendable {
         }
         let admission = LiveReplayPacketReader(
             videoIndex: videoIndex, audioIndex: audioIndex,
-            videoTimeBase: av_q2d(vb), audioTimeBase: av_q2d(ab)
+            videoTimeBase: av_q2d(vb), audioTimeBase: av_q2d(ab),
+            reconnectedAt: { demuxer.liveConnectionReplacedAt }, context: replayContext
         )
         // The producer parks after one record crosses its 4 MiB pacing bound. Consumed
         // packets retain no seek history; replay admission keeps its existing quarantine policy.

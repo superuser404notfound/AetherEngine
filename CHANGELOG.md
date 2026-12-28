@@ -138,6 +138,73 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **A slow seek reads the same on a Mac as on an Apple TV (AE#1459, reported and measured by @maximecmb).** At the seek
   deadline macOS measured the buffer from the target and compared it with the old picture. A forward seek then never
   read as starved and a backward one always did. Both are now measured from the picture on screen.
+- **A live MPEG-TS source that restarts its clock no longer has its connection reopened on the native path.** A source
+  can start its 33-bit clock again near zero and carry on with new media, at a file boundary on a channel made of files
+  or in the middle of a program. The native path read every such restart as an origin that re-sends played media, ended
+  the pump (`live source AXIS RESET detected`) and reopened the source, which could stall playback for seconds. It now
+  compares the keyframes after the restart with the ones played before it and reopens only when the source
+  really repeats itself. The no-cut watchdog also no longer reads the later backward step, when libavformat ends its
+  wrap correction, as video time going backwards. See [formats.md › Discontinuities in a live MPEG-TS
+  source](docs/formats.md#discontinuities-in-a-live-mpeg-ts-source).
+- **Sound that starts late after a live clock restart stays in sync (native path).** When the new program's sound began
+  seconds after its picture, the native path placed the first audio packet on the restart itself, and the sound played
+  ahead of the picture by that wait for the rest of the session. The audio track now moves by exactly what the picture
+  moved by.
+- **Sound keeps its place at every discontinuity of a live HLS source (native path).** The first audio packet behind a
+  discontinuity was placed on the discontinuity itself, although it rarely belongs exactly there. The sound then played
+  ahead of the picture by the difference, from a few milliseconds up to seconds when the sound starts late, until the next one. It now moves
+  by what the picture moved by when both are on one clock. Ad creatives whose sound has a clock of its own are placed as
+  before.
+- **Sound and picture that cross a live clock restart apart stay in sync (software path).** Each stream estimated its
+  own offset at the restart and took over the other stream's only when the two estimates were within 1 s. Sound that
+  ended more than a second before its picture, or started seconds after it in the new program, missed that, and stayed
+  that far off the picture until the next restart. A stream that reads next to the other one after its step now takes
+  that stream's offset.
+- **A DVR window survives a live clock restart and the step that follows it (software path).** A software live session
+  with a DVR window stores the audio tracks it does not play, and gave them the watched track's offset. A stored track
+  that crossed a clock step at another moment than that track landed 26.5 hours ahead in the ring, and everything real
+  was evicted again and again (`DVR eviction recovery`, `live source underrun`). It happened at the restart when the
+  stored track crossed first, minutes later when libavformat took its wrap correction back, and whenever the watched
+  track was absent from the new program. Stored tracks now find their own steps.
+- **A live clock that steps a few seconds ahead no longer freezes the native path.** A live MPEG-TS source can step its
+  clock 2 to 10 s ahead in the middle of a program, with no discontinuity flag and nothing missing. The native path
+  wrote the step out as a hole, and picture and sound stood still for its length. It now reads ahead until the other
+  stream has made the step too, and then carries the timeline on. A burst of every stream lost on the way is closed the
+  same way, and only the wait for the next keyframe is left of it. A gap in one stream alone stays as it was. See
+  [formats.md › Discontinuities in a live MPEG-TS source](docs/formats.md#discontinuities-in-a-live-mpeg-ts-source).
+- **A live clock that steps a few seconds back no longer skips program on the software path.** When a live source
+  stepped its clock back by less than 10 s while the program carried on, the software path dropped every picture until
+  the timestamps had caught up: a step of 5 s skipped 5 s of program. A backward step of 1.5 s or more now folds into the
+  timeline, as it already did on the native path.
+- **A short clock step no longer costs the picture up to the next keyframe on the software path.** A live session
+  without a DVR window flushed its decoders at every folded jump of the picture, also where the program simply carried
+  on under a clock that stepped a few seconds. The picture then stood still until the next keyframe. The decoders are
+  now flushed at a short jump only where media was lost.
+- **A backward clock step under silence or a steady tone no longer stalls a software live session.** When the step
+  was a whole number of audio frames, the sound behind it equalled the sound before it bit for bit, at the same
+  timestamps. The replay guard read that as the source sending itself again and held every packet while it waited for
+  the picture to match, which new pictures never do. The session stood still for minutes. The guard now ends such a
+  scan once the picture has run on with nothing repeated.
+- **A live channel no longer stops at the first reconnect after a program that ended in a damaged picture.** When the
+  next program started on a lower clock, the replay guard kept that picture on hold. After the next reconnect it waited
+  for the old program's end time to come by again, held every packet, and ended the session when its limit was reached.
+- **A reconnect after a change of audio track no longer stalls or repeats on the software path.** The replay guard compared
+  the track the session opened with. When that one was gone, a repeat never ended for it and every packet was held for
+  minutes. When it was only not the played one, the played track's repeat passed. The guard now goes by the picture then,
+  and the repeat is taken out of every audio track.
+- **Bridged sound no longer falls further behind at every live discontinuity (native path).** When sound the engine
+  encodes again had to skip ahead at a discontinuity, the skip was applied again at each one that followed. A channel
+  with MPEG-1 Layer II or HE-AAC sound lost a little sync at every program change.
+- **A connection that resumes in the past is no longer shown twice when the sound is bridged (native path).** When a live
+  connection ends and the next one starts some seconds back with the same packets, a guard removes what was already
+  played. The native path left it out for sound it has to decode and encode again (MPEG-1 Layer II, HE-AAC in ADTS), took
+  the step back for a clock restart, and showed those seconds again. The guard reads the source's packets before the
+  bridge, so it now covers them.
+- **A connection replaced just after a live clock restart no longer replays the program before it.** A new live connection
+  starts some seconds in the past. Right after a clock restart that is the program before the restart, so both paths
+  played its end again, crossed the restart a second time and played the start of the new program again. Both now
+  remember what they read across the restart, recognize the repeat by timestamps and bytes, and carry on where the old
+  connection ended.
 - **tvOS: a paused session kept through a suspension finds its loopback server again (follow-up to AE#1373, by @Enf0).**
   With `retainsVideoPipelineWhenBackgrounded` the player came back to a port that refused every connection (`-1004`),
   because the check on return to the foreground only ran on iOS. The picture stood still until the stall recovery

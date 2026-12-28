@@ -97,9 +97,9 @@ extension HLSSegmentProducer {
     /// leaves nothing in the buffer but the outgoing programme's last pictures. Behind the first
     /// picture of the new one they would only rebase the stream back; they are dropped, as the
     /// damaged packets of a confirmed overlap are.
-    func resetLiveReplayGuardAtSeam(isVideoSeam: Bool) {
+    func resetLiveReplayGuardAtSeam(isVideoSeam: Bool, holdsNewPictures: Bool = false) {
         if liveReplayGuard.isHoldingDamagedBoundary, !replayPending.isEmpty {
-            if isVideoSeam {
+            if isVideoSeam, !holdsNewPictures {
                 EngineLog.emit(
                     "[HLSSegmentProducer] live damaged boundary superseded by a video seam: "
                     + "dropping \(replayPending.count) retained outgoing packet(s)",
@@ -133,9 +133,13 @@ extension HLSSegmentProducer {
 
     func liveReplaySample(packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin)
         -> LiveReplaySample? {
-        // Only the single-demuxer stream-copy path has one source timeline for both tracks.
-        // Side audio and bridged audio have independent clocks; the existing rebase owns them.
-        guard isLive, sideAudioDemuxer == nil, audioConfig?.bridge == nil,
+        // Only a single demuxer has one source timeline for both tracks. Side audio has its own
+        // clock; the existing rebase owns it. Bridged audio does not: the bridge restamps what it
+        // encodes, but the packets inspected here are the source's own, read before the bridge,
+        // with the source's timestamps and payload. Leaving them out left every live channel
+        // whose audio is bridged (MP2, HE-AAC in ADTS, ...) without the guard, so a reconnect
+        // that resumed in the past was rebased like a clock restart and played a second time.
+        guard isLive, sideAudioDemuxer == nil,
               packet.pointee.dts != Int64.min, packet.pointee.pts != Int64.min,
               packet.pointee.size > 0, let bytes = packet.pointee.data else { return nil }
         let stream: LivePacketReplayGuard.Stream

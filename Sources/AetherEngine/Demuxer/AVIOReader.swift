@@ -1565,6 +1565,25 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     /// transcode respawn (re-serves from byte 0 on re-GET, invisible at byte level).
     /// Demux-thread-only (AVIO callback executes synchronously inside av_read_frame).
     private(set) var lastUnplannedReconnectAt: Date?
+    /// When reading last went over to a new connection of a live source, for whatever reason it was replaced: the
+    /// source ended it, it broke, or this reader did. The new one starts where the source likes, often in the
+    /// past. The request goes out while bytes of the old connection are still waiting to be read, so this answers
+    /// once they are through. Demux-thread-only.
+    var liveConnectionReplacedAt: Date? {
+        if let seam = liveConnectionSeams.first {
+            winCond.lock()
+            let position = position
+            winCond.unlock()
+            if position > seam {
+                liveConnectionSeams.removeAll { position > $0 }
+                lastLiveConnectionSeamAt = Date()
+            }
+        }
+        return lastLiveConnectionSeamAt
+    }
+    /// Where each new connection starts that has not been read into yet. A short-lived one can be replaced before that.
+    private var liveConnectionSeams: [Int64] = []
+    private var lastLiveConnectionSeamAt: Date?
 
     /// Seekable-path per-chunk Range-request budget (seconds) and retry passes.
     /// Defaults preserve the historical playback/probe behaviour; still extraction
@@ -3078,6 +3097,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         // slow read that sinks its time into reconnecting names it as `connect=` instead of `unaccounted=`.
         func timedReconnect(seek: Bool, at offset: Int64) {
             diag.recordReconnect()
+            if isLive, liveConnectionSeams.last != offset { liveConnectionSeams.append(offset) }
             let connectStart = DispatchTime.now()
             if seek { seekReconnect(at: offset) } else { startPersistentConnection(at: offset) }
             diag.recordConnect(ms: msSince(connectStart))

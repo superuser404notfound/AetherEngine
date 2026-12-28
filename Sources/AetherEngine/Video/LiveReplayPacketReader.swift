@@ -27,16 +27,30 @@ final class LiveReplayPacketReader: @unchecked Sendable {
     private var videoFrontier = Int64.min
     private var audioFrontier = Int64.min
     private let videoIndex: Int32
-    private let audioIndex: Int32
+    private var audioIndex: Int32
     private let videoTimeBase: Double
     private let audioTimeBase: Double
     private var videoProgress = VideoPacketProgress()
 
-    init(videoIndex: Int32, audioIndex: Int32, videoTimeBase: Double, audioTimeBase: Double) {
+    /// In front of the guard: what the source sends again from before a clock restart.
+    private let programReplay: LiveProgramReplayFilter<UnsafeMutablePointer<AVPacket>>
+    private let reconnectedAt: () -> Date?
+    private let context: LiveReplayContext?
+    private var seenReconnect: Date?
+
+    /// `reconnectedAt` says when the source's connection was last replaced.
+    init(videoIndex: Int32, audioIndex: Int32, videoTimeBase: Double, audioTimeBase: Double,
+         reconnectedAt: @escaping () -> Date? = { nil }, context: LiveReplayContext? = nil) {
         self.videoIndex = videoIndex
         self.audioIndex = audioIndex
         self.videoTimeBase = videoTimeBase
         self.audioTimeBase = audioTimeBase
+        self.reconnectedAt = reconnectedAt
+        self.context = context
+        let main = videoIndex >= 0 ? videoIndex : audioIndex
+        programReplay = LiveProgramReplayFilter(
+            isTransportClock: abs((videoIndex >= 0 ? videoTimeBase : audioTimeBase) * 90_000 - 1) < 1e-6,
+            mainStream: main, packet: { $0 })
     }
 
     deinit { free(pending); free(Array(ready.dropFirst(readyIndex))) }
@@ -55,6 +69,7 @@ final class LiveReplayPacketReader: @unchecked Sendable {
         deferredError = nil
         videoFrontier = Int64.min; audioFrontier = Int64.min
         guardState.reset()
+        programReplay.reset()
         videoProgress = VideoPacketProgress()
     }
 
@@ -107,7 +122,7 @@ final class LiveReplayPacketReader: @unchecked Sendable {
             }
             if let error = deferredError { deferredError = nil; throw error }
             let packet: UnsafeMutablePointer<AVPacket>?
-            do { packet = try source() }
+            do { packet = try readPastRepeatedProgram(source) }
             catch {
                 guard !pending.isEmpty else { throw error }
                 deferredError = error
@@ -178,6 +193,38 @@ final class LiveReplayPacketReader: @unchecked Sendable {
         }
         reset()
         return nil
+    }
+
+    private func readPastRepeatedProgram(
+        _ source: () throws -> UnsafeMutablePointer<AVPacket>?
+    ) throws -> UnsafeMutablePointer<AVPacket>? {
+        while true {
+            if let ready = programReplay.nextReady() { return ready }
+            let read: UnsafeMutablePointer<AVPacket>?
+            do { read = try source() } catch {
+                // The source fails again on the next read, behind the packets that were held.
+                if programReplay.flush() { continue }
+                throw error
+            }
+            guard let read else {
+                if programReplay.flush() { continue }
+                return nil
+            }
+            let replacedAt = reconnectedAt()
+            if replacedAt != seenReconnect {
+                seenReconnect = replacedAt
+                context?.noteConnectionReplaced()
+            }
+            if videoIndex >= 0, audioIndex >= 0, pending.isEmpty, let played = context?.playedAudioStream, played != audioIndex {
+                // The session plays another track now, and the one this guard compares may be gone for good. A
+                // repeat then never got past it, and every packet was held. The picture proves a repeat
+                // alone, and the filter in front takes it out of every audio stream.
+                audioIndex = -1
+                audioFrontier = Int64.min
+            }
+            programReplay.guardedStream = audioIndex
+            if let passed = programReplay.offer(read, reconnectedAt: replacedAt) { return passed }
+        }
     }
 
     private func admit(_ entry: Pending) {
