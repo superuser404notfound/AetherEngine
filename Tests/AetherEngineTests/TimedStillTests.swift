@@ -211,8 +211,7 @@ struct TimedStillTests {
         await extractor.shutdown()
     }
 
-    /// A title id numbers the titles one reader found, so nothing says which one plays on another reader.
-    @Test("a disc the host opens for stills gives none")
+    @Test("a disc the host opens for stills gives the title that plays, not the main one")
     func discOverAHostReader() async throws {
         let engine = try AetherEngine()
         defer { engine.stop() }
@@ -221,17 +220,9 @@ struct TimedStillTests {
 
         let second = folder()
         let extractor = try #require(engine.makeFrameExtractor(reader: second))
-        for _ in 0 ..< 2 {
-            guard case .unavailable = try await settledStill(engine, at: 1, from: extractor).outcome else {
-                Issue.record("a still of a title nobody chose")
-                return
-            }
-        }
-        #expect(second.openedPaths.isEmpty, "the session knows it plays a disc, so the host's reader is left alone")
-
-        engine.sessionPreservingReloadInFlight = true
-        #expect(engine.stillAxis == .unsettled, "a rebuild clears the titles until it ends")
-        engine.sessionPreservingReloadInFlight = false
+        _ = try await settledStill(engine, at: 1, from: extractor)
+        #expect(second.openedPaths.filter { $0.hasPrefix("BDMV/STREAM/") }.allSatisfy { $0 == "BDMV/STREAM/00001.m2ts" })
+        #expect(second.openedPaths.contains("BDMV/STREAM/00001.m2ts"))
         await extractor.shutdown()
     }
 

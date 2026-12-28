@@ -54,8 +54,6 @@ public actor FrameExtractor: StillSource {
     /// #93 startup: session-coupled extractors yield elective thumbnail/preview decodes while the
     /// playback pipeline is starved (see `shouldYield`). nil = never yield (standalone use).
     private let yieldWhile: (@Sendable () -> Bool)?
-    /// Reads bytes the host opened beside the session's own (`makeFrameExtractor(reader:formatHint:)`).
-    nonisolated let readsHostReader: Bool
 
     /// Cancellation flag for the in-flight decode; a new request flips the previous
     /// token so a superseded scrub decode bails promptly.
@@ -166,9 +164,8 @@ public actor FrameExtractor: StillSource {
     }
 
     private init(context: FrameDecodeContext, yieldWhile: (@Sendable () -> Bool)?, residentIdentity: String? = nil,
-                 idleInterval: Duration = .seconds(10), readsHostReader: Bool = false) {
+                 idleInterval: Duration = .seconds(10)) {
         self.context = context
-        self.readsHostReader = readsHostReader
         self.idleInterval = idleInterval
         self.residentIdentity = residentIdentity
         self.yieldWhile = yieldWhile
@@ -212,20 +209,13 @@ public actor FrameExtractor: StillSource {
                   yieldWhile: yieldWhile)
     }
 
-    /// An extractor over a clone of the session's own custom reader, with the session's keys (AE#1180).
+    /// An extractor over a second reader of the session's source (a clone of its custom reader, or one the
+    /// host opened), with the session's keys (AE#1180).
     init(reader: IOReader, formatHint: String?, selectTitleID: Int?, decryption: ClearKeyDecryption?,
          yieldWhile: (@Sendable () -> Bool)?) {
         self.init(context: FrameDecodeContext(reader: reader, formatHint: formatHint,
                                               selectTitleID: selectTitleID, decryption: decryption),
                   yieldWhile: yieldWhile)
-    }
-
-    /// An extractor over a reader the host opened beside the session's own, with the session's keys.
-    init(hostReader: IOReader, formatHint: String?, decryption: ClearKeyDecryption?,
-         yieldWhile: (@Sendable () -> Bool)?) {
-        self.init(context: FrameDecodeContext(reader: hostReader, formatHint: formatHint,
-                                              decryption: decryption),
-                  yieldWhile: yieldWhile, readsHostReader: true)
     }
 
     /// Construct over a custom `IOReader` source (a clone with its own cursor).

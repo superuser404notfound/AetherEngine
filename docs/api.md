@@ -2994,7 +2994,7 @@ It never touches the playback pipeline, the HLS loopback server or the engine's 
 
 - `makeFrameExtractor()` builds one for the loaded session. It is nil when nothing is loaded, or when a custom reader cannot give an independent clone.
 - `makeFrameExtractor(reader:formatHint:)` builds one over a reader you opened for stills. See [Stills on the session's axis](#stills-on-the-sessions-axis).
-- On a disc, `makeFrameExtractor()` follows the title playing when it is built, for a URL and a custom reader alike. After `selectTitle(id:)` or `selectTitle(playlist:)`, build a new one.
+- On a disc, both follow the title playing when they are built. After `selectTitle(id:)` or `selectTitle(playlist:)`, build a new one.
 - The engine does not retain it, so the caller owns its lifecycle.
 - `makeFrameExtractor(url:httpHeaders:)` takes a URL you choose, for example the original file beside a transcode. When it is the loaded URL with the same headers, it reuses the bytes of a session with [`sharesSourceBytes`](#sharessourcebytes).
 - For an item with no session (a Recents row), create one directly.
@@ -3070,8 +3070,8 @@ if let frames {
 
 - It takes the session's decryption keys and yields to playback, like `makeFrameExtractor()`. An extractor you create directly does neither.
 - The reader must carry the loaded source's timestamps: the same file, or the video file of a source that keeps its audio in another.
-- While the session plays a disc (a `DiscDirectoryReader` or an ISO), `timedStill` answers `.unavailable` for it and reads nothing. A title id numbers the titles one reader found, so it does not name the playing title on another. Use `makeFrameExtractor()`, built after the load returns.
-- The extractor owns the reader and closes it when the extractor itself is released; `shutdown()` closes only the decoder. When the call returns nil, the reader stays yours.
+- On a disc it opens the title playing when it is built, by its id, like `makeFrameExtractor()`. The id numbers the titles a reader finds, so give it a reader that sees the whole disc, as the playback one does.
+- The extractor owns the reader and closes it when the extractor itself is released, not on `shutdown()`. When the call returns nil, the reader stays yours.
 
 ## Certificate trust
 

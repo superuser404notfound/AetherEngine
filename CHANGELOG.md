@@ -48,8 +48,7 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   [api.md › Stills on the session's axis](docs/api.md#stills-on-the-sessions-axis).
 - **`makeFrameExtractor(reader:formatHint:)`** builds a session's extractor over a reader the host opened for stills, with
   the session's decryption keys and its place behind playback. The public initializer takes no keys, and a host cannot
-  see when playback needs the line, so until now only a clone of the playback reader had both. A disc gives no still
-  this way.
+  see when playback needs the line, so until now only a clone of the playback reader had both.
 
 ### Changed
 
