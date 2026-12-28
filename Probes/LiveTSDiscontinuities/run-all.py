@@ -50,6 +50,8 @@ NUMBERS = ["reopen", "retune", "evict", "underrun", "stalled", "frozen", "skippe
 
 TICK = re.compile(r"^\s*t=(\d+) state=(\S+) phase=(\S+) cur=(-?[\d.]+)")
 ALEAD = re.compile(r"alead=(-?[\d.]+)")
+ABUFS = re.compile(r"abufs=(\d+)")
+AGAP = re.compile(r"AGAP #\d+ .*gap=\+([\d.]+)ms")
 TAP = re.compile(r"FRAMETAP n=(\d+) total=\d+(?: \S+ rgb=(\d+)/(\d+)/(\d+))?")
 SEGMENT = re.compile(r"live seg-\d+ finalized: start=([\d.]+)s dur=([\d.]+)s sound=(none|(-?[\d.]+)\.\.(-?[\d.]+)s)")
 FOLD = re.compile(r"PTS discontinuity #\d+ \(\w+, ([^)]+)\): .*offset=(-?[\d.]+)s")
@@ -69,12 +71,16 @@ def colour_code(red, green, blue):
 
 def measure(path, picked_track):
     m = dict.fromkeys(NUMBERS, 0.0)
-    ticks, taps, sound, alead = [], [], [], []
+    ticks, taps, sound, alead, abufs = [], [], [], [], []
     offsets, shifts = {}, {}
     track = str(picked_track)
     software = False
     finished = False
+    chopped = 0.0
     for line in open(path, errors="replace"):
+        found = AGAP.search(line)
+        if found and 50 < float(found.group(1)) < 1000:
+            chopped += float(found.group(1)) / 1000
         if "dispatch: codec=" in line:
             software = "native" not in line
         if "DVR eviction recovery" in line:
@@ -120,6 +126,8 @@ def measure(path, picked_track):
             ticks.append(found.group(3))
             lead = ALEAD.search(line)
             alead.append(float(lead.group(1)) if lead else None)
+            queued = ABUFS.search(line)
+            abufs.append(int(queued.group(1)) if queued else None)
     if not finished:
         return None
     started = next((i for i, phase in enumerate(ticks) if phase == "playing"), None)
@@ -128,6 +136,21 @@ def measure(path, picked_track):
         if software:
             m["silent"] = sum(1 for phase, lead in zip(ticks[started:], alead[started:])
                               if phase == "playing" and lead is not None and lead <= 0)
+            # Sound queued seconds further ahead with next to no buffers in between is a hole that plays as silence,
+            # unless the queue is thrown away before the clock gets there (a switch of the track).
+            for k in range(started + 2, len(ticks)):
+                before, after = alead[k - 1], alead[k]
+                if None in (before, after, abufs[k], abufs[k - 1]) or before <= 0:
+                    continue
+                grown = after - before
+                if grown <= 2 or abufs[k] - abufs[k - 1] >= 15 * grown:
+                    continue
+                queue = [lead for lead in alead[k:k + int(before) + 2] if lead is not None]
+                if not any(earlier - later > 3 for earlier, later in zip(queue, queue[1:])):
+                    m["silent"] += grown
+    if software:
+        # Many short holes: frames of the track are dropped.
+        m["silent"] = max(m["silent"], chopped)
     if not software:
         previous_end = None
         for duration, span in sound:

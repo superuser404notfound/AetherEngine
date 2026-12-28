@@ -2,7 +2,8 @@
 
 A loopback channel and a set of small synthetic clips that put a live MPEG-TS source through the
 discontinuities described in [formats.md](../../docs/formats.md#discontinuities-in-a-live-mpeg-ts-source):
-the clock restarts or steps, sound and picture cross a step apart, media is lost, a connection resumes in the past, the clock wraps. Each one is a scenario with one command, and `run-all.py`
+the clock restarts or steps, an audio stream is absent from the next program, sound and picture cross a
+step apart, media is lost, a connection resumes in the past, the clock wraps. Each one is a scenario with one command, and `run-all.py`
 plays them all through `aetherctl` and prints what passed.
 
 Everything here is synthetic: FFmpeg's `testsrc2` pattern, a flat colour and sine tones. Nothing comes
@@ -29,11 +30,11 @@ One fault is one command:
 python3 Probes/LiveTSDiscontinuities/run-all.py --aetherctl .build/debug/aetherctl --scenario reconnect-replay
 ```
 
-The first run makes the clips, about 6 MB. That needs an ffmpeg with libx264 and the native AAC encoder
+The first run makes the clips, about 7 MB. That needs an ffmpeg with libx264 and the native AAC encoder
 (`brew install ffmpeg`), and `--ffmpeg PATH` names another one.
 
-aetherctl plays out loud, so mute the Mac first. All 18 scenarios take about 25 minutes with the
-default two players at a time, and `--parallel 6` about 8. Useful options:
+aetherctl plays out loud, so mute the Mac first. All 24 scenarios take about 35 minutes with the
+default two players at a time, and `--parallel 6` about 12. Useful options:
 
 | Option | Meaning |
 |---|---|
@@ -74,6 +75,12 @@ its clock near zero. Play them with `?run=1&start=18&back=17`, the step scenario
 | Scenario | The source | Before: what to look for | After |
 |---|---|---|---|
 | `restart` | The clock restarts for a new program. Both audio streams carry on. | Native: `live source AXIS RESET detected` and `live pump exited (reason=sourceReplay); starting reopen`. | `live source clock restart on video ... the timeline is rebased in place`, no reopen. |
+| `restart-audio-stream-gone` (`--switch-audio 2`) | The new program carries only stream 257, the session plays 258. | Native: the reopen above. Software: no line at all, `alead` falls below zero and stays there. With a DVR window the clock stops for good (`phase=rebuffering`). | Native: `audio follows the source to stream 1`. Software: `live audio stream 2 is absent while others carry on; moving to stream 1 in place`. |
+| `restart-first-audio-stream-gone` | The new program carries only stream 258, the session plays 257, the one it opened with. | Software with a DVR window: `DVR eviction recovery` and `live source underrun`, again and again. | `moving to stream 2 in place`, no eviction. |
+| `restart-audio-stream-returns` (`--switch-audio 2`) | An ad with its own clock carries only stream 257, and the program behind it has both streams again. The session plays 258. | As above, and with a DVR window the clock stops for good. | The session moves to stream 257 for the ad and goes back: `the chosen stream delivers again`, or `the chosen live audio stream delivers again`. |
+| `audio-stream-pauses` (`--switch-audio 2`) | Stream 258 pauses for 8 s with no step of the clock. | A control: the session stays on its track. | The same. |
+| `restart-new-audio-stream` | The new program's sound is on stream 259, which was not there at the open. | Native: the reopen, and no sound after it. Software: `alead` falls below zero and stays there. | Native: `audio follows the source to stream 3`. Software: `the live source added audio stream 3 after the open` and `moving to stream 3 in place`. |
+| `restart-new-audio-format` | The same, and that sound is AC-3 where the old one was AAC. Play it with `?run=1&start=26&back=17`. | Native: the picture stands from the restart to the end of the run. Software: as above. | Native: `requesting host retune`. The first fresh connection still starts in the old program, so the sound is back after the second request, 25 s later. Software: `moving to stream 3 in place`. |
 | `restart-sound-ends-early` | The old program's sound ends 1.3 s before its picture. | Software: the two `PTS discontinuity` lines end on offsets 1.3 s apart, and the audio line has no `(adopted from the other stream)`. | Both lines end on the same offset. |
 | `restart-sound-starts-2s-late`, `-10s-late` | The new program's sound starts after its picture. | Software: the offsets are 2.8 s and 10.8 s apart. Native: the reopen. | The same offset, and on the native path one `newShift` in the `video timeline rebase` and `audio timeline rebase` lines. |
 | `restart-other-stream-first` | Stream 258, which the session only stores, arrives first in the new program. | Software with a DVR window: `DVR eviction recovery`, `live source underrun`. | None, and a `PTS discontinuity #n (reader, stored audio 2)` line. |
