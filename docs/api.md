@@ -1836,17 +1836,6 @@ The ids are synthetic (from 400000 up), because there is no stream index on that
 - it also works on a forward-only custom source, which could not switch at all before
 - the picture holds through the reseed, like a DVR seek
 
-**The engine can move to another track by itself, and it comes back.** When a live MPEG-TS source restarts its clock and the playing track is absent from what follows, an ad block for example, the session moves to another track, the same language first. The host sees it like this:
-
-- `activeAudioTrackIndex` changes without a call from the host, and names what is playing.
-- `audioTracks` can grow by one entry in the same moment, when the sound is on a stream the source added after the open. A track menu built once at load misses it.
-- The track the viewer or the host chose is kept. The session goes back to it once it delivers steadily again, and a rebuild of the session opens it.
-- A pick of the stand-in makes it the choice, and the session stays there. A pick of the track that is still the choice changes nothing.
-- A track that only goes silent, with no restart of the clock, is not left for another track the source already had.
-- A session that is rebuilt while the chosen track is absent opens on a track the source has then, and that becomes the choice.
-
-This does not apply to live HLS, where the source announces its ads. See [the native path](architecture-native.md#a-played-audio-stream-that-is-absent-after-a-clock-step) and [the software path](architecture-software.md#a-played-audio-stream-that-is-absent-after-a-clock-step).
-
 The extra tracks cost ring space: each one adds its own bitrate (an AC-3 track at 192 to 448 kbit/s next to 8 to 19 Mbit/s of broadcast MPEG-2, so a few percent). A pick made before the session's clock has started waits up to 10 s for it, on either software live route, and then switches in place. A session that still cannot switch in place falls back to the reload and logs why, except on a forward-only custom source, which keeps its track. A software live session without a ring switches in place too (next paragraph). Every other live session reloads, which opens the source again; see [Live: a one-shot live URL](#live-a-one-shot-live-url).
 
 **Software live without a ring: no reload either.** A live session on the software path with neither option reads through the direct read-ahead, whose read loop already receives every audio track of the source and decodes one. It keeps the last 16 s of each track in memory (768 KB for a 384 kbit/s AC-3 track), because it has read about 4 s of audio past the clock, and up to 12 s after a source stall. The playing track is kept as well, so a switch straight back has its sound too. A pick opens a decoder for the new track; at its next pass the loop flushes the queued audio, feeds the new track's kept packets from 0.25 s past the clock, and decodes that track from then on. The picture is not touched. There is no rewind window, so nothing is reseeded. A live source with sound only still reloads.
@@ -1871,6 +1860,19 @@ It does nothing in these cases. Every refusal is logged, so a picker that does n
 - on a forward-only custom source (live ingest included), which cannot rebuild its pipeline, unless the software live route switches it in place (above). Otherwise a track change there is a fresh `load` naming the stream.
 - on a sequential origin (`$isSequentialOrigin`): a track change there is a fresh `load`, see [`sequentialOrigin`](#sequentialorigin).
 - on `.remoteBypass`, where AVPlayer owns the audio selection and the track list is informational. A different language there is a different URL.
+
+### Live: when the source leaves the chosen audio track out
+
+When a live MPEG-TS source restarts its clock and the playing track is absent from what follows, an ad block for example, the session moves to another track, the same language first. The host sees it like this:
+
+- `activeAudioTrackIndex` changes without a call from the host, and names what is playing.
+- `audioTracks` can grow by one entry in the same moment, when the sound is on a stream the source added after the open. A track menu built once at load misses it.
+- The track the viewer or the host chose is kept. The session goes back to it once it delivers steadily again, and a rebuild of the session opens it.
+- A pick of the stand-in makes it the choice, and the session stays there. A forward-only custom source on the native path is the exception: it cannot switch tracks at all, so the pick is ignored and the session goes back. A pick of the track that is still the choice changes nothing.
+- A track that only goes silent, with no restart of the clock, is not left for another track the source already had.
+- A session that is rebuilt while the chosen track is absent opens on a track the source has then, and that becomes the choice.
+
+This does not apply to live HLS, where the source announces its ads. See [the native path](architecture-native.md#a-played-audio-stream-that-is-absent-after-a-clock-step) and [the software path](architecture-software.md#a-played-audio-stream-that-is-absent-after-a-clock-step).
 
 ### Audio shaping
 
