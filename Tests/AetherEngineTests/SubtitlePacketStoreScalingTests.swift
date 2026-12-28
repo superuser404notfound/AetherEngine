@@ -5,6 +5,7 @@ import Testing
 /// Audit SUB-103 / SUB-111: `appendLocked` copied the whole per-stream array on every append (40k
 /// appends took 10.9 s), the same-PTS duplicate check walked the whole run, the aggregate pass shifted
 /// the array once per evicted packet, and display sets still in assembly sat outside every cap.
+/// The bounds are on the thread's own CPU time: beside thousands of other tests the wall clock measures those.
 struct SubtitlePacketStoreScalingTests {
 
     private func payload(_ index: Int, size: Int = 24) -> Data {
@@ -16,28 +17,28 @@ struct SubtitlePacketStoreScalingTests {
     @Test("40k ascending appends stay linear")
     func ascendingAppendsAreLinear() {
         let store = SubtitlePacketStore()
-        let started = ContinuousClock.now
+        let started = threadCPUSeconds()
         for index in 0..<40_000 {
             store.append(streamIndex: 3, ptsSeconds: Double(index), durationSeconds: 1, payload: payload(index))
         }
-        let elapsed = ContinuousClock.now - started
+        let elapsed = threadCPUSeconds() - started
         #expect(store.frontier(streamIndex: 3) == 39_999)
         #expect(store.entries(streamIndex: 3, from: 0, through: 1e9).count == 40_000)
-        #expect(elapsed < .seconds(2), "took \(elapsed)")
+        #expect(elapsed < 2, "took \(elapsed) s of CPU time")
     }
 
     @Test("20k distinct packets on one timestamp stay linear and keep harvest order")
     func samePTSBurstIsLinear() {
         let store = SubtitlePacketStore()
-        let started = ContinuousClock.now
+        let started = threadCPUSeconds()
         for index in 0..<20_000 {
             store.append(streamIndex: 3, ptsSeconds: 10, durationSeconds: 1, payload: payload(index))
         }
-        let elapsed = ContinuousClock.now - started
+        let elapsed = threadCPUSeconds() - started
         let stored = store.entries(streamIndex: 3, from: 10, through: 10)
         #expect(stored.count == 20_000)
         #expect(stored.map(\.payload) == (0..<20_000).map { payload($0) })
-        #expect(elapsed < .seconds(2), "took \(elapsed)")
+        #expect(elapsed < 2, "took \(elapsed) s of CPU time")
     }
 
     @Test("a byte-identical packet re-harvested into a long same-PTS run collapses and takes the fresh sequence")
@@ -92,14 +93,14 @@ struct SubtitlePacketStoreScalingTests {
         for index in 0..<40_000 {
             store.append(streamIndex: 1, ptsSeconds: Double(index), durationSeconds: 1, payload: payload(index))
         }
-        let started = ContinuousClock.now
+        let started = threadCPUSeconds()
         for index in 0..<40_000 {
             store.append(streamIndex: 2, ptsSeconds: Double(index), durationSeconds: 1, payload: payload(index))
         }
-        let elapsed = ContinuousClock.now - started
+        let elapsed = threadCPUSeconds() - started
         #expect(store.totalRetainedBytes <= 40_000 * 24)
         #expect(store.frontier(streamIndex: 2) == 39_999)
-        #expect(elapsed < .seconds(2), "took \(elapsed)")
+        #expect(elapsed < 2, "took \(elapsed) s of CPU time")
     }
 
     @Test("a window read is found by search and matches the filter it replaced")
