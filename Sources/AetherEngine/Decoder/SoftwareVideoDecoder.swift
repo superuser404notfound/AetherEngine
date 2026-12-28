@@ -256,7 +256,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     var onVideoToolboxDecodeChange: (@Sendable (Bool) -> Void)?
 
     /// H.264 4:2:2 / 4:4:4 stays on the CPU where the routing sends it to this path because the hardware
-    /// decoder is too slow to show it (`VideoRoutingPolicy.nativeRendersNon420H264`): the hwaccel would
+    /// decoder does not show it in time (`VideoRoutingPolicy.routesH264AheadOfProbe`): the hwaccel would
     /// hand it straight back to that decoder, and a slow session never trips the failure fallback.
     ///
     /// HEVC whose config record VideoToolbox refused a hardware session for stays on the CPU too. libavcodec
@@ -266,15 +266,17 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     nonisolated static func usesVideoToolbox(
         preferred: Bool, codecID: AVCodecID, singleThreaded: Bool, h264Profile: Int32 = AV_PROFILE_UNKNOWN,
         pixelFormat: Int32 = -1, hevcHardwareRefused: Bool = false,
-        nativeRendersNon420H264: Bool = VideoRoutingPolicy.nativeRendersNon420H264
+        nativeRendersNon420H264: Bool = VideoRoutingPolicy.nativeRendersNon420H264,
+        nativeRenders444H264: Bool = VideoRoutingPolicy.nativeRenders444H264
     ) -> Bool {
         guard preferred, !singleThreaded else { return false }
         switch codecID {
         case AV_CODEC_ID_HEVC:
             return !hevcHardwareRefused
         case AV_CODEC_ID_H264:
-            return nativeRendersNon420H264
-                || !VideoRoutingPolicy.h264ChromaIsNot420(profile: h264Profile, pixelFormat: pixelFormat)
+            return !VideoRoutingPolicy.routesH264AheadOfProbe(
+                profile: h264Profile, pixelFormat: pixelFormat,
+                nativeRendersNon420H264: nativeRendersNon420H264, nativeRenders444H264: nativeRenders444H264)
         default:
             return false
         }

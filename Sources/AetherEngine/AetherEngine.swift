@@ -7616,7 +7616,7 @@ public final class AetherEngine: ObservableObject {
             // AE#348: with the pre-flight gate beside the load, this probe's throwaway session can open while
             // the panel switches, which the serial order never did. Only a refusal changes the route, so a
             // refusal taken then is asked again once the panel has settled, where the serial order asked it.
-            // The tvOS rules (H.264 4:2:2 / 4:4:4, 8-bit PQ HEVC) ask no probe, so they have nothing to ask again.
+            // The tvOS / iOS rules (H.264 4:2:2 / 4:4:4, 8-bit PQ HEVC) ask no probe, so they have nothing to ask again.
             if routesSoftware, !h264AheadOfProbe, !hevcAheadOfProbe, !panelRoutingSettled {
                 try await settlePanelRouting(ownsProbe: true)
                 routesSoftware = VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
@@ -7628,7 +7628,7 @@ public final class AetherEngine: ObservableObject {
                 useSoftwarePath = true
                 EngineLog.emit(
                     "[AetherEngine] H.264 profile=\(codecpar.pointee.profile) is 4:2:2 or 4:4:4, which the native "
-                    + "path on tvOS shows only after a long wait; routing to the software path",
+                    + "path on this platform does not show in time; routing to the software path",
                     category: .engine
                 )
             } else if routesSoftware, hevcAheadOfProbe {
