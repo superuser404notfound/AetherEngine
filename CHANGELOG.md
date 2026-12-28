@@ -51,6 +51,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **`bufferedPosition` follows the read-ahead on VP9 and AV1 in Matroska.** The software path measured these two by packet
+  duration, and Matroska writes 16 ms durations over 16/17 ms timestamps at 60 fps, so the position stopped at the first
+  1 ms gap and a player saw nothing ahead with 20 s held. Each picture now lasts until the next one, as for H.264 and HEVC.
 - **Subtitles stay on the AirPlay receiver when PiP ends, and show in the engine's PiP window by themselves (AE#1485,
   reported by @jihongboo).** `setNativeSubtitleRendering(false)` after PiP also took them off a receiver that was still
   showing the picture. Needs `prepareNativeSubtitles`. The host, the receiver and the window of a `PictureInPictureSession` now ask separately.
