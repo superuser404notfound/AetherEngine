@@ -40,6 +40,16 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   Off by default. See [architecture-software.md](docs/architecture-software.md#live-sources-on-the-software-host).
 - **`setNowPlayingMetadata(_:)` stages the Now Playing card from a `MediaMetadata` (AE#1488, asked for by @jihongboo).** The
   cover is decoded off the main thread.
+- **A scrub still from a second reader now says when it is from.** `timedStill(atSeconds:from:maxWidth:)` takes a
+  position on the axis `seek(to:)` takes and returns the keyframe still with the decoded frame's own time on that axis.
+  An extractor only knows the source's timestamps, so on a file that starts at 60 s a host that passed `currentTime`
+  got the wrong picture and could not tell. The answer is a `TimedStill`, so a still that stood back for playback is
+  told from a request that gave no picture. See
+  [api.md › Stills on the session's axis](docs/api.md#stills-on-the-sessions-axis).
+- **`makeFrameExtractor(reader:formatHint:)`** builds a session's extractor over a reader the host opened for stills, with
+  the session's decryption keys and its place behind playback. The public initializer takes no keys, and a host cannot
+  see when playback needs the line, so until now only a clone of the playback reader had both. A disc gives no still
+  this way.
 
 ### Changed
 

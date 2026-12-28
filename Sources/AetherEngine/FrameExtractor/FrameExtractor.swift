@@ -31,6 +31,17 @@ public enum StillOutcome: @unchecked Sendable {
     }
 }
 
+/// A `StillOutcome` with the time of the picture in it. Returned by `AetherEngine.timedStill`.
+public struct TimedStill: Sendable {
+    public let outcome: StillOutcome
+    /// When the frame in the picture is shown, measured from the decoded frame, never copied from the
+    /// request. nil without an image, and nil for an image whose frame carried no timestamp.
+    public let actualSeconds: Double?
+    init(outcome: StillOutcome, actualSeconds: Double? = nil) {
+        self.outcome = outcome; self.actualSeconds = actualSeconds
+    }
+}
+
 /// Anything that hands out keyframe stills by time, so a scanner can be driven by a fake in tests.
 public protocol StillSource: Sendable {
     func thumbnailOutcome(at seconds: Double, maxWidth: Int) async -> StillOutcome
@@ -206,6 +217,14 @@ public actor FrameExtractor: StillSource {
                   yieldWhile: yieldWhile)
     }
 
+    /// An extractor over a reader the host opened beside the session's own, with the session's keys.
+    init(hostReader: IOReader, formatHint: String?, decryption: ClearKeyDecryption?,
+         yieldWhile: (@Sendable () -> Bool)?) {
+        self.init(context: FrameDecodeContext(reader: hostReader, formatHint: formatHint,
+                                              acceptsDisc: false, decryption: decryption),
+                  yieldWhile: yieldWhile)
+    }
+
     /// Construct over a custom `IOReader` source (a clone with its own cursor).
     /// The extractor owns the reader and closes it on teardown. `selectTitleID` picks the disc title
     /// when the reader is a disc (a `DiscDirectoryReader` or an ISO); nil is the main title, and it is
@@ -244,24 +263,30 @@ public actor FrameExtractor: StillSource {
     // MARK: - Public API
 
     public func thumbnail(at seconds: Double, maxWidth: Int = 320) async -> CGImage? {
-        await produce(at: seconds, mode: .thumbnail, targetWidth: maxWidth, maxSize: nil).image
+        await produce(at: seconds, mode: .thumbnail, targetWidth: maxWidth, maxSize: nil).outcome.image
     }
 
     /// Same still as `thumbnail(at:maxWidth:)`, but says whether a missing image yielded to a starved
     /// pipeline (worth asking again later) or could not be produced.
     public func thumbnailOutcome(at seconds: Double, maxWidth: Int) async -> StillOutcome {
+        await timedThumbnail(at: seconds, maxWidth: maxWidth).outcome
+    }
+
+    /// `thumbnailOutcome` with the decoded frame's time. Both times are the source's own timestamps;
+    /// `AetherEngine.timedStill` converts them from and to the session's axis.
+    func timedThumbnail(at seconds: Double, maxWidth: Int) async -> TimedStill {
         await produce(at: seconds, mode: .thumbnail, targetWidth: maxWidth, maxSize: nil)
     }
 
     /// Produce a frame-accurate, downscaled still for interactive scrubbing.
     /// Like thumbnails, uncached previews yield while the playback pipeline is starved.
     public func preview(at seconds: Double, maxWidth: Int = 320) async -> CGImage? {
-        await produce(at: seconds, mode: .preview, targetWidth: maxWidth, maxSize: nil).image
+        await produce(at: seconds, mode: .preview, targetWidth: maxWidth, maxSize: nil).outcome.image
     }
 
     public func snapshot(at seconds: Double, maxSize: CGSize? = nil) async -> CGImage? {
         // targetWidth is inert for snapshot; FrameDecodeContext.clampedWidth governs size.
-        await produce(at: seconds, mode: .snapshot, targetWidth: 0, maxSize: maxSize).image
+        await produce(at: seconds, mode: .snapshot, targetWidth: 0, maxSize: maxSize).outcome.image
     }
 
     /// AE#711 follow-up: the frame `offset` seconds after the first one this source decodes, for a
@@ -287,8 +312,8 @@ public actor FrameExtractor: StillSource {
     /// caller's `isCancelled` is polled through the decode, the decode stops at the same 750 ms /
     /// 900 packet bound a resident one does, and the time of the frame actually decoded comes back
     /// (nil when the source stamps none) so the caller can label the picture rather than the request.
-    /// Uncached, because a cache hit would not carry that time. `refined` decodes to the target;
-    /// otherwise the first frame after the seek is returned, at `maxWidth`.
+    /// Uncached. `refined` decodes to the target; otherwise the first frame after the seek is returned,
+    /// at `maxWidth`.
     func boundedLocalStill(at seconds: Double, refined: Bool, maxWidth: Int,
                            isCancelled: @escaping @Sendable () -> Bool) async -> (image: CGImage, decodedSeconds: Double?)? {
         guard !isShutDown, seconds.isFinite, seconds >= 0 else { return nil }
@@ -381,11 +406,11 @@ public actor FrameExtractor: StillSource {
 
     // MARK: - Core
 
-    private func produce(at seconds: Double, mode: FrameMode, targetWidth: Int, maxSize: CGSize?) async -> StillOutcome {
+    private func produce(at seconds: Double, mode: FrameMode, targetWidth: Int, maxSize: CGSize?) async -> TimedStill {
         // Audit BIT-105: a 0/0 scrub fraction or `CMTime.indefinite.seconds` is a host bug, not a position.
-        guard !isShutDown, seconds.isFinite, seconds >= 0 else { return .unavailable }
+        guard !isShutDown, seconds.isFinite, seconds >= 0 else { return TimedStill(outcome: .unavailable) }
         // Cancelled or superseded is not a failed still: a caller that keeps sampling asks again.
-        guard !Task.isCancelled else { return .yielded }
+        guard !Task.isCancelled else { return TimedStill(outcome: .yielded) }
         // A valid request owns the scrub intent even when its image is already cached or it
         // yields to playback. Retire the preceding decode before either early return.
         currentToken?.cancel()
@@ -398,14 +423,14 @@ public actor FrameExtractor: StillSource {
             if !isShutDown, currentToken === token { scheduleIdleClose() }
         }
         if let hit = cache.get(mode: mode, seconds: seconds, targetWidth: targetWidth, maxSize: maxSize) {
-            return .image(hit)
+            return TimedStill(outcome: .image(hit.image), actualSeconds: hit.decodedSeconds)
         }
         // Elective thumbnails/previews yield to a starved playback pipeline (snapshots are deliberate
         // one-shot user actions and stay ungated). Checked after the cache: hits are free.
         if mode.isElective, yieldWhile?() == true {
             EngineLog.emit("[FrameExtractor] \(mode) yielded: playback pipeline starved",
                            category: .swPlayback, level: .verbose)
-            return .yielded
+            return TimedStill(outcome: .yielded)
         }
         let context = self.context
         let result = await withTaskCancellationHandler {
@@ -420,10 +445,12 @@ public actor FrameExtractor: StillSource {
                     FrameDecodeContext.logOpenFailure(error)
                     return FrameResult(image: nil)
                 }
+                var decodedSeconds: Double?
                 let image = context.decodeFrame(
                     at: seconds, mode: mode,
                     targetWidth: targetWidth, maxSize: maxSize,
-                    isCancelled: { token.isCancelled }
+                    isCancelled: { token.isCancelled },
+                    reportDecodedTime: { decodedSeconds = $0 }
                 )
                 // Per-miss cost line: correlates extraction bursts with playback stutter
                 // (#93 post-recovery lag diagnosis). bytes = link bandwidth this miss consumed.
@@ -436,18 +463,19 @@ public actor FrameExtractor: StillSource {
                     + "cancelled=\(token.isCancelled ? "y" : "n")",
                     category: .swPlayback, level: .verbose
                 )
-                return FrameResult(image: image)
+                return FrameResult(image: image, decodedSeconds: decodedSeconds)
             }
         } onCancel: {
             token.cancel()
         }
         // Cancellation can win after the decode's last check, or while its result waits to
         // reenter this actor. Never publish/cache that result or reset a newer request's idle timer.
-        guard !isShutDown else { return .unavailable }
-        guard !Task.isCancelled, !token.isCancelled else { return .yielded }
-        guard let image = result.image else { return .unavailable }
-        cache.set(image, mode: mode, seconds: seconds, targetWidth: targetWidth, maxSize: maxSize)
-        return .image(image)
+        guard !isShutDown else { return TimedStill(outcome: .unavailable) }
+        guard !Task.isCancelled, !token.isCancelled else { return TimedStill(outcome: .yielded) }
+        guard let image = result.image else { return TimedStill(outcome: .unavailable) }
+        cache.set(image, mode: mode, seconds: seconds, targetWidth: targetWidth, maxSize: maxSize,
+                  decodedSeconds: result.decodedSeconds)
+        return TimedStill(outcome: .image(image), actualSeconds: result.decodedSeconds)
     }
 
     /// Run blocking work on the serial queue, awaiting the result without blocking the actor's executor.
@@ -520,4 +548,5 @@ public actor FrameExtractor: StillSource {
 /// CGImage is immutable and already passed across domains here (see SubtitleImage).
 private struct FrameResult: @unchecked Sendable {
     let image: CGImage?
+    var decodedSeconds: Double?
 }

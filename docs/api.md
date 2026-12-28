@@ -2988,12 +2988,13 @@ A `VideoTapFrame` holds `width`, `height`, `rgba` and `presentationTime` (on the
 
 ### `FrameExtractor`
 
-`FrameExtractor` is an `actor` that takes stills off playback: `thumbnail(at:maxWidth:)`, `preview(at:maxWidth:)`, `snapshot(at:maxSize:)`, `prewarm()`, `shutdown()`. Create it over a URL with `init(url:httpHeaders:selectTitleID:yieldWhile:)` or over an `IOReader` with `init(reader:formatHint:selectTitleID:yieldWhile:)`. On a disc source (an ISO, a `DiscDirectoryReader` folder), `selectTitleID` picks the title the stills come from; nil is the main title. It opens its own demuxer, so it needs a source that tolerates a second connection.
+`FrameExtractor` is an `actor` that takes stills off playback: `thumbnail(at:maxWidth:)`, `preview(at:maxWidth:)`, `snapshot(at:maxSize:)`, `prewarm()`, `shutdown()`. Create it over a URL with `init(url:httpHeaders:selectTitleID:yieldWhile:)` or over an `IOReader` with `init(reader:formatHint:selectTitleID:yieldWhile:)`. Its times are the source's own timestamps, which can differ from the session's axis when the source does not start at 0; see [Stills on the session's axis](#stills-on-the-sessions-axis). On a disc source (an ISO, a `DiscDirectoryReader` folder), `selectTitleID` picks the title the stills come from; nil is the main title. It opens its own demuxer, so it needs a source that tolerates a second connection.
 
 It never touches the playback pipeline, the HLS loopback server or the engine's shared state, so a scrub-preview decode cannot disturb the frame on screen.
 
 - `makeFrameExtractor()` builds one for the loaded session. It is nil when nothing is loaded, or when a custom reader cannot give an independent clone.
-- On a disc it follows the title playing when it is built, for a URL and a custom reader alike. After `selectTitle(id:)`, build a new one.
+- `makeFrameExtractor(reader:formatHint:)` builds one over a reader you opened for stills. See [Stills on the session's axis](#stills-on-the-sessions-axis).
+- On a disc, `makeFrameExtractor()` follows the title playing when it is built, for a URL and a custom reader alike. After `selectTitle(id:)` or `selectTitle(playlist:)`, build a new one.
 - The engine does not retain it, so the caller owns its lifecycle.
 - `makeFrameExtractor(url:httpHeaders:)` takes a URL you choose, for example the original file beside a transcode. When it is the loaded URL with the same headers, it reuses the bytes of a session with [`sharesSourceBytes`](#sharessourcebytes).
 - For an item with no session (a Recents row), create one directly.
@@ -3042,6 +3043,35 @@ await frames.shutdown()                            // prompt teardown of the dec
 - Replacement across modes is intentional: even a cached ordinary or resident preview cancels an in-flight `boundedSnapshot` and the caller's `ProbeCancellation`. Use separate extractors for independent concurrent requests.
 - Cancellation is checked between decode steps; a source read already in flight still runs to its normal timeout. For an explicit total deadline, use `boundedSnapshot`.
 - After a cancellation or a yield to playback, idle cleanup of an opened context is still scheduled. A superseded completion cannot reset the newer request's idle timer.
+
+### Stills on the session's axis
+
+`timedStill(atSeconds:from:maxWidth:)` is the keyframe still for a scrub preview outside the resident window. It takes a position on the axis `seek(to:)` takes and `currentTime` publishes, and returns a `TimedStill` whose `actualSeconds` is on that axis too.
+
+```swift
+let frames = engine.makeFrameExtractor(reader: stillReader, formatHint: "matroska")   // nil if nothing is loaded
+if let frames {
+    let still = await engine.timedStill(atSeconds: target, from: frames)
+    switch still.outcome {
+    case .image(let image): show(image, at: still.actualSeconds)   // nil: the frame carried no timestamp
+    case .yielded: break                                           // ask again later
+    case .unavailable: break                                       // no picture came out this time
+    }
+}
+```
+
+- **Why the engine converts.** An extractor only knows the timestamps in the file. A file that starts at 60 s plays from 0. How the two relate depends on the route, and on some they are the same.
+- **`actualSeconds`** is measured from the decoded frame, a cached still included. It is never copied from the request. The keyframe can be seconds away from the target, on either side, so compare the two before you show it.
+- **`.yielded`** also covers a session that is still loading, and one that was rebuilt while the still decoded.
+- **`.unavailable`** answers this one request: no picture came out. A failed open or read ends here too, so it does not prove that the position has no still. It also covers sessions with no fixed relation to the source's timestamps: live, remote HLS played by AVPlayer, a source that only reads front to back, audio only. Nothing is read for those.
+- **The extractor** is one of this session's. After a new `load()`, `selectTitle(id:)` or `selectTitle(playlist:)`, build a new one.
+
+`makeFrameExtractor(reader:formatHint:)` is for a host that serves its own bytes. A still reads one keyframe here and there, so its reader may fetch differently than the playback one, and `makeIndependentReader()` cannot tell the two uses apart.
+
+- It takes the session's decryption keys and yields to playback, like `makeFrameExtractor()`. An extractor you create directly does neither.
+- The reader must carry the loaded source's timestamps: the same file, or the video file of a source that keeps its audio in another.
+- A disc (a `DiscDirectoryReader` or an ISO) gives no still. A title id numbers the titles one reader found, so it does not name the playing title on another. Use `makeFrameExtractor()`, built after the load returns.
+- The extractor owns the reader and closes it when the extractor itself is released; `shutdown()` closes only the decoder. When the call returns nil, the reader stays yours.
 
 ## Certificate trust
 
@@ -4563,7 +4593,8 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 | `DisplayCapabilities`, `StartupProgress`, `SeekEvent`, `PresentationAxisMap`, `NativeVideoFrameTime`, `SoftwareVideoFrameTime`, `SoftwarePiPSource`, `SystemCaptionRequest`, `AetherEngineError`, `HLSIngestError` | Covered in their sections above. |
 | `LiveDVRLimits`, `SoftwareDVRRetentionOptions` | The live DVR lease and the software spool's opt-in bounds; covered in [Live and DVR](#live-and-dvr). |
 | `ScrubFrame` | `image`, `actualSeconds`, `refined`, `validRange`. Returned by `scrubPreviewFrame`. |
-| `BoundedStillFrame` | `image`, `actualSeconds`. nil `actualSeconds` means the decoded frame carried no PTS, so the caller labels the requested time rather than claiming a measured one. |
+| `TimedStill` | `outcome` (a `StillOutcome`), `actualSeconds`. Returned by `timedStill`. nil `actualSeconds` means there is no image, or its frame carried no timestamp. |
+| `BoundedStillFrame` | `image`, `actualSeconds`. nil `actualSeconds` means the decoded frame carried no timestamp, so the caller labels the requested time rather than claiming a measured one. |
 | `FontAttachment` | Attached font files for authored ASS rendering: `filename`, `mimeType`, `data`. |
 
 1. **`TitleInfo`.** `id` is a position in the current scan. `playlist` and `titleSet` name the title on the disc, so store those to recognize a title at a later open.

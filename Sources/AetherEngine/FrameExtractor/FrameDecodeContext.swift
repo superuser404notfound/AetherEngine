@@ -30,6 +30,9 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// (main) title. Threaded into `Demuxer.open` so a still follows the currently-selected disc title
     /// instead of always decoding the default one (AE#105).
     private let selectTitleID: Int?
+    /// False where nothing can say which title to read, so a disc is refused instead of read as its
+    /// main title.
+    private let acceptsDisc: Bool
     /// Wall-clock budget of one resident or bounded decode. Tests that hold the source on an I/O
     /// gate widen it, so a slow runner cannot turn a deliberate wait into a deadline miss.
     private let residentBudget: Duration
@@ -193,6 +196,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         self.reader = nil
         self.formatHint = nil
         self.selectTitleID = selectTitleID
+        self.acceptsDisc = true
         self.allowsHardwareDecode = allowsHardwareDecode
         self.residentBudget = .milliseconds(750)
         self.decryption = decryption
@@ -200,7 +204,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         self.ownsToneMapper = true
     }
 
-    init(reader: IOReader, formatHint: String?, selectTitleID: Int? = nil,
+    init(reader: IOReader, formatHint: String?, selectTitleID: Int? = nil, acceptsDisc: Bool = true,
          allowsHardwareDecode: Bool = false, residentBudget: Duration = .milliseconds(750),
          decryption: ClearKeyDecryption? = nil, toneMapper: HDRToneMapper? = nil) {
         // Placeholder; unused when reader != nil (openInternal opens the reader).
@@ -212,6 +216,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         self.reader = reader
         self.formatHint = formatHint
         self.selectTitleID = selectTitleID
+        self.acceptsDisc = acceptsDisc
         // DataIOReader is internal and exists for the native segment-cache still path. Recognizing
         // it here keeps both VOD and live FrameExtractor call sites byte-identical and leaves every
         // public custom-reader/network caller on the issue #27 software default. The 2026-09-02
@@ -257,7 +262,7 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// Whether an open that failed with `error` can only fail the same way again on this source.
     static func isPermanentOpenFailure(_ error: any Error) -> Bool {
         switch error as? FrameDecodeError {
-        case .noVideoStream, .noCodecParameters, .unsupportedCodec: true
+        case .noVideoStream, .noCodecParameters, .unsupportedCodec, .disc: true
         case .allocationFailed, .parametersCopyFailed, .decoderOpenFailed, .streamAnalysisCutShort, nil: false
         }
     }
@@ -355,6 +360,7 @@ final class FrameDecodeContext: @unchecked Sendable {
                              selectTitleID: selectTitleID)
         }
         self.demuxer = demuxer
+        guard acceptsDisc || demuxer.selectedDiscTitleID == nil else { throw FrameDecodeError.disc }
 
         let videoIdx = demuxer.videoStreamIndex
         guard videoIdx >= 0, let stream = demuxer.stream(at: videoIdx) else {
@@ -1061,6 +1067,8 @@ enum FrameDecodeError: Error, CustomStringConvertible, LocalizedError {
     /// No video stream, or no decoder for it, after a read error or a stop cut the stream analysis
     /// short. Retried, unlike `.noVideoStream` and `.unsupportedCodec`.
     case streamAnalysisCutShort
+    /// A disc, on an extractor that has no way to tell which title to read.
+    case disc
 
     var description: String {
         switch self {
@@ -1071,6 +1079,7 @@ enum FrameDecodeError: Error, CustomStringConvertible, LocalizedError {
         case .parametersCopyFailed(let code): "FrameDecode: avcodec_parameters_to_context failed (\(code))"
         case .decoderOpenFailed: "FrameDecode: decoder open failed"
         case .streamAnalysisCutShort: "FrameDecode: no usable video stream before the stream analysis was cut short"
+        case .disc: "FrameDecode: a disc has no still without a title to read"
         }
     }
 
