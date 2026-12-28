@@ -1845,7 +1845,7 @@ The ids are synthetic (from 400000 up), because there is no stream index on that
 - A track that only goes silent, with no restart of the clock, is not left for another track the source already had.
 - A session that is rebuilt while the chosen track is absent opens on a track the source has then, and that becomes the choice.
 
-This does not apply to live HLS, where the source announces its ads. See [the native path](architecture-native.md#a-played-audio-stream-that-is-absent-after-a-clock-step).
+This does not apply to live HLS, where the source announces its ads. See [the native path](architecture-native.md#a-played-audio-stream-that-is-absent-after-a-clock-step) and [the software path](architecture-software.md#a-played-audio-stream-that-is-absent-after-a-clock-step).
 
 The extra tracks cost ring space: each one adds its own bitrate (an AC-3 track at 192 to 448 kbit/s next to 8 to 19 Mbit/s of broadcast MPEG-2, so a few percent). A pick made before the session's clock has started waits up to 10 s for it, on either software live route, and then switches in place. A session that still cannot switch in place falls back to the reload and logs why, except on a forward-only custom source, which keeps its track. A software live session without a ring switches in place too (next paragraph). Every other live session reloads, which opens the source again; see [Live: a one-shot live URL](#live-a-one-shot-live-url).
 

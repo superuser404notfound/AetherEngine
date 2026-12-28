@@ -61,6 +61,8 @@ struct LiveTimelineFold: Sendable {
     }
 
     static let thresholdSeconds = 10.0
+    /// 2^33 ticks of the 90 kHz MPEG-TS clock.
+    static let wrapSeconds = Double(HLSSegmentProducer.mpegTSWrapTicks) / 90_000
     /// How close a seam's own estimate has to come to the other stream's offset to count as the same
     /// seam. The estimate is off by one packet's spacing at most on a clean splice, and the
     /// shortest jump folded (`shortForwardSeconds`) is twice this, so a second leaves room either way.
@@ -163,14 +165,27 @@ struct LiveTimelineFold: Sendable {
     /// (`LiveAlternateFolds`). One program stamps every stream from one clock, so that offset is the packet's
     /// too. Nil when neither stream is that close: the kept track is across a jump they have not reached,
     /// or behind one. Nil too around a short jump, which the kept track has to make itself.
+    ///
+    /// libavformat corrects the 33-bit wrap per stream. A stream that first appears behind a clock restart is
+    /// not lifted by 2^33 ticks the way the ones read before it are, so the same clock can read one wrap apart.
     func offsetOnSharedClock(rawSeconds: Double) -> Double? {
-        for track in [video, audio] where track.isOnClock(of: rawSeconds) { return track.offset }
+        for lift in [0, Self.wrapSeconds, -Self.wrapSeconds] {
+            for track in [video, audio] where track.isOnClock(of: rawSeconds + lift) { return track.offset - lift }
+        }
         return nil
     }
 
     /// Puts `stream` on `offset`: a kept track that reads on the playing streams' clock again.
     mutating func seat(_ stream: Stream, onOffset offset: Double) {
         if stream == .video { video.offset = offset; video.short = nil } else { audio.offset = offset; audio.short = nil }
+    }
+
+    /// The playing track is now the one `other` followed. Within the tolerance `LiveAlternateFolds` hands a kept
+    /// track the playing one's offset, so its packets were timed with that one.
+    mutating func takeAudio(from other: LiveTimelineFold) {
+        let played = audio.offset
+        audio = other.audio
+        if abs(audio.offset - played) < Self.adoptToleranceSeconds { audio.offset = played }
     }
 
     /// No short jump of `stream` is recent enough at `rawSeconds` for another stream to be still before it.

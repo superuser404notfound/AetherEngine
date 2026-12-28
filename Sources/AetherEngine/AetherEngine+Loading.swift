@@ -2877,6 +2877,11 @@ extension AetherEngine {
             softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale,
             softwareOnlyForVideoProcessing: sourceSoftwareOnlyForVideoProcessing,
             softwareOnlyForEightBitPQ: sourceSoftwareOnlyForEightBitPQ)
+        host.followsAbsentAudio = !(customReader is LiveIngestSourceInfo)
+        host.onLiveAudioAnswer = { [weak self, weak host] answer in
+            guard let self, let host, self.softwareHost === host else { return }
+            self.handleLiveAudioAnswer(answer, host: host)
+        }
         // A retired host's queued detection must not reach the next session's HDR10+ latch or route format.
         host.onFirstHDR10PlusDetected = { [weak self, weak host] in
             Task { @MainActor in

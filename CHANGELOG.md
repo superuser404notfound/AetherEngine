@@ -167,6 +167,12 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   was evicted again and again (`DVR eviction recovery`, `live source underrun`). It happened at the restart when the
   stored track crossed first, minutes later when libavformat took its wrap correction back, and whenever the watched
   track was absent from the new program. Stored tracks now find their own steps.
+- **A live channel keeps its sound when the next program leaves the played audio stream out (software path).** The
+  session played on without sound, and with a DVR window its clock stopped where the old stream ended. It now moves to
+  another audio track it keeps, in place, the same language first: a track the DVR ring stores, or one from the backlog
+  of a session without a ring. A stream the source adds after the open is kept too, in any format, and becomes a track
+  of the session when the sound moves to it. `activeAudioTrackIndex` moves with it. The choice of the viewer or the
+  host is kept, and the session goes back to it once it delivers steadily again. A track that only pauses is not left.
 - **A live clock that steps a few seconds ahead no longer freezes the native path.** A live MPEG-TS source can step its
   clock 2 to 10 s ahead in the middle of a program, with no discontinuity flag and nothing missing. The native path
   wrote the step out as a hole, and picture and sound stood still for its length. It now reads ahead until the other
