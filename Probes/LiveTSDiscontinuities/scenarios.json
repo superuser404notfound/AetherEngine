@@ -440,13 +440,13 @@
           "silent": 36,
           "retune": 2,
           "track": 1,
-          "stalled": 31
+          "stalled": 35
         },
         "native-dvr": {
           "silent": 36,
           "retune": 2,
           "track": 1,
-          "stalled": 31
+          "stalled": 35
         },
         "software-dvr": {
           "stalled": 3
