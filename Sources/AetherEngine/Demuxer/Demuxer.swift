@@ -731,6 +731,12 @@ public final class Demuxer: @unchecked Sendable {
         (avioProvider as? AVIOReader)?.windowDiagnostics
     }
 
+    /// Whether this demuxer's network reader has nothing left to fetch ahead; false for providers
+    /// without a window.
+    var ioWindowReachesEnd: Bool {
+        (avioProvider as? AVIOReader)?.windowReachesEnd ?? false
+    }
+
     /// Forwarded to the playback `AVIOReader` so source stall/reconnect transitions reach the engine (#85).
     /// `didSet` re-forwards so it works whether set before or after `open()`. Set only on the playback
     /// demuxer; the subtitle side-demuxer leaves it nil so its stalls never move `playbackPhase`. Disc /

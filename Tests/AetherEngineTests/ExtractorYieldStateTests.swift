@@ -48,9 +48,11 @@ struct ExtractorYieldStateTests {
     }
 
     private func verdict(_ state: PlaybackState, live: Bool = false, rebuffering: Bool = false,
-                         cushion: Double? = 0.4, runway: Int? = 8 * 1_048_576) -> Bool? {
+                         cushion: Double? = 0.4, runway: Int? = 8 * 1_048_576,
+                         reachesEnd: Bool = false) -> Bool? {
         ExtractorYieldState.softwareTickVerdict(state: state, isLive: live, isRebuffering: rebuffering,
-                                                displayCushionSeconds: cushion, readerWindowAheadBytes: runway)
+                                                displayCushionSeconds: cushion, readerWindowAheadBytes: runway,
+                                                readerReachesEnd: reachesEnd)
     }
 
     @Test("a playing software tick needs a cushion, reader runway and no rebuffer (Sodalite#118)",
@@ -68,6 +70,15 @@ struct ExtractorYieldStateTests {
     func pausedIsHealthy() {
         #expect(verdict(.paused, cushion: 0, runway: 0) == true)
         #expect(verdict(.paused, rebuffering: true, cushion: 0, runway: 0) == false)
+    }
+
+    @Test("a software reader that holds the rest of the file needs no runway, only a picture to show",
+          .timeLimit(.minutes(3)))
+    func readerAtTheEndNeedsNoRunway() {
+        #expect(verdict(.playing, runway: 0, reachesEnd: true) == true)
+        #expect(verdict(.playing, cushion: 0, runway: 0, reachesEnd: true) == false)
+        #expect(verdict(.playing, rebuffering: true, runway: 0, reachesEnd: true) == false)
+        #expect(verdict(.ended, cushion: 0, runway: 0) == true)
     }
 
     @Test("a live software session is not held to the VOD reader runway (Sodalite#118)", .timeLimit(.minutes(3)))

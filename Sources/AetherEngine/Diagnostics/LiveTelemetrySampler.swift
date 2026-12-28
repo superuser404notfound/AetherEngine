@@ -64,6 +64,9 @@ struct NativeAVFReadings: Sendable {
     /// the consumer cannot reach without stalling first. A decision that spends this depth needs the
     /// half it can actually walk; nil when no loaded range contains the playhead at all.
     var contiguousForwardBufferSeconds: Double? = nil
+    /// Raw end of the loaded range the playhead is in, also when it stands on that end, where the depth
+    /// above has nothing left to measure. nil when no loaded range holds the playhead.
+    var playheadRangeEndSeconds: Double? = nil
     /// The current variant's declared BANDWIDTH and AVERAGE-BANDWIDTH, in bits per second, from the
     /// latest access-log entry. The log reports an undeclared value as negative.
     var indicatedBitrate: Double = -1
@@ -84,6 +87,8 @@ struct SoftwareReadings: Sendable {
     var displayCushionSeconds: Double? = nil
     /// Undrained forward extent of the pump reader's window. Nil for sources with no `AVIOReader`.
     var readerWindowAheadBytes: Int? = nil
+    /// The pump reader holds everything up to the end of the file. False with no `AVIOReader`.
+    var readerReachesEnd = false
     /// Frames the render synchronizer dropped, nil where the metrics cannot be asked for (pre-18 OS).
     var droppedFrameCount: Int? = nil
     /// Cumulative late-frame delay from the same metrics read.
@@ -295,6 +300,7 @@ final class LiveTelemetrySampler {
         // looking at the software pipeline and not at a zero that means "healthy".
         let displayCushionSeconds: Double?
         let accumulatedFrameDelaySeconds: Double?
+        var readerReachesEnd = false
         var readerWindowAheadBytes: Int? = engine.pumpIOWindow?.aheadBytes
         var nativeReadings: NativeAVFReadings?
 
@@ -366,6 +372,7 @@ final class LiveTelemetrySampler {
             displayCushionSeconds = software.displayCushionSeconds
             accumulatedFrameDelaySeconds = software.accumulatedFrameDelaySeconds
             readerWindowAheadBytes = software.readerWindowAheadBytes
+            readerReachesEnd = software.readerReachesEnd
             // SW: the demuxer pulls the bytes itself, so the rate comes from its counter rather than
             // from an access log. Over active seconds, not wall-clock ones: see observedTransferMbps.
             networkThroughputMbps = observedTransferMbps
@@ -418,16 +425,20 @@ final class LiveTelemetrySampler {
         }
 
         // Feed the extractor yield gate (#93 startup). The software path has no forward buffer in
-        // seconds, so its tick reads the decoded cushion and the rebuffer flag (Sodalite#118).
+        // seconds, so its tick reads the decoded cushion and the rebuffer flag (Sodalite#118). Both say
+        // when there is nothing left to fetch: near the end neither can have its usual runway.
         if engine.playbackBackend == .software {
             engine.extractorYieldState.recordSoftwareTick(ExtractorYieldState.softwareTickVerdict(
                 state: engine.state,
                 isLive: engine.isLive,
                 isRebuffering: engine.softwareHost?.isRebuffering ?? true,
                 displayCushionSeconds: displayCushionSeconds,
-                readerWindowAheadBytes: readerWindowAheadBytes))
+                readerWindowAheadBytes: readerWindowAheadBytes,
+                readerReachesEnd: readerReachesEnd))
         } else {
-            engine.extractorYieldState.setForwardBuffer(forwardBufferSeconds)
+            engine.extractorYieldState.setForwardBuffer(
+                forwardBufferSeconds,
+                reachesEnd: Self.bufferReachesEnd(engine: engine, readings: nativeReadings))
         }
 
         if let readings = nativeReadings {
@@ -468,6 +479,17 @@ final class LiveTelemetrySampler {
         engine.refreshNativeBufferedPosition()
         engine.tickKeyframeStillLadder()
         await engine.refreshSessionCacheStatus()
+    }
+
+    /// Whether playback has nothing left to fetch: it ended, or AVPlayer holds everything from the playhead
+    /// to the end of the title. A seek in flight has not settled which range that is, and live or an unknown
+    /// duration has no end to reach. An ended playhead stands a hair past the last range, in none of them.
+    private static func bufferReachesEnd(engine: AetherEngine, readings: NativeAVFReadings?) -> Bool {
+        guard !engine.isSeeking else { return false }
+        if engine.state == .ended { return true }
+        guard let end = readings?.playheadRangeEndSeconds else { return false }
+        return AetherEngine.isAtEndOfMedia(
+            currentTime: engine.nativeEndJudgeSeconds(raw: end), duration: engine.duration, isLive: engine.isLive)
     }
 
     /// One line per tick on the native path (#93 post-recovery lag diagnosis). Discriminates
@@ -560,6 +582,7 @@ final class LiveTelemetrySampler {
         return SoftwareReadings(
             displayCushionSeconds: host.displayCushionSeconds,
             readerWindowAheadBytes: engine.pumpIOWindow?.aheadBytes,
+            readerReachesEnd: host.readerReachesEnd,
             droppedFrameCount: metrics?.dropped,
             accumulatedFrameDelaySeconds: metrics?.accumulatedDelay)
     }
@@ -636,7 +659,10 @@ final class LiveTelemetrySampler {
                 let range = value.timeRangeValue
                 let start = range.start.seconds
                 let end = CMTimeGetSeconds(CMTimeAdd(range.start, range.duration))
-                guard start.isFinite, end.isFinite, start <= now, end > now else { continue }
+                guard start.isFinite, end.isFinite, start <= now, end >= now else { continue }
+                readings.playheadRangeEndSeconds = end
+                // Standing on the end of one range, the next may go on from there.
+                guard end > now else { continue }
                 readings.contiguousForwardBufferSeconds = end - now
                 break
             }

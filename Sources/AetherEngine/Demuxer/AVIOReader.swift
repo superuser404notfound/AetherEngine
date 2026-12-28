@@ -1225,6 +1225,15 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                 window.count - max(0, Int(position - winStart)),
                 connEndedByBackpressure)
     }
+
+    /// The window holds everything from the read position to the end of the file, so a reader going forward
+    /// has nothing left to fetch. Live has no such end.
+    var windowReachesEnd: Bool {
+        winCond.lock()
+        defer { winCond.unlock() }
+        guard !isLive, fileSize > 0, position >= winStart else { return false }
+        return winStart + Int64(window.count) >= fileSize
+    }
     // #93 restart latency diagnostics (winCond-guarded): bytes dropped by the stale-generation
     // guard, plus per-generation time-to-first-data tracking.
     private var staleGenDroppedBytes: Int64 = 0

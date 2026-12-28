@@ -71,6 +71,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **A failed read no longer leaves `FrameExtractor` with half an index.** libavformat reads a Matroska file's Cues once.
   When that read failed or was cancelled, every later still searched the file for its cluster until the extractor closed.
   An open that has not given a picture without a failed read is now closed, and the next still reads the file again.
+- **Stills no longer stand back for good near the end of a title.** They wait until playback holds 3 s ahead, which the
+  last 3 s never have, so a viewer who paused there and scrubbed back got no preview. A buffer that reaches the end
+  now counts as enough, on the software path a reader that holds the rest of the file or a session that ended.
 - **Playback no longer freezes minutes after a long source outage (AE#1494, reported and analysed by @samimt55).** With a
   deep buffer, the native path restarted its producer below the media it still held once the source was back. When it
   reached a segment it had to write again, nobody did, and the item failed about two minutes later. The engine now

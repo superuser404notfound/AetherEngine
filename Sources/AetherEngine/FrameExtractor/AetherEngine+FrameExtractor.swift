@@ -45,9 +45,10 @@ final class ExtractorYieldState: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// The native paths' tick: AVPlayer's forward buffer against the floor. nil (unknown) is unhealthy.
-    func setForwardBuffer(_ seconds: Double?) {
-        recordTick(healthy: (seconds ?? -1) >= FrameExtractor.yieldMinForwardBufferSeconds)
+    /// The native paths' tick: AVPlayer's forward buffer against the floor, or `reachesEnd`: it holds
+    /// everything up to the end of the title. nil (unknown) is unhealthy.
+    func setForwardBuffer(_ seconds: Double?, reachesEnd: Bool = false) {
+        recordTick(healthy: reachesEnd || (seconds ?? -1) >= FrameExtractor.yieldMinForwardBufferSeconds)
     }
 
     /// The reader runway a playing software session needs before stills may use the link: the decoded
@@ -62,23 +63,25 @@ final class ExtractorYieldState: @unchecked Sendable {
     }
 
     /// The software path has no forward buffer in seconds (the pump is renderer-back-pressured). A
-    /// paused pipeline cannot starve; after a paused seek it holds one frame and a zero cushion, and
+    /// paused or finished pipeline cannot starve; after a paused seek it holds one frame and a zero cushion, and
     /// gating on that cost every scrub preview until play. A playing one is healthy while its cushion
-    /// is not empty, its reader runway (when it has a reader) is deep enough, and it is not rebuffering.
+    /// is not empty, its reader runway (when it has a reader) is deep enough or reaches the end of the
+    /// file, and it is not rebuffering.
     /// A seek or a load gives no verdict: resetting the run there held every preview back for three
     /// seconds after each seek. Live is not held to the runway, because near the edge the reader only
     /// has what the origin sent so far, a few MB at most, and every DVR preview would stand back.
     static func softwareTickVerdict(state: PlaybackState, isLive: Bool, isRebuffering: Bool,
-                                    displayCushionSeconds: Double?, readerWindowAheadBytes: Int?) -> Bool? {
+                                    displayCushionSeconds: Double?, readerWindowAheadBytes: Int?,
+                                    readerReachesEnd: Bool) -> Bool? {
         guard !isRebuffering else { return false }
         switch state {
-        case .paused: return true
+        case .paused, .ended: return true
         case .seeking, .loading: return nil
         case .playing: break
         default: return false
         }
         guard (displayCushionSeconds ?? 0) > 0 else { return false }
-        if isLive { return true }
+        if isLive || readerReachesEnd { return true }
         return (readerWindowAheadBytes ?? Int.max) >= softwareMinimumReaderRunwayBytes
     }
 
