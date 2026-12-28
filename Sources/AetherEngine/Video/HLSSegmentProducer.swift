@@ -396,8 +396,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         // is not lifted by 2^33 the way the streams read before it are, so the same clock can read one wrap
         // apart in the two streams.
         let wrap = av_rescale_q(mpegTSWrapTicks, AVRational(num: 1, den: 90_000), audioTimeBase)
-        // One wrap apart they still read next to each other. `tolerance` is half the step, which can be hours: with
-        // the picture still before the step, a program on a higher clock came within that and landed minutes off.
+        // One wrap apart they still read next to each other. `tolerance` can be a minute: with the picture still
+        // before the step, a program on a higher clock came within that and landed as far off.
         let acrossTolerance = min(tolerance, Int64(discontinuityThresholdSeconds * Double(audioTimeBase.den) / Double(audioTimeBase.num)))
         for candidate in [shift, SourceTimestampBounds.difference(shift, wrap), SourceTimestampBounds.sum(shift, wrap)] {
             let sound = SourceTimestampBounds.difference(audioDts, candidate)
@@ -409,10 +409,13 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     /// How close to the picture an audio packet has to land for the picture to be across the same step.
     /// Half the step: a picture that is still before the step lies the whole step away, one that is
-    /// across it lies next to the sound, however late the sound starts behind the step.
+    /// across it lies next to the sound, however late the sound starts behind the step. A step can be hours,
+    /// so it is capped: sound that far from its picture has a clock of its own.
     static func sharedClockToleranceSeconds(audioStepSeconds: Double) -> Double {
-        abs(audioStepSeconds) / 2
+        min(abs(audioStepSeconds) / 2, maximumSharedClockSeconds)
     }
+
+    static let maximumSharedClockSeconds = 60.0
 
     /// How close to the picture the sound of a source that announces its discontinuities has to land to count as
     /// being on its clock. An ad creative there can stamp its sound from a clock of its own, and that one is
@@ -3584,7 +3587,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let otherNewest = isVideo ? lastAudioSourceDts : lastVideoSourceDts
         var check = LiveShortJumpCheck(
             jumpSeconds: jumpSeconds,
-            otherStreamSeconds: otherNewest == Int64.min ? .nan : Double(otherNewest) * otherTbSeconds)
+            otherStreamSeconds: otherNewest == Int64.min ? .nan : Double(otherNewest) * otherTbSeconds,
+            jumpedFromSeconds: isVideo
+                ? Double(lastVideoSourceDts) * sourceVideoTbSeconds
+                : Double(lastAudioSourceDts) * Double(audioTb.num) / Double(max(audioTb.den, 1)))
         var index = 0
         while index < LiveShortJumpCheck.maximumLookaheadPackets {
             if index == shortJumpLookahead.count {
@@ -3631,6 +3637,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private func readNextSourcePacket() throws -> (packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin,
                                                    replaySample: LiveReplaySample?)? {
         if !shortJumpLookahead.isEmpty { return shortJumpLookahead.removeFirst() }
+        // The second stream's jump was the last packet read ahead. Handed out and not asked about (dropped, or
+        // part of a longer seam), it must not answer for a later loss of the same length.
+        shortJumpAwaitedSeconds = nil
         if let error = shortJumpLookaheadError {
             shortJumpLookaheadError = nil
             throw error
@@ -5699,6 +5708,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
         freeReplayPackets()
         freeShortJumpLookahead()
+        programReplay.freePackets()
         freeMergeLookaheads()
         transcodeStage?.close()
         transcodeStage = nil

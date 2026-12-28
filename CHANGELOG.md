@@ -175,11 +175,13 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **A live clock that steps a few seconds back no longer skips program on the software path.** When a live source
   stepped its clock back by less than 10 s while the program carried on, the software path dropped every picture until
   the timestamps had caught up: a step of 5 s skipped 5 s of program. A backward step of 1.5 s or more now folds into the
-  timeline, as it already did on the native path.
-- **A short clock step no longer costs the picture up to the next keyframe on the software path.** A live session
-  without a DVR window flushed its decoders at every folded jump of the picture, also where the program simply carried
-  on under a clock that stepped a few seconds. The picture then stood still until the next keyframe. The decoders are
-  now flushed at a short jump only where media was lost.
+  timeline, as it already did on the native path. It is left alone for 30 s after a new connection, where it can be a
+  repeat.
+- **A short step back of the clock no longer costs the picture up to the next keyframe on the software path.** A live
+  session without a DVR window flushed its decoders at every folded jump of the picture, also where the program simply
+  carried on under a clock that stepped back a few seconds. The picture then stood still until the next keyframe. The
+  decoders are now flushed at such a step only where the source was damaged. A jump ahead is flushed as before, because
+  media may be missing there.
 - **A backward clock step under silence or a steady tone no longer stalls a software live session.** When the step
   was a whole number of audio frames, the sound behind it equalled the sound before it bit for bit, at the same
   timestamps. The replay guard read that as the source sending itself again and held every packet while it waited for

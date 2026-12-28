@@ -87,6 +87,27 @@ struct LiveProgramReplayFilterTests {
         #expect(Self.read(first, then: Self.old + Self.new) == joined + Self.new)
     }
 
+    @Test("a repeat ends on the clock when its picture stops and a stream never comes back")
+    func pictureStopsBehindTheRepeat() {
+        let filter = Filter(isTransportClock: true, mainStream: 0, carryOverBytes: 0, packet: { $0 })
+        let first = Self.old + Self.new.prefix(Self.count(3))
+        // The sound of the new program is absent behind the repeat.
+        let repeated = Array(Self.old.suffix(Self.count(6)) + Self.new.prefix(Self.count(3)))
+        let onePictureOn = Self.new.dropFirst(Self.count(3)).first { $0.stream == 0 }!
+        _ = Self.read(first, then: repeated + [onePictureOn], filter: filter)
+        #expect(filter.isWorking)
+        func other(at now: Double) {
+            guard let passed = filter.offer(Self.packet(Sent(stream: 2, ticks: onePictureOn.ticks, media: 9)),
+                                            reconnectedAt: nil, now: now) else { return }
+            var owned: UnsafeMutablePointer<AVPacket>? = passed
+            trackedPacketFree(&owned)
+        }
+        other(at: 100 + Filter.settleSeconds)
+        #expect(filter.isWorking)
+        other(at: 100.1 + Filter.settleSeconds)
+        #expect(!filter.isWorking)
+    }
+
     @Test("the picture the old connection was cut in comes from the new one")
     func pictureCutInTwo() {
         let first = Self.old + Self.new.prefix(Self.count(8))

@@ -50,12 +50,14 @@ struct LiveTimelineFold: Sendable {
         /// on the same raw timeline (`-.infinity` when there was none).
         ///
         /// Behind a jump of `thresholdSeconds` or more comes other media, which needs a clean decoder. A
-        /// short jump of the video is either the source's clock stepping under a picture that carries on,
-        /// or media that was lost. Flushing the first costs the pictures up to the next keyframe, for
-        /// nothing. The second leaves the demuxer's mark on the packet it was cut in.
+        /// short jump ahead can be media the provider lost upstream. A provider that remuxes sends whole
+        /// packets around that hole, so nothing marks it, and the pictures behind it would be decoded against
+        /// the wrong references. It is flushed too, at the price of the pictures up to the next keyframe
+        /// where only the clock stepped. A short step back loses nothing unless the demuxer marked a packet
+        /// just before it.
         func flushesDecoders(lastDamagedVideoSeconds: Double) -> Bool {
             guard stream == .video, !takenBack else { return false }
-            return abs(deltaSeconds) >= LiveTimelineFold.thresholdSeconds
+            return deltaSeconds > 0 || abs(deltaSeconds) >= LiveTimelineFold.thresholdSeconds
                 || previousSeconds - lastDamagedVideoSeconds < LiveTimelineFold.damageWindowSeconds
         }
     }
@@ -69,7 +71,7 @@ struct LiveTimelineFold: Sendable {
     /// on one raw clock again. Sound and picture of one program are interleaved well inside this, and it is
     /// well under `thresholdSeconds`, so the first stream across a jump never matches one still before it.
     static let sharedClockSeconds = 3.0
-    /// How long before a short jump a damaged video packet still says that media was lost there. The
+    /// How long before a short step back a damaged video packet still says that media was lost there. The
     /// demuxer marks the packet a loss cut into, which is read just ahead of the jump.
     static let damageWindowSeconds = 1.0
     /// The shortest forward jump folded under `foldsShortForwardJumps`.

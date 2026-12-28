@@ -39,6 +39,8 @@ final class LiveProgramReplayFilter<Element> {
     /// How much of a proven repeat may be missing from the log in one piece (the first connection lost it), and
     /// how long it is held for a match behind it. Past either it is other media and goes on.
     static var missingSeconds: Double { 5 }
+    /// How long the other streams get to pass the end of the repeat once the picture has.
+    static var settleSeconds: Double { 10 }
 
     /// A repeat has to run at least this many times faster than live, measured over so many seconds.
     static var minimumPace: Double { 2 }
@@ -166,6 +168,8 @@ final class LiveProgramReplayFilter<Element> {
     private var heldSince: Double?
     private var missingTicks: Int64 = 0, newestMissing: Int64 = 0
     private var mainPassedAt: Int64?
+    /// The same moment on the system clock, for a picture that stops right behind the repeat.
+    private var mainPassedOn = 0.0
     /// Where the repeat was, in the source time of the log, when its pace was last measured.
     private var paceMark: (time: Double, at: Int64)?
 
@@ -257,6 +261,9 @@ final class LiveProgramReplayFilter<Element> {
         if !held.isEmpty { giveUp() }
         return readyIndex < ready.count
     }
+
+    /// The pump ended. Frees the packets it still held and keeps the log, which its successor goes on with.
+    func freePackets() { release() }
 
     /// Explicit positioning or a new load: nothing read before says anything about what comes.
     func reset() {
@@ -392,6 +399,7 @@ final class LiveProgramReplayFilter<Element> {
             if stream == mainStream {
                 releaseMissing()
                 mainPassedAt = clock
+                mainPassedOn = offeredAt
             }
             return passOn(element, print: print, isDamaged: isDamaged)
         }
@@ -459,7 +467,8 @@ final class LiveProgramReplayFilter<Element> {
                                + "\(dropped) packets", category: .session)
                 giveUp()
             } else if let mainPassedAt,
-                      passed.isSuperset(of: places.keys) || clock - mainPassedAt > 5 * Self.second {
+                      passed.isSuperset(of: places.keys) || clock - mainPassedAt > 5 * Self.second
+                        || now - mainPassedOn > Self.settleSeconds {
                 // A stream that is absent from the new program never gets past its end.
                 EngineLog.emit("[LiveReplay] the new connection resumed in the program before the last clock restart: dropped "
                                + "\(dropped) packets that were already read (\(matches) pictures matched), the timeline carries on",

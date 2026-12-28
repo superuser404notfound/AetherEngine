@@ -497,19 +497,20 @@ struct LiveTimelineFoldTests {
 
     // MARK: Whether a jump flushes the decoders
 
-    @Test("decoders are flushed at a short jump only where media was lost")
-    func decodersAreFlushedOnlyOverDamage() {
+    @Test("decoders are kept across a short step back over an intact picture, and flushed at every other jump")
+    func decodersAreKeptOnlyAcrossAnIntactStepBack() {
         func seam(_ stream: LiveTimelineFold.Stream = .video, to raw: Double, takenBack: Bool = false) -> LiveTimelineFold.Seam {
             LiveTimelineFold.Seam(stream: stream, previousSeconds: 60, rawSeconds: raw, offsetSeconds: raw - 60.04,
                                   adopted: false, takenBack: takenBack)
         }
-        // The clock stepped under a picture that carries on, ahead or back.
-        #expect(!seam(to: 65.04).flushesDecoders(lastDamagedVideoSeconds: -.infinity))
+        // A step ahead can be media a remuxing provider lost, with no mark on any packet.
+        #expect(seam(to: 65.04).flushesDecoders(lastDamagedVideoSeconds: -.infinity))
+        // The clock stepped back under a picture that carries on.
         #expect(!seam(to: 55.04).flushesDecoders(lastDamagedVideoSeconds: -.infinity))
         // Damage well before the jump is another event.
-        #expect(!seam(to: 65.04).flushesDecoders(lastDamagedVideoSeconds: 60 - LiveTimelineFold.damageWindowSeconds))
+        #expect(!seam(to: 55.04).flushesDecoders(lastDamagedVideoSeconds: 60 - LiveTimelineFold.damageWindowSeconds))
         // The demuxer marked a packet just ahead of the jump: media was lost.
-        #expect(seam(to: 63.04).flushesDecoders(lastDamagedVideoSeconds: 59.96))
+        #expect(seam(to: 57.04).flushesDecoders(lastDamagedVideoSeconds: 59.96))
         // Other media follows a long jump, whatever came before.
         #expect(seam(to: 60 + LiveTimelineFold.thresholdSeconds).flushesDecoders(lastDamagedVideoSeconds: -.infinity))
         #expect(seam(to: 60 - LiveTimelineFold.thresholdSeconds).flushesDecoders(lastDamagedVideoSeconds: -.infinity))

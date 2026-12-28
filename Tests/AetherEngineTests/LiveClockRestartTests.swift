@@ -152,7 +152,8 @@ struct LiveClockRestartTests {
         // it. Half the step is the most it may be off to count as next to the picture.
         #expect(HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: 3) == 1.5)
         #expect(HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: -5) == 2.5)
-        #expect(HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: 94_100) == 47_050)
+        #expect(HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: 94_100)
+                == HLSSegmentProducer.maximumSharedClockSeconds)
         let before: Int64 = 100 * 90_000, shiftBefore: Int64 = 40 * 90_000
         #expect(HLSSegmentProducer.sharedClockAudioShift(
             audioDts: before + 3 * 90_000, videoShift: shiftBefore, lastVideoSourceDts: before,
@@ -161,6 +162,11 @@ struct LiveClockRestartTests {
             audioDts: before + 3 * 90_000, videoShift: shiftBefore + 3 * 90_000,
             lastVideoSourceDts: before + 3 * 90_000 + 3_000, videoTimeBase: tb, audioTimeBase: tb,
             toleranceSeconds: 1.5) == shiftBefore + 3 * 90_000)
+        // Sound an hour from its picture behind a step of hours is on a clock of its own.
+        #expect(HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: 6 * 3_600 * 90_000, videoShift: 0, lastVideoSourceDts: 5 * 3_600 * 90_000,
+            videoTimeBase: tb, audioTimeBase: tb,
+            toleranceSeconds: HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: 20_600)) == nil)
         // An audio packet that is across a step the picture has not reached is not on its clock yet.
         #expect(HLSSegmentProducer.sharedClockAudioShift(
             audioDts: firstSound, videoShift: 117_564_919, lastVideoSourceDts: 120_984_585,
@@ -196,7 +202,7 @@ struct LiveClockRestartTests {
         #expect(tolerance(94_100, true) == HLSSegmentProducer.announcedSharedClockSeconds)
         #expect(tolerance(3, true) == 1.5)
         #expect(tolerance(nil, false) == HLSSegmentProducer.discontinuityThresholdSeconds)
-        #expect(tolerance(94_100, false) == 47_050)
+        #expect(tolerance(94_100, false) == HLSSegmentProducer.maximumSharedClockSeconds)
     }
 
     @Test("a jump of a bridge's timeline is not applied again at the next seam")

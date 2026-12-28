@@ -42,14 +42,18 @@ struct LiveShortJumpCheck: Sendable {
     }
 
     private let jumpSeconds: Double
+    private let jumpedFrom: Double
     private var otherStartedAt: Double
     private var otherNewest: Double
     private var jumpedFirst = Double.nan
 
     /// `jumpSeconds` is how far the first stream jumped, `otherStreamSeconds` the newest source time
     /// of the other stream when it did (`.nan` when that stream has not delivered yet).
-    init(jumpSeconds: Double, otherStreamSeconds: Double) {
+    /// `jumpedFromSeconds` is where the first stream stood before its jump. Broadcast streams send the
+    /// picture a second or more ahead of its sound, and the sound up to that point is no playing on.
+    init(jumpSeconds: Double, otherStreamSeconds: Double, jumpedFromSeconds: Double) {
         self.jumpSeconds = jumpSeconds
+        jumpedFrom = jumpedFromSeconds
         otherStartedAt = otherStreamSeconds
         otherNewest = otherStreamSeconds
     }
@@ -72,6 +76,6 @@ struct LiveShortJumpCheck: Sendable {
         let step = seconds - otherNewest
         otherNewest = seconds
         if Self.isShortJump(step), abs(step - jumpSeconds) < Self.sameJumpToleranceSeconds { return .bothStreams }
-        return seconds - otherStartedAt >= Self.playedOnSeconds ? .oneStream : .undecided
+        return seconds - max(otherStartedAt, jumpedFrom) >= Self.playedOnSeconds ? .oneStream : .undecided
     }
 }
