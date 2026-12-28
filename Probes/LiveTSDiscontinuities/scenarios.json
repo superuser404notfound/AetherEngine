@@ -397,7 +397,7 @@
         "all": {
           "reopen": 0,
           "evict": 0,
-          "skipped": 5
+          "skipped": 6
         },
         "native": {
           "frozen": 6.5
@@ -505,7 +505,12 @@
       "play": {
         "track": 1,
         "query": "start=8&back=2",
-        "seconds": 34
+        "seconds": {
+          "native": 28,
+          "native-dvr": 22,
+          "software": 30,
+          "software-dvr": 32
+        }
       },
       "limits": {
         "all": {
