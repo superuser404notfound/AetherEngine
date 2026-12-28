@@ -38,6 +38,7 @@ Which file owns what, folder by folder. Paths are relative to `Sources/AetherEng
 | `TransportControllable.swift` | Common transport surface of the four playback hosts (single active-host dispatch). |
 | `FFmpegErrorConstants.swift` | AVERROR sentinels Swift cannot import from the C macros. |
 | `AetherEngine+LiveReopenURL.swift` | AE#1100: asks the host's `liveReopenURL` before a live URL is opened again, and publishes an in-place live audio switch. |
+| `AetherEngine+LiveAudioLoss.swift` | A software live session whose played audio stream is absent after a clock step: picks the track that takes over in place, goes back to the chosen one, or publishes `liveSourceReset`. |
 | `AetherEngine+LiveSubtitleRenditions.swift` | Live: the upstream master's `EXT-X-MEDIA:TYPE=SUBTITLES` renditions as tracks (#359). See note. |
 | `AetherEngine+BitmapSubtitleText.swift` | AE#1114: the loop that reads the overlay's bitmap cues as text under `recognizesBitmapSubtitleText` and republishes each cue with `SubtitleImage.recognizedText`. Earliest unread cue first, dropped when its track changed meanwhile. |
 | `AetherEngine+SubtitleOCR.swift` | Arming, per-ordinal cursors and the MainActor tick of the bitmap-subtitle OCR worker. It fills a text rendition for PiP / AirPlay / external display while a PGS / DVB / DVD track's rendition is selected natively. |
@@ -691,6 +692,8 @@ Notes:
 | `H264PartialCompositionRepair.swift` | A mixed MP4 whose later IDR sequences lose their ctts: restores display ownership of the original timestamp slots. |
 | `H264PartialCompositionRepairSession.swift` | The per-session state of that repair, zero-hold for healthy packets. |
 | `VideoConfigRecord+InBand.swift` | Rebuilds an `hvcC` with empty arrays from in-band parameter sets for consumers that need them in the record. |
+| `LiveChosenAudioState.swift` | What a replaced producer of a native live session hands on about the chosen audio stream. |
+| `LiveAudioLossSpacing.swift` | Keeps the requests for a fresh session over lost sound as far apart as a host answers them. |
 | `LiveClockRestartCheck.swift` | Tells a live MPEG-TS clock that restarts and carries on with new media from a source that repeats itself, by the keyframes played before. |
 | `LiveShortJumpCheck.swift` | Tells a live clock that steps a few seconds ahead in both streams from media one stream alone has lost, for the native pump's read-ahead. |
 | `LivePacketReplayGuard.swift` | Removes packets a live origin resends after a reconnect, matched on timestamps and payload. |
