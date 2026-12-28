@@ -54,6 +54,8 @@ public actor FrameExtractor: StillSource {
     /// #93 startup: session-coupled extractors yield elective thumbnail/preview decodes while the
     /// playback pipeline is starved (see `shouldYield`). nil = never yield (standalone use).
     private let yieldWhile: (@Sendable () -> Bool)?
+    /// Reads bytes the host opened beside the session's own (`makeFrameExtractor(reader:formatHint:)`).
+    nonisolated let readsHostReader: Bool
 
     /// Cancellation flag for the in-flight decode; a new request flips the previous
     /// token so a superseded scrub decode bails promptly.
@@ -164,8 +166,9 @@ public actor FrameExtractor: StillSource {
     }
 
     private init(context: FrameDecodeContext, yieldWhile: (@Sendable () -> Bool)?, residentIdentity: String? = nil,
-                 idleInterval: Duration = .seconds(10)) {
+                 idleInterval: Duration = .seconds(10), readsHostReader: Bool = false) {
         self.context = context
+        self.readsHostReader = readsHostReader
         self.idleInterval = idleInterval
         self.residentIdentity = residentIdentity
         self.yieldWhile = yieldWhile
@@ -221,8 +224,8 @@ public actor FrameExtractor: StillSource {
     init(hostReader: IOReader, formatHint: String?, decryption: ClearKeyDecryption?,
          yieldWhile: (@Sendable () -> Bool)?) {
         self.init(context: FrameDecodeContext(reader: hostReader, formatHint: formatHint,
-                                              acceptsDisc: false, decryption: decryption),
-                  yieldWhile: yieldWhile)
+                                              decryption: decryption),
+                  yieldWhile: yieldWhile, readsHostReader: true)
     }
 
     /// Construct over a custom `IOReader` source (a clone with its own cursor).

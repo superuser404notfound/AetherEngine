@@ -227,7 +227,11 @@ struct TimedStillTests {
                 return
             }
         }
-        #expect(second.openedPaths.count { $0 == "BDMV/STREAM/00001.m2ts" } <= 1, "a refused disc is not opened again")
+        #expect(second.openedPaths.isEmpty, "the session knows it plays a disc, so the host's reader is left alone")
+
+        engine.sessionPreservingReloadInFlight = true
+        #expect(engine.stillAxis == .unsettled, "a rebuild clears the titles until it ends")
+        engine.sessionPreservingReloadInFlight = false
         await extractor.shutdown()
     }
 

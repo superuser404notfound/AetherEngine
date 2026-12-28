@@ -141,8 +141,9 @@ extension AetherEngine {
     /// yields to playback like `makeFrameExtractor()`. It owns the reader and closes it when the
     /// extractor itself is released; `shutdown()` closes only the decoder.
     ///
-    /// A disc (a `DiscDirectoryReader` or an ISO) gives no still here: a title id numbers the titles one
-    /// reader found, so it does not name the playing title on another. Use `makeFrameExtractor()`.
+    /// While a disc plays (a `DiscDirectoryReader` or an ISO), `timedStill` gives none for it: a title id
+    /// numbers the titles one reader found, so it does not name the playing title on another. Use
+    /// `makeFrameExtractor()`.
     ///
     /// The reader must carry the loaded source's timestamps: the same file, or the video file of a
     /// source that keeps its audio in another.
@@ -188,6 +189,8 @@ extension AetherEngine {
         case .unsettled: return TimedStill(outcome: .yielded)
         case .unrelated: return TimedStill(outcome: .unavailable)
         }
+        // The session knows it plays a disc, and nothing says which of its titles another reader opens.
+        guard discTitles.isEmpty || !extractor.readsHostReader else { return TimedStill(outcome: .unavailable) }
         let still = await extractor.timedThumbnail(
             at: PresentationAxis.source(displayTime: seconds, origin: origin), maxWidth: maxWidth)
         // A rebuild can change the route and the software clock can settle on another zero, and either
@@ -212,6 +215,8 @@ extension AetherEngine {
         // A source that only reads front to back may restart its timestamps at a seam. Playback folds
         // them into one axis, which a second reader cannot repeat (#368).
         guard !isLive, !isSequentialOrigin, isSourceSeekable != false else { return .unrelated }
+        // A rebuild clears the disc titles and the route with the old session, and puts them back at its end.
+        guard !sessionPreservingReloadInFlight else { return .unsettled }
         switch videoRoute {
         case .loopback:
             // A disc title's origin arrives with the producer's first shift.

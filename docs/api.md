@@ -3070,7 +3070,7 @@ if let frames {
 
 - It takes the session's decryption keys and yields to playback, like `makeFrameExtractor()`. An extractor you create directly does neither.
 - The reader must carry the loaded source's timestamps: the same file, or the video file of a source that keeps its audio in another.
-- A disc (a `DiscDirectoryReader` or an ISO) gives no still. A title id numbers the titles one reader found, so it does not name the playing title on another. Use `makeFrameExtractor()`, built after the load returns.
+- While the session plays a disc (a `DiscDirectoryReader` or an ISO), `timedStill` answers `.unavailable` for it and reads nothing. A title id numbers the titles one reader found, so it does not name the playing title on another. Use `makeFrameExtractor()`, built after the load returns.
 - The extractor owns the reader and closes it when the extractor itself is released; `shutdown()` closes only the decoder. When the call returns nil, the reader stays yours.
 
 ## Certificate trust
