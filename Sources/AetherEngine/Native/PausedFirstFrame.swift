@@ -74,18 +74,20 @@ enum PausedFirstFrame {
     /// and would still never show. An unarmed clock is left alone, because the loop arms it at a sample
     /// it reads after this frame.
     ///
-    /// On demand the clock stands where the viewer asked to be, and the frame there is at most a frame
-    /// duration ahead. A frame further ahead means the picture itself begins later: a film whose video
-    /// starts 4.4 s after its audio, seeked to 0 while paused, had its clock moved to 4.4 and never
-    /// played the sound before it. Past `onDemandReachSeconds` the clock stays, and the frame shows when
-    /// playback reaches it, as it does from the start of the file.
+    /// `pictureBeginsLater`: an on-demand landing in front of the film's first picture. A film whose video
+    /// starts 3 s after its audio, seeked to 0 while paused, had its clock moved to 3 and never played
+    /// the sound before it. Past `lateVideoStartSeconds` the clock stays, and the picture shows when
+    /// playback reaches it, as it does from the start of the file. A gap between two pictures in the
+    /// middle of a film is not that case: there the frame after it still takes the clock along, because
+    /// the picture from before the seek would stay on screen otherwise.
     static func presentationAnchor(framePTS: Double, clockArmed: Bool, clockSeconds: Double,
-                                   isLive: Bool) -> Double? {
+                                   pictureBeginsLater: Bool) -> Double? {
         guard clockArmed, framePTS.isFinite, clockSeconds.isFinite, clockSeconds < framePTS else { return nil }
-        guard isLive || framePTS - clockSeconds <= onDemandReachSeconds else { return nil }
+        if pictureBeginsLater, framePTS - clockSeconds > lateVideoStartSeconds { return nil }
         return framePTS
     }
 
-    /// Wide enough for a one-picture-a-second source, narrower than a late video start worth hearing.
-    static let onDemandReachSeconds: Double = 1.0
+    /// A film's video often starts a frame or a few after its audio. Up to here the clock still moves, so a
+    /// paused seek to the start shows a picture.
+    static let lateVideoStartSeconds: Double = 1.0
 }

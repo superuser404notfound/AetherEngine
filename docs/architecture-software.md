@@ -247,7 +247,7 @@ The renderers never see those negative times. With a negative clock, a display l
 
 - A paused seek still moves its anchor, at zero rate.
 - A pause or a play right after a seek continues from the seek's anchor. The synchronizer takes an anchor over asynchronously, and read a millisecond later it can still name the old position. So a stopped clock counts as standing on its anchor, and for the first second (`AudioOutput.anchorSettles`) a running one is not taken at a place its rate cannot have reached.
-- A seek that lands paused shows its frame at the stopped clock, which moves onto that frame when it lies a little ahead. On demand it moves by at most a second (`PausedFirstFrame.onDemandReachSeconds`): where the video begins seconds after the audio, the clock stays at the target, and the sound before the first picture plays. A live join has no such limit, because it starts on audio ahead of the first keyframe.
+- A seek that lands paused shows its frame at the stopped clock, which moves onto that frame when the frame lies ahead. The exception is a landing in front of the film's first picture, on demand: where that picture comes more than a second later (`PausedFirstFrame.lateVideoStartSeconds`), the clock stays at the target, so the sound before the picture plays.
 - Internal buffering pauses leave this transport intent alone.
 - Only `play()` re-enables it. Enabling alone neither starts a clock with no anchor nor advances the command revision. So when play arrived before the feeder published its arm latch, a pending arm correction can still supply the first start.
 

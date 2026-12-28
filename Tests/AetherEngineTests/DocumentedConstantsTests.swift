@@ -972,6 +972,12 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("for the first second (`AudioOutput.anchorSettles`)", try documentation())
     }
 
+    /// docs/architecture-software.md › the clock under a paused seek in front of a late first picture.
+    func testLateVideoStartMatchesDocumentation() throws {
+        XCTAssertEqual(PausedFirstFrame.lateVideoStartSeconds, 1.0)
+        assertDocumented("more than a second later (`PausedFirstFrame.lateVideoStartSeconds`)", try documentation())
+    }
+
     // MARK: - The version the engine reports about itself (AetherPlayer#7)
 
     /// `AetherEngine.version` is the number a host puts in its About panel and in the header of the
