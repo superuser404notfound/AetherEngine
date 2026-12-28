@@ -1108,6 +1108,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// How far the bridge's output runs ahead of the times it is fed, in the audio time base. `audioShiftPts` keeps
     /// what it is fed continuous, and the jumps of `AudioBridge.noteTimelineJump` come on top.
     private var bridgeLeadTicks: Int64 = 0
+    /// How long the last audio packet plays, in the audio time base. 0 until one said so.
+    private var lastAudioDurationTicks: Int64 = 0
     /// AE#1109: set once this producer adopted a segment; the first one opened its epoch.
     private var adoptedFirstSegment = false
 
@@ -4714,7 +4716,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         let lastOutputDts = SourceTimestampBounds.difference(lastAudioSourceDts, audioShiftPts)
                         // Independent measurement (audio-first boundary): used directly only when no video-derived shift available.
                         let measuredShift = SourceTimestampBounds.difference(
-                            packet.pointee.dts, SourceTimestampBounds.sum(lastOutputDts, max(audioFallbackDurationPts, 1)))
+                            packet.pointee.dts, SourceTimestampBounds.sum(
+                                lastOutputDts, max(lastAudioDurationTicks, audioFallbackDurationPts, 1)))
                         var newShift = measuredShift
                         var inherited = false
                         var videoDerivedShift: Int64?
@@ -4917,6 +4920,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     if firstSeenAudioSourceDts == Int64.min {
                         firstSeenAudioSourceDts = packet.pointee.dts
                     }
+                    if packet.pointee.duration > 0 { lastAudioDurationTicks = packet.pointee.duration }
                     lastAudioSourceDts = packet.pointee.dts
                 }
 
