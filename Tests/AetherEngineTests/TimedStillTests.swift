@@ -113,6 +113,39 @@ struct TimedStillTests {
 
     /// AVI and VFW Matroska keyframes arrive without a presentation time. Playback takes the decoder's
     /// own placement for those, and so does a still.
+    @Test("a still cancelled while its picture waits for the main actor is not delivered")
+    func cancelledBeforeDelivery() async throws {
+        let data = try #require(GreyStepsFixture.matroska[0])
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        try await engine.load(source: .custom(DataIOReader(data: data), formatHint: "matroska"),
+                              options: LoadOptions(autoplay: false))
+        let gate = StillGateReader(data: data)
+        let extractor = try #require(engine.makeFrameExtractor(reader: gate, formatHint: "matroska"))
+        for _ in 0..<FrameExtractor.yieldHealthyTicksRequired { engine.extractorYieldState.recordTick(healthy: true) }
+        gate.arm()
+        let pending = Task { @MainActor in await engine.timedStill(atSeconds: 5, from: extractor, maxWidth: 64) }
+        defer { gate.release(); pending.cancel() }
+        for _ in 0..<3000 where !gate.isBlocked { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(gate.isBlocked)
+        let decoded = DispatchSemaphore(value: 0)
+        Task.detached {
+            gate.release()
+            while await extractor.queueJobsInFlight > 0 { await Task.yield() }
+            decoded.signal()
+        }
+        // Holds the main actor, as an input handler does, until the extractor is done, then cancels.
+        func liftFinger() throws {
+            try #require(decoded.wait(timeout: .now() + 60) == .success)
+            pending.cancel()
+        }
+        try liftFinger()
+        let still = await pending.value
+        guard case .yielded = still.outcome else { Issue.record("got \(still.outcome)"); return }
+        #expect(still.actualSeconds == nil)
+        await extractor.shutdown()
+    }
+
     @Test("a keyframe the container stamps no presentation time on is timed the way playback times it")
     func containerWithoutPresentationTimes() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("grey-steps-\(UUID().uuidString).avi")

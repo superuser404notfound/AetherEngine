@@ -172,8 +172,8 @@ extension AetherEngine {
     /// which by itself only knows the source's timestamps. On a source that does not start
     /// at 0 the two can differ, by an amount that depends on the route.
     ///
-    /// `.yielded` is worth asking again: playback needs the line, a newer request took over, or the
-    /// session is still loading or was rebuilt meanwhile. `.unavailable` is this request's answer: no
+    /// `.yielded` is worth asking again: playback needs the line, a newer request took over, the
+    /// caller cancelled, or the session is still loading or was rebuilt meanwhile. `.unavailable` is this request's answer: no
     /// picture came out, which a failed read can cause as well as the source itself, or the session has
     /// no fixed relation to the source's timestamps (live, remote HLS played by AVPlayer, a source that
     /// only reads front to back, audio only, nothing loaded).
@@ -191,8 +191,8 @@ extension AetherEngine {
         let still = await extractor.timedThumbnail(
             at: PresentationAxis.source(displayTime: seconds, origin: origin), maxWidth: maxWidth)
         // A rebuild can change the route and the software clock can settle on another zero, and either
-        // moves the axis the caller is on.
-        guard generation == loadGeneration, axis == stillAxis else { return TimedStill(outcome: .yielded) }
+        // moves the axis the caller is on. The caller can also cancel while the picture waits to get back here.
+        guard !Task.isCancelled, generation == loadGeneration, axis == stillAxis else { return TimedStill(outcome: .yielded) }
         return TimedStill(outcome: still.outcome, actualSeconds: still.actualSeconds.map {
             PresentationAxis.display(sourcePTS: $0, origin: origin)
         })
