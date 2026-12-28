@@ -57,6 +57,16 @@ struct Sodalite104PausedFirstFrameTests {
             framePTS: 15, clockArmed: true, clockSeconds: 12, pictureBeginsLater: false) == 15)
     }
 
+    @Test("a source whose whole timeline starts late has no sound in front of its picture")
+    func clockMovesWhereTheWholeSourceStartsLate() {
+        #expect(PausedFirstFrame.presentationAnchor(
+            framePTS: 1.48, clockArmed: true, clockSeconds: 0, pictureBeginsLater: true,
+            sourceStartSeconds: 1.4) == 1.48)
+        #expect(PausedFirstFrame.presentationAnchor(
+            framePTS: 4.4, clockArmed: true, clockSeconds: 0, pictureBeginsLater: true,
+            sourceStartSeconds: 1.4) == nil)
+    }
+
     @Test("a clock already at or past the frame presents it where it stands")
     func leavesAClockAtOrPastTheFrame() {
         #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: 10, pictureBeginsLater: false) == nil)

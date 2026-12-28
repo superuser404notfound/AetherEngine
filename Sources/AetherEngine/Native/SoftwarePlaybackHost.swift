@@ -615,6 +615,8 @@ final class SoftwarePlaybackHost {
     private(set) var audioDelivery: AudioDelivery = .none
 
     private var videoTimeBaseSeconds: Double = 0
+    /// Where the source's own timeline begins, read at load (`Demuxer.resolvedSourceStartOrigin`).
+    private var sourceStartSeconds: Double = 0
     private var audioTimeBaseSeconds: Double = 0
 
     /// dav1d decoding AV1, set per session: seeks land on the nearest indexed keyframe (`SWKeyframeSnap`),
@@ -1891,6 +1893,7 @@ final class SoftwarePlaybackHost {
         self.videoStreamIndex = dem.videoStreamIndex
         let vtb = vStream.pointee.time_base
         self.videoTimeBaseSeconds = vtb.den > 0 ? Double(vtb.num) / Double(vtb.den) : 0
+        self.sourceStartSeconds = dem.resolvedSourceStartOrigin
         if let codecpar = vStream.pointee.codecpar {
             videoYieldsStills = FrameDecodeContext.yieldsStill(
                 dolbyVisionNoBaseLayer: FrameDecodeContext.isDVNoBaseLayer(codecpar: codecpar))
@@ -2756,9 +2759,11 @@ final class SoftwarePlaybackHost {
             guard let self, !self.stopRequested, !self.isPlaying, self.pausedByHost,
                   generation == self.seekGeneration, let aOut = self.audioOutput else { return }
             let clock = aOut.currentTimeSeconds
-            let beginsLater = !self.isLive && (self.earliestVideoFed(generation: generation) ?? -.infinity) > clock
+            let beginsLater = !self.isLive && self.audioStreamIndex >= 0
+                && (self.earliestVideoFed(generation: generation) ?? -.infinity) > clock
             let anchor = PausedFirstFrame.presentationAnchor(
-                framePTS: pts, clockArmed: self.clockArmed, clockSeconds: clock, pictureBeginsLater: beginsLater)
+                framePTS: pts, clockArmed: self.clockArmed, clockSeconds: clock, pictureBeginsLater: beginsLater,
+                sourceStartSeconds: self.sourceStartSeconds)
             if let anchor {
                 aOut.seekClock(to: CMTime(seconds: anchor, preferredTimescale: 90000), rate: 0)
             }

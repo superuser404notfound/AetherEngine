@@ -80,10 +80,13 @@ enum PausedFirstFrame {
     /// playback reaches it, as it does from the start of the file. A gap between two pictures in the
     /// middle of a film is not that case: there the frame after it still takes the clock along, because
     /// the picture from before the seek would stay on screen otherwise.
+    ///
+    /// `sourceStartSeconds` is where the source itself begins. ffmpeg starts an MPEG-TS at 1.4 s: the clock
+    /// can stand at 0 there, but no sound comes before the picture, so nothing is lost by moving it.
     static func presentationAnchor(framePTS: Double, clockArmed: Bool, clockSeconds: Double,
-                                   pictureBeginsLater: Bool) -> Double? {
+                                   pictureBeginsLater: Bool, sourceStartSeconds: Double = 0) -> Double? {
         guard clockArmed, framePTS.isFinite, clockSeconds.isFinite, clockSeconds < framePTS else { return nil }
-        if pictureBeginsLater, framePTS - clockSeconds > lateVideoStartSeconds { return nil }
+        if pictureBeginsLater, framePTS - max(clockSeconds, sourceStartSeconds) > lateVideoStartSeconds { return nil }
         return framePTS
     }
 
