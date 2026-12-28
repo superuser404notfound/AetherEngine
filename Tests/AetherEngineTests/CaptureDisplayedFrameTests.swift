@@ -111,6 +111,8 @@ struct CaptureDisplayedFrameTests {
         #expect(AetherEngine.frameCaptureReadsNativeOutput(videoFormat: .hdr10, externalPlaybackActive: false))
         #expect(!AetherEngine.frameCaptureReadsNativeOutput(videoFormat: .dolbyVision, externalPlaybackActive: false))
         #expect(!AetherEngine.frameCaptureReadsNativeOutput(videoFormat: .sdr, externalPlaybackActive: true))
+        #expect(!AetherEngine.frameCaptureReadsNativeOutput(policy: .decodedOnly, videoFormat: .sdr,
+                                                            externalPlaybackActive: false))
     }
 
     static func p010(tagged: Bool, width: Int = 64, height: Int = 32) throws -> CVPixelBuffer {

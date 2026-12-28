@@ -13,6 +13,15 @@ public enum FrameCaptureRoute: String, Sendable {
     case decoded
 }
 
+/// Which way `AetherEngine.captureDisplayedFrame(_:)` may take its picture (AE#1499).
+public enum FrameCapturePolicy: Sendable {
+    /// Read the frame off the screen where that works, decode it otherwise.
+    case screenFirst
+    /// Only decode the frame at the playhead again. Nothing is attached to the player and nothing is
+    /// read from the renderer, so the picture on screen is not touched. nil when it cannot be decoded.
+    case decodedOnly
+}
+
 /// A full-resolution capture of the current frame (AE#1318).
 public struct CapturedFrame: @unchecked Sendable {
     /// The picture at source resolution in sRGB, 8 bits per channel. An HDR frame is tone-mapped
@@ -47,12 +56,15 @@ extension AetherEngine {
     /// trait). nil when nothing is loaded, the session changed during the read, or no route had a
     /// frame: a live session whose screen cannot be read, a source that allows no second reader, or a
     /// native Dolby Vision title in its first second, before its first segment is written whole.
-    public func captureDisplayedFrame() async -> CapturedFrame? {
+    ///
+    /// Attaching the output can flash the picture on some devices (AE#1499, an iPhone 12 Pro Max).
+    /// `.decodedOnly` never attaches one: it takes the route Dolby Vision takes for every title.
+    public func captureDisplayedFrame(_ policy: FrameCapturePolicy = .screenFirst) async -> CapturedFrame? {
         let generation = loadGeneration
         if let host = nativeHost {
             // The source's format, not the published badge: `videoFormat` follows the display
             // handshake and still read SDR for a Dolby Vision title right after its first frame.
-            if Self.frameCaptureReadsNativeOutput(videoFormat: sourceVideoFormat,
+            if Self.frameCaptureReadsNativeOutput(policy: policy, videoFormat: sourceVideoFormat,
                                                   externalPlaybackActive: Self.externalPlaybackActive(host)),
                let buffer = await host.captureDisplayedFrame(timeout: Self.frameCaptureNativeWait) {
                 let captured = await Self.capturedFrameOffMain(UncheckedSendable(buffer), format: nil, copies: false)
@@ -64,7 +76,8 @@ extension AetherEngine {
                                               generation: generation)
         }
         if let host = softwareHost {
-            if !Self.heldPictureNeedsReshaping(videoFormat: sourceVideoFormat, dolbyVisionProfile: sourceDVProfile),
+            if policy == .screenFirst,
+               !Self.heldPictureNeedsReshaping(videoFormat: sourceVideoFormat, dolbyVisionProfile: sourceDVProfile),
                let shown = host.capturableShownFrame() {
                 let captured = await Self.capturedFrameOffMain(UncheckedSendable(shown.frame),
                                                                format: shown.format, copies: true)
@@ -78,9 +91,10 @@ extension AetherEngine {
 
     /// False where the output read cannot or must not run: Dolby Vision (see
     /// `captureDisplayedFrame`) and external playback, where the item renders on the receiver.
-    nonisolated static func frameCaptureReadsNativeOutput(videoFormat: VideoFormat,
+    nonisolated static func frameCaptureReadsNativeOutput(policy: FrameCapturePolicy = .screenFirst,
+                                                          videoFormat: VideoFormat,
                                                           externalPlaybackActive: Bool) -> Bool {
-        videoFormat != .dolbyVision && !externalPlaybackActive
+        policy == .screenFirst && videoFormat != .dolbyVision && !externalPlaybackActive
     }
 
     /// A 4K frame's copy, tone map and draw take tens of milliseconds, too long for the main actor
