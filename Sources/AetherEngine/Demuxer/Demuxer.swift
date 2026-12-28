@@ -4392,10 +4392,12 @@ public final class Demuxer: @unchecked Sendable {
     /// Seek one stream to the last keyframe before `timestamp`, for a reader that decodes its way up
     /// to the target (the transcode route). False where only a forward landing exists: a segmented
     /// reader and a disc reposition by their own maps, so the caller falls back to those.
-    func seek(toKeyframeBefore timestamp: Int64, streamIndex: Int32, timeBase: AVRational) -> Bool {
+    /// `isCurrent` is asked under the access lock, so a caller whose turn has passed moves nothing.
+    func seek(toKeyframeBefore timestamp: Int64, streamIndex: Int32, timeBase: AVRational,
+              isCurrent: () -> Bool = { true }) -> Bool {
         accessLock.lock()
         defer { accessLock.unlock() }
-        guard let ctx = formatContext, timeSeekableReader == nil, !isDiscSource,
+        guard isCurrent(), let ctx = formatContext, timeSeekableReader == nil, !isDiscSource,
               streamIndex >= 0, streamIndex < Int32(ctx.pointee.nb_streams),
               timeBase.num > 0, timeBase.den > 0 else { return false }
         let margin = Int64(Self.keyframeBeforeMarginSeconds * Double(timeBase.den) / Double(timeBase.num))
