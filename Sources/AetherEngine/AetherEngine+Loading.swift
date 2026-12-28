@@ -1448,6 +1448,13 @@ extension AetherEngine {
                     replacementURL: url)
             }
         }
+        session.audioLossSpacing = liveAudioLossSpacing
+        session.onLiveAudioStreamChanged = { [weak self, weak session] stream, chosen, tracks in
+            Task { @MainActor in
+                guard let self, let session, self.nativeVideoSession === session else { return }
+                self.noteLiveAudioStreamChanged(to: Int(stream), chosen: Int(chosen), tracks: tracks)
+            }
+        }
         session.onLiveSourceReset = { [weak self, weak session] in
             Task { @MainActor in
                 // Stale session (superseded by a zap) must not retune the current channel.
@@ -2870,6 +2877,11 @@ extension AetherEngine {
             softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale,
             softwareOnlyForVideoProcessing: sourceSoftwareOnlyForVideoProcessing,
             softwareOnlyForEightBitPQ: sourceSoftwareOnlyForEightBitPQ)
+        host.followsAbsentAudio = !(customReader is LiveIngestSourceInfo)
+        host.onLiveAudioAnswer = { [weak self, weak host] answer in
+            guard let self, let host, self.softwareHost === host else { return }
+            self.handleLiveAudioAnswer(answer, host: host)
+        }
         // A retired host's queued detection must not reach the next session's HDR10+ latch or route format.
         host.onFirstHDR10PlusDetected = { [weak self, weak host] in
             Task { @MainActor in
@@ -3468,7 +3480,7 @@ extension AetherEngine {
         // transport beside it.
         positionUnderReconstruction = resumeAt
         transportIntentUnderReconstruction = resumesPlaying
-        let previousAudioIndex = activeAudioTrackIndex
+        let previousAudioIndex = chosenAudioTrackIndex
         // Snapshot before stopInternal wipes state. Must reload on the same backend: loadNative on a SW-routed AV1 source throws unsupportedCodec (HLSVideoEngine only accepts HEVC / H.264 / VP9 / probed-AV1).
         let wasOnSoftwarePath = (playbackBackend == .software)
         // The transcode route is part of that backend: a native rebuild of a source it took has to

@@ -48,6 +48,46 @@ struct LiveKeptAudioTrackFoldTests {
         #expect(kept.offsetSeconds(for: 2, rawSeconds: 31.6, playing: playing) == playing.offsetSeconds(for: .video))
     }
 
+    @Test("a track that first appears behind the restart, one wrap below the picture, is next to it from its first packet on")
+    func lateTrackIsOnThePicturesClock() {
+        var playing = LiveTimelineFold(foldsShortForwardJumps: true), kept = LiveAlternateFolds(streams: [])
+        var farthest = 0.0
+        for index in 0..<1500 {
+            let time = Double(index) * 0.02
+            // The old program until 10 s, the new one lifted by one wrap until 20 s, then without it.
+            let source = time < 10 ? 1_334.4 + time : 1.4 + (time - 10)
+            let picture = source + (time >= 10 && time < 20 ? Self.wrapSeconds : 0)
+            playing.observe(.video, rawSeconds: picture)
+            kept.observeVideo(rawSeconds: picture)
+            if time < 9 { playing.observe(.audio, rawSeconds: source) }
+            guard time >= 10.1 else { continue }
+            let sound = source - kept.offsetSeconds(for: 3, rawSeconds: source, playing: playing)
+            farthest = max(farthest, abs(sound - (picture - playing.offsetSeconds(for: .video))))
+        }
+        #expect(farthest < 0.1)
+    }
+
+    @Test("a switch to a track on the far side of a clock step opens no jump", arguments: [0.0, 94_099.84])
+    func switchAcrossAClockStep(lift: Double) {
+        // The playing track ended at 1344.4 s. The picture went on, lifted by one wrap; the kept track did
+        // not have to be (`lift` 0: it first appeared behind the restart).
+        var playing = LiveTimelineFold(foldsShortForwardJumps: true), kept = LiveAlternateFolds(streams: [])
+        for index in 0..<500 {
+            playing.observe(.video, rawSeconds: 1_334.4 + Double(index) * 0.02)
+            playing.observe(.audio, rawSeconds: 1_334.4 + Double(index) * 0.02)
+        }
+        let wrap = lift == 0 ? 0 : Self.wrapSeconds
+        var before = 0.0
+        for index in 0..<200 {
+            let time = 1.4 + Double(index) * 0.02
+            playing.observe(.video, rawSeconds: time + Self.wrapSeconds)
+            before = kept.offsetSeconds(for: 3, rawSeconds: time + wrap, playing: playing)
+        }
+        kept.swap(playing: 3, outgoing: 1, fold: &playing)
+        #expect(playing.observe(.audio, rawSeconds: 5.4 + wrap) == nil)
+        #expect(playing.offsetSeconds(for: .audio) == before)
+    }
+
     @Test("a kept track follows the picture when the playing track is absent after the restart")
     func keptTrackFollowsThePictureWithoutThePlayingTrack() {
         var playing = LiveTimelineFold(foldsShortForwardJumps: true), kept = LiveAlternateFolds(streams: [2])

@@ -2361,6 +2361,18 @@ public final class AetherEngine: ObservableObject {
     /// history. When fresh negotiation is needed, production is parked and the host must call
     /// `load` with a fresh source under its bounded retune policy. One subscription per engine, no replay.
     public let liveSourceReset = PassthroughSubject<Void, Never>()
+    /// When a session last asked for a fresh one over lost sound (`LiveAudioLossSpacing`).
+    let liveAudioLossSpacing = LiveAudioLossSpacing()
+    /// The track the viewer or the host chose, while another one stands in for it because the live source left it
+    /// out behind a clock step. Nil when the chosen track plays.
+    var liveAudioStandInFor: Int?
+    /// When the last move without a pick failed, the streams that could not be taken in which program, and the
+    /// program a fresh session was asked for.
+    var liveAudioMoveFailedAt: Double?
+    var liveAudioRefused: (program: Int, streams: Set<Int>) = (0, [])
+    var liveAudioAskedForProgram: Int?
+    /// What a rebuild of the session has to open: the choice, not what stands in for it.
+    var chosenAudioTrackIndex: Int? { liveAudioStandInFor ?? activeAudioTrackIndex }
 
     /// Bounded recovery could not find new media after a verified replay. Cached DVR media
     /// remains readable, but automatic `load` would discard its history and permit the same
@@ -5357,7 +5369,7 @@ public final class AetherEngine: ObservableObject {
     /// window as `positionUnderReconstruction` and for the same reason. Read only through
     /// `sessionRebuildResumesPlaying`. See `rebuildResumesPlaying`.
     var transportIntentUnderReconstruction: Bool?
-    private(set) var audioSelectionTask: Task<Void, Never>?
+    var audioSelectionTask: Task<Void, Never>?
     /// AE#711 follow-up: the picture held over an in-place item swap. See `holdPictureAcrossItemSwap`.
     var heldPictureRelease: AnyCancellable?
     weak var heldPictureView: (any HeldStillSurface)?
@@ -5394,8 +5406,8 @@ public final class AetherEngine: ObservableObject {
     /// PR #1082 follow-up: the last native read came back empty after its full wait, so the next one
     /// only probes. See `heldPictureFrameWait(seconds:afterMiss:)`.
     var heldPictureNativeReadMissed = false
-    private var pendingAudioSelection: Int?
-    private var audioSelectionEpoch = UUID()
+    var pendingAudioSelection: Int?
+    var audioSelectionEpoch = UUID()
     /// Audit LIF-208: bumped by every `selectTitle`, so of the picks queued behind a load only the
     /// newest rebuilds.
     private var titleSelectionToken: UInt64 = 0
@@ -11176,7 +11188,14 @@ public final class AetherEngine: ObservableObject {
             )
             return
         }
-        if activeAudioTrackIndex == index && audioSelectionTask == nil { return }
+        if activeAudioTrackIndex == index, liveAudioStandInFor == nil, audioSelectionTask == nil { return }
+        if liveAudioStandInFor == index, audioSelectionTask == nil {
+            EngineLog.emit(
+                "[AetherEngine] selectAudioTrack(\(index)): already chosen; the source leaves it out for now, and the "
+                + "session goes back to it when it delivers again",
+                category: .engine)
+            return
+        }
 
         EngineLog.emit(
             "[AetherEngine] selectAudioTrack: scheduling switch to stream \(index)",
@@ -11203,7 +11222,7 @@ public final class AetherEngine: ObservableObject {
                 // A pick that came in during the wait replaces this one.
                 let selected = self.pendingAudioSelection ?? selected
                 self.pendingAudioSelection = nil
-                if self.activeAudioTrackIndex == selected { continue }
+                if self.activeAudioTrackIndex == selected, self.liveAudioStandInFor == nil { continue }
                 if let host = self.softwareHost, !host.canSwitchLiveAudioInPlace(to: Int32(selected)),
                    host.canSwitchLiveAudioInPlaceOnceTheClockStarts(to: Int32(selected)) {
                     let started = await host.clockStarts(within: Self.liveAudioSwitchClockWaitSeconds)
@@ -11226,6 +11245,8 @@ public final class AetherEngine: ObservableObject {
                     switch outcome {
                     case .switched:
                         self.noteLiveAudioSwitchedInPlace(host: host)
+                        self.liveAudioStandInFor = nil
+                        host.liveReplayContext.chosenAudioStream = Int32(selected)
                         continue
                     case .superseded:
                         return
@@ -11952,6 +11973,10 @@ public final class AetherEngine: ObservableObject {
         isLoadingSecondarySubtitles = false
         // Clear so a stale index from the previous session can't be re-applied before the next load() repopulates audioTracks.
         activeAudioTrackIndex = nil
+        liveAudioStandInFor = nil
+        liveAudioMoveFailedAt = nil
+        liveAudioRefused = (0, [])
+        liveAudioAskedForProgram = nil
         // Disc title state. activeDiscTitleID is plain state the reload paths snapshot BEFORE this runs, so
         // clearing it here can't strip a title carried across an audio switch / background-resume reopen (#67).
         discTitles = []

@@ -86,7 +86,7 @@ extension HLSVideoEngine {
         sourceReopenable: Bool
     ) -> Bool {
         switch reason {
-        case .segmentStall, .decryptionRefused:
+        case .segmentStall, .decryptionRefused, .audioStreamLost:
             return true
         case .sourceReplay, .eof, .readError, .keyframeStarvation:
             return !sourceReopenable
@@ -433,6 +433,19 @@ extension HLSVideoEngine {
                 + "reopening source while retaining cache and replay history",
                 category: .session
             )
+        case .audioStreamLost:
+            // A reopen keeps the saved audio stream, which is the one that ended, so the host's
+            // `retryLiveSourceRecovery()` has nothing to resume. A fresh session probes the source
+            // as it is now and binds a stream that is there.
+            EngineLog.emit(
+                "[HLSVideoEngine] live audio stream ended and the sound moved to a stream the track "
+                + "cannot take in place; requesting host retune",
+                category: .session
+            )
+            restartLock.withLock { liveSourceRequiresNegotiation = true }
+            audioLossSpacing.noteAsked()
+            onLiveSourceReset?()
+            return
         case .segmentStall:
             // SSAI ad pod the cutter can't cut through; URL reopen would re-enter it. Delegate to host for server-muxed fallback.
             //

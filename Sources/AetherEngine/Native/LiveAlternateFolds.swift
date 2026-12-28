@@ -46,9 +46,12 @@ struct LiveAlternateFolds {
         return abs(own - played) < LiveTimelineFold.adoptToleranceSeconds ? played : own
     }
 
-    /// `playing` leaves the kept tracks and `outgoing` joins them, with the fold it was played on.
-    mutating func swap(playing: Int32, outgoing: Int32, fold: LiveTimelineFold) {
+    /// `playing` leaves the kept tracks and `outgoing` joins them, with the fold it was played on. `fold` goes on
+    /// with the new track's own clock: measured against the outgoing track's last packet, a track on the far side
+    /// of a clock step would read as one more jump.
+    mutating func swap(playing: Int32, outgoing: Int32, fold: inout LiveTimelineFold) {
+        let incoming = folds.removeValue(forKey: playing)
         folds[outgoing] = fold
-        folds.removeValue(forKey: playing)
+        if let incoming { fold.takeAudio(from: incoming) }
     }
 }

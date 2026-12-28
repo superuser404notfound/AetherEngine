@@ -250,6 +250,7 @@ Left unsubscribed, a channel stops while the engine still reports a session. Fro
 
 - the engine's bounded recovery round cannot continue acquiring the source, for example after a changed track layout, or ordinary source loss that used up in-engine recovery
 - the stalled consumer asks for the source to be acquired again
+- a live MPEG-TS source restarted its clock, the audio stream the session plays is absent from what follows, and the sound is on a stream the session cannot take in place ([formats.md › Discontinuities in a live MPEG-TS source](formats.md#discontinuities-in-a-live-mpeg-ts-source))
 - verified replay cannot reach new media (by default; see [exhausted verified replay](#live-exhausted-verified-replay) for the opt-in alternative)
 - a live HLS ingest reaches an fMP4 init section (`EXT-X-MAP`) whose bytes changed and the session cannot continue in place: a changed video configuration, a demuxed audio rendition, or the software route ([formats.md › fMP4 segments](formats.md#fmp4-segments-ext-x-map))
 
@@ -1859,6 +1860,19 @@ It does nothing in these cases. Every refusal is logged, so a picker that does n
 - on a forward-only custom source (live ingest included), which cannot rebuild its pipeline, unless the software live route switches it in place (above). Otherwise a track change there is a fresh `load` naming the stream.
 - on a sequential origin (`$isSequentialOrigin`): a track change there is a fresh `load`, see [`sequentialOrigin`](#sequentialorigin).
 - on `.remoteBypass`, where AVPlayer owns the audio selection and the track list is informational. A different language there is a different URL.
+
+### Live: when the source leaves the chosen audio track out
+
+When a live MPEG-TS source restarts its clock and the playing track is absent from what follows, an ad block for example, the session moves to another track, the same language first. The host sees it like this:
+
+- `activeAudioTrackIndex` changes without a call from the host, and names what is playing.
+- `audioTracks` can grow by one entry in the same moment, when the sound is on a stream the source added after the open. A track menu built once at load misses it.
+- The track the viewer or the host chose is kept. The session goes back to it once it delivers steadily again, and a rebuild of the session opens it.
+- A pick of the stand-in makes it the choice, and the session stays there. A forward-only custom source on the native path is the exception: it cannot switch tracks at all, so the pick is ignored and the session goes back. A pick of the track that is still the choice changes nothing.
+- A track that only goes silent, with no restart of the clock, is not left for another track the source already had.
+- A session that is rebuilt while the chosen track is absent opens on a track the source has then, and that becomes the choice.
+
+This does not apply to live HLS, where the source announces its ads. See [the native path](architecture-native.md#a-played-audio-stream-that-is-absent-after-a-clock-step) and [the software path](architecture-software.md#a-played-audio-stream-that-is-absent-after-a-clock-step).
 
 ### Audio shaping
 

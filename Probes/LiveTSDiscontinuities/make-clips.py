@@ -30,7 +30,7 @@ PKT = 188
 VIDEO_PID, FIRST_AUDIO_PID = 256, 257
 WRAP_SECONDS = (1 << 33) / 90000.0
 FPS = 24
-TONES = {257: 375.0, 258: 562.5}
+TONES = {257: 375.0, 258: 562.5, 259: 375.0}
 PMT_PID = 0x1000
 
 # name: seconds, clock offset, audio PIDs, first colour code, seconds the sound starts late, seconds it ends
@@ -40,8 +40,12 @@ PROGRAMS = {
     "programA": (22, 1322.0, [257, 258], 0, 0.0, 0.9, False),
     # The same with the sound ending 1.3 s early, more than the software fold's 1 s tolerance.
     "programA-sound-ends-early": (22, 1322.0, [257, 258], 0, 0.0, 1.3, False),
-    # A program that starts its clock again, with both audio streams, with late sound.
+    # A program that starts its clock again, with both audio streams, with one of them, with late sound.
     "programB": (32, 0.0, [257, 258], 50, 0.0, 0.9, False),
+    "programB-only-stream-257": (32, 0.0, [257], 50, 0.0, 0.9, False),
+    "programB-only-stream-258": (32, 0.0, [258], 50, 0.0, 0.9, False),
+    # An ad break between two programs. Its pictures count from 90.
+    "ad-only-stream-257": (12, 0.0, [257], 90, 0.0, 0.0, False),
     "programB-sound-starts-2s-late": (32, 0.0, [257, 258], 50, 2.0, 0.9, False),
     "programB-sound-starts-10s-late": (32, 0.0, [257, 258], 50, 10.0, 0.9, False),
     # The middle of a program on a linear channel, one audio frame per PES so a step can be a whole
@@ -49,6 +53,8 @@ PROGRAMS = {
     "linear": (40, 5000.0, [257], 0, 0.0, 0.0, True),
     # The same with MPEG-1 Layer II sound, which the native path has to decode and encode again.
     "linear-mp2": (40, 5000.0, [257], 0, 0.0, 0.0, False, "mp2", "32k"),
+    # A new program whose sound is in another format, on a stream the source did not have before.
+    "programB-ac3-stream-259": (32, 0.0, [259], 50, 0.0, 0.9, False, "ac3", "64k"),
     # A program whose clock passes the 33-bit wrap 20 s in.
     "wrap": (40, WRAP_SECONDS - 21.4, [257], 0, 0.0, 0.0, False),
 }
@@ -66,6 +72,10 @@ DERIVED = {
     # A wider interleave: every packet of PID 258 comes 400 TS packets later, so it crosses a clock
     # step behind PID 257.
     "programB-stream-258-late": ("programB", "delay_pid", {"pid": 258, "packets": 400}),
+    # The new program's sound is on a stream the source did not have before.
+    "programB-stream-259": ("programB-only-stream-257", "renumber_pid", {"pid": 257, "to": 259}),
+    # One of two audio streams pauses for 8 s, with no step of the clock.
+    "programB-stream-258-pauses": ("programB", "drop_pid", {"pid": 258, "at": 10.0, "seconds": 8.0}),
     # Clock steps in the middle of a program, no discontinuity flag, nothing missing.
     "linear-forward-5s": ("linear", "clock_step", {"at": 10.0, "seconds": 5.0}),
     "linear-back-5s": ("linear", "clock_step", {"at": 10.0, "seconds": -5.0}),
@@ -249,6 +259,30 @@ def edit_pmt(packet, edit):
     packet[start:end] = section + section_crc(section).to_bytes(4, "big")
 
 
+def renumber_pid(packets, pid, to):
+    """Moves the stream `pid` to the PID `to`, in the PMT as well."""
+    def edit(section):
+        position = 12 + ((section[10] & 0x0F) << 8 | section[11])
+        while position < len(section):
+            if (section[position + 1] & 0x1F) << 8 | section[position + 2] == pid:
+                section[position + 1] = (section[position + 1] & 0xE0) | to >> 8
+                section[position + 2] = to & 0xFF
+            position += 5 + ((section[position + 3] & 0x0F) << 8 | section[position + 4])
+    for packet in packets:
+        if pid_of(packet) == PMT_PID:
+            edit_pmt(packet, edit)
+        elif pid_of(packet) == pid:
+            packet[1] = (packet[1] & 0xE0) | to >> 8
+            packet[2] = to & 0xFF
+    return packets
+
+
+def drop_pid(packets, pid, at, seconds):
+    """Removes every packet of the stream `pid` from `at` for `seconds`."""
+    start, end = first_packet_at(packets, at), first_packet_at(packets, at + seconds)
+    return [p for k, p in enumerate(packets) if not (start <= k < end and pid_of(p) == pid)]
+
+
 def pmt_version(packets, at):
     """Every PMT from `at` on carries the next version number and nothing else that is new."""
     def edit(section):
@@ -263,7 +297,9 @@ OPERATIONS = {"hold_back": lambda p, a: hold_back(p, a["pid"], a["pes_of_others"
               "delay_pid": lambda p, a: delay_pid(p, a["pid"], a["packets"]),
               "clock_step": lambda p, a: clock_step(p, a["at"], a["seconds"]),
               "drop": lambda p, a: drop(p, a["at"], a["seconds"]),
+              "drop_pid": lambda p, a: drop_pid(p, a["pid"], a["at"], a["seconds"]),
               "drop_one": lambda p, a: drop_one(p, a["at"]),
+              "renumber_pid": lambda p, a: renumber_pid(p, a["pid"], a["to"]),
               "pmt_version": lambda p, a: pmt_version(p, a["at"])}
 
 

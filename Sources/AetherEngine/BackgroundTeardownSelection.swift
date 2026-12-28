@@ -44,7 +44,7 @@ extension AetherEngine {
         BackgroundTeardownSelection(
             subtitles: Self.mergedSubtitleCarryover(
                 live: captureSubtitleSessionCarryover(), snapshot: parked?.subtitles),
-            audioTrackIndex: activeAudioTrackIndex ?? parked?.audioTrackIndex,
+            audioTrackIndex: chosenAudioTrackIndex ?? parked?.audioTrackIndex,
             discTitleID: activeDiscTitleID ?? parked?.discTitleID,
             requiresDeinterlaceWarmup: playbackBackend != .none
                 ? lastRequiresDeinterlaceWarmup : parked?.requiresDeinterlaceWarmup,

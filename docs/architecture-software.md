@@ -749,6 +749,24 @@ Live sources, and VOD sources that cannot seek, jump their timestamps at program
 
 A short jump ahead is flushed like a long one, because media may be missing. A provider that lost its upstream for a few seconds and remuxes sends whole packets around the hole, so no packet carries a mark. Decoded without a flush, the pictures behind it would build on the wrong references. Where only the clock stepped, the picture waits for the next keyframe.
 
+### A played audio stream that is absent after a clock step
+
+Behind a clock restart the next program can leave out the audio stream the viewer or the host chose while another one carries the sound, an ad block for example. Before, the session played on without sound. With a ring, its clock also stopped where the old stream ended and never started again.
+
+**What the source sent is kept, not acted on.** `LiveAudioPresence` notes in both read loops which audio streams each program delivered and where. A new program begins where the picture's clock steps by `LiveTimelineFold.thresholdSeconds` or more, except by a whole 33-bit wrap, which is libavformat's own. The read loops run ahead of the playhead, with a DVR window by minutes, and the viewer can seek both ways. So `SoftwarePlaybackHost` asks several times a second which stream belongs where the playhead is, and the engine moves the session when another one plays.
+
+- **Absent.** The chosen stream did not begin to deliver steadily within `silenceSeconds` of the program's start, and another one did. Without a clock step a stream that goes silent is only pausing, and the session stays on it.
+- **Back.** The chosen stream belongs again from the place where it delivers steadily: for `steadySeconds` without a gap of `steadyGapSeconds`. That needs no step.
+- **When it leaves.** Where the sound of the chosen stream ends. With a ring it leaves `ringLeadSeconds` before that, because the clock stops as soon as the queue runs low. When the clock hardly moves for a second it waits for sound that does not come, and the session leaves from up to `standingClockSeconds` before the end.
+- **Old sound behind the step.** Packets of the old program can trail the picture across the step. They count for the program whose clock they carry.
+- **Which one stands in.** The same language goes first, then a track that is no audio description, then the same codec and channel count.
+- **How it moves.** In place (`moveLiveAudio`), to a track the DVR ring stores or one in the backlog of the loop without a ring. `activeAudioTrackIndex` moves with it. The choice (`chosenAudioTrackIndex`) stays as it is. A stream that cannot be taken is left out for the rest of the program, and the next one gets its turn after `liveAudioMoveRetrySeconds`. A pick by the viewer goes first.
+- **A stream the source adds** behind the restart is kept from its first packet on (`lateAudioTimeBase`), in both loops, and taken in place like any other. It joins `audioTracks` when the session moves to it. A fresh load would be no answer: its connection can start before the restart, bind the old stream and lose it again.
+- **Its frames.** libavformat stamps only the first frame of each PES packet of such a stream, one in about 17 for AAC at a low bit rate. `LateAudioTimestamps` gives the others theirs. Without it the loops keep only the stamped ones, and the track plays chopped.
+- **Its times.** libavformat corrects the 33-bit wrap per stream, so such a stream reads one wrap below the picture. The fold of the kept tracks takes that into account (`offsetOnSharedClock`), and a track that starts to play brings its own fold along (`LiveAlternateFolds.swap`).
+- **None fits.** The engine publishes `liveSourceReset` for a fresh load, once per program, and at least `LiveAudioLossSpacing.seconds` after the last request, as on the native path. The picture goes on meanwhile.
+- **Not for an HLS ingest.** It announces its discontinuities, and an ad there ends by itself.
+
 ### Software live replay admission and recovery
 
 After a reconnect, a live source can send packets again that the engine already has (a replay). The replay guard catches them. `LiveReplayPacketReader` runs the same `LivePacketReplayGuard` before recording, clock-discontinuity folding and the ring append. Both the DVR reader and the live combined loop use it.
