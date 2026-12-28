@@ -299,6 +299,16 @@ A seek closes the arm again. Why both conditions:
 
 This needs the read-ahead, so it covers seekable network and custom sources. A local file, or a source that can only be read front to back, still reads in the loop itself.
 
+#### A source that comes back
+
+The reader gives up after its reconnect ladder (84 s), and the read-ahead can hold more film than that. So a failed source read does not end the producer while packets are stored (AE#1497). It waits 5, 10, 20, then 30 s between tries, or 2 s once less than 10 s are stored, and asks again.
+
+`SoftwareSourceResume` holds how a try continues: the demuxer seeks to the last stored video keyframe, and packets the store already has are dropped. Video is compared by its position in the file, because it comes in decode order. The other streams are compared by timestamp. If the source comes back behind the last stored picture, the try counts as failed, since storing it would leave a hole.
+
+The seek clears the reader's spent count, so the reads after it get a new ladder. A viewer who runs out of film during that ladder waits as in any other outage. Once nothing is stored and the read has failed, the session ends with `.softwarePipelineFailed`.
+
+There is no such try on a disc, on a source that seeks by time itself (`TimeSeekableIOReader`), on a live source, or after a missing decryption key.
+
 **Parked video keeps flowing.** Parked video is decoded video that waits until the renderer has room. While video is parked, the loop's read waits at most `parkedVideoReadWaitSeconds` (20 ms) for the source, then hands parked video to the renderer again. The loop is the only thread that does that, so an unbounded wait on a slow source would let the renderer run dry ([measured](measurements.md#parked-video-read-wait)).
 
 **The read gate follows the source's interleave.** The gate assumes a source that interleaves audio and video tightly, within the 4 s lead and the 256-packet cap. A source that interleaves in larger pieces gets a gate sized from that geometry (`SoftwareReadGateBudget`, AE#1079). Otherwise the next piece of the other track sits behind a held read. Then the picture freezes while the sound plays on, or the clock stalls on a full queue. Only DASH reports its interleave today (the subsegment durations from its `sidx`, see [MPEG-DASH](formats.md#mpeg-dash-on-demand)). Every other source keeps 4 s and 256 packets.

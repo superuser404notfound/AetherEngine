@@ -168,8 +168,11 @@ Both differ from `.sourceOpenFailed`, which is what a corrupt or unreadable sour
 
 A VOD source that drops the connection mid-session (a reset, a short read, a close without a status) is reopened by the engine at the playhead. Each reopen reads as `.stalled(reconnecting: true)` while it runs. Two limits decide when the engine stops and publishes `.vodSourceFailed` instead:
 
+- **A source that sends nothing at all gets a minute (AE#1496).** After the first reopen, a drop without one new byte from the source is not counted below. The engine waits 2, 4, 8 and then 15 s between tries, 60 s in all, and reports `.stalled(reconnecting: true)` meanwhile. New bytes end that stretch. The reader's own reconnects (84 s or more) come before it.
 - **Two drops in a row without new media.** Once the session stored a segment after a reopen, the next drop counts as a new outage, so a long film that heals every outage keeps playing.
 - **Five reopens in any ten minutes, progress or not (AE#1085).** A source that is cut every few seconds and delivers a little in between used to be reopened for the whole film. On a panel that allows one connection per account, that churn is what gets an address blocked. The sixth drop inside the window now ends the session, so the host's own reconnect policy decides whether and when to open the source again.
+
+The software path keeps the failure to itself while it still has packets to play, and asks the source again every 5 to 30 s (AE#1497, see [A source that comes back](architecture-software.md#a-source-that-comes-back)). It publishes `.softwarePipelineFailed` only when those packets have run out.
 
 Refusals (above) and refused credentials (see [Rotating a credential without a rebuild](#rotating-a-credential-without-a-rebuild)) have budgets of their own and do not count here.
 
@@ -2926,7 +2929,9 @@ if let frame = await engine.captureDisplayedFrame() {
 - `pixelBuffer`: the decoded frame itself, in its own pixel format and colour space, with its colour attachments. Use it to keep HDR or to encode the frame yourself. It is read-only, and nil on the `.decoded` route.
 - `route`, a `FrameCaptureRoute`: `.displayed` when the frame was read back from the screen, `.decoded` when it was decoded again at the playhead.
 
-**How each path reads the frame:**
+**A screenshot that leaves the player alone.** Attaching the output can flash the picture on some devices (AE#1499, seen on an iPhone 12 Pro Max). `captureDisplayedFrame(.decodedOnly)` never attaches one and never reads the renderer. It decodes the frame at the playhead: from the segment the session holds on the native path, with a second reader of the source on the software path. `route` is always `.decoded`. It answers nil where the decode cannot run (see below) and does not fall back to the output. A live session therefore always gets nil.
+
+**How each path reads the frame, with the default `.screenFirst`:**
 
 | Session | Route |
 | --- | --- |

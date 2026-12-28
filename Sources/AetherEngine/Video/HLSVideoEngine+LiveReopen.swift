@@ -566,6 +566,26 @@ extension HLSVideoEngine {
             refusalBooksURL, within: Self.rateLimitVerdictWindowSeconds)
 
         let reviveProgress = cache?.totalStoredCount ?? 0
+        if !metered, !sequentialOriginPinsProducerToZero {
+            let sourceBytes = demuxerBytesFetched
+            restartLock.lock()
+            let verdict = barrenReviveGate.noteDeath(sourceBytes: sourceBytes)
+            let tries = barrenReviveGate.attempts
+            restartLock.unlock()
+            switch verdict {
+            case .ordinary:
+                break
+            case .wait(let delay):
+                scheduleBarrenRevive(code, after: delay, attempt: tries, deadProducer: deadProducer)
+                return
+            case .spent:
+                EngineLog.emit("[HLSVideoEngine] AE#1496 no byte from the source for "
+                               + "\(Int(BarrenReviveBudget.defaultBudgetSeconds))s of revives (\(tries) tries); giving up",
+                               category: .session)
+                surfaceVODSourceFailure(code, "Source read failed")
+                return
+            }
+        }
         restartLock.lock()
         let admitted = metered ? rateLimitReviveGate.admit() : readErrorReviveGate.admit(progress: reviveProgress)
         let attempts = metered ? rateLimitReviveGate.attempts : readErrorReviveGate.attempts
@@ -626,7 +646,7 @@ extension HLSVideoEngine {
                 + "(attempt \(attempts)/\(cap))",
                 category: .session
             )
-            requestRestart(at: idx, authoritative: true)
+            requestRestart(at: idx, authoritative: true, publishesSeek: recoverySeekTargetProvider?() != nil)
             return
         }
 
@@ -655,6 +675,35 @@ extension HLSVideoEngine {
             guard let self else { return }
             self.fireMeteredRevive(at: idx, deadProducer: deadProducer, sessionEpoch: sessionEpoch)
         }
+    }
+
+    /// AE#1496: the source gave nothing since the last revive, so it gets some time before the next one.
+    private func scheduleBarrenRevive(_ code: Int32, after delay: TimeInterval, attempt: Int,
+                                      deadProducer: HLSSegmentProducer?) {
+        // Between the dead reader and the next one nobody else would say that the source is down.
+        onNetworkPhaseChanged?(.reconnecting)
+        EngineLog.emit("[HLSVideoEngine] AE#1496 VOD pump died (readError \(code)) with no byte from the source since "
+                       + "the last revive; next try in \(String(format: "%.0f", delay))s (try \(attempt))",
+                       category: .session)
+        let sessionEpoch = sessionEpochSnapshot()
+        // One sleep, not a loop of short ones: macOS stretches each of those at a low priority.
+        BlockingWork.detached(priority: .userInitiated) { [weak self, weak deadProducer] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            self?.fireBarrenRevive(deadProducer: deadProducer, sessionEpoch: sessionEpoch)
+        }
+    }
+
+    func fireBarrenRevive(deadProducer: HLSSegmentProducer?, sessionEpoch: UInt64) {
+        guard Self.meteredReviveStillOwed(sessionUnchanged: isSessionEpochCurrent(sessionEpoch),
+                                          deadProducerInstalled: currentProducerIs(deadProducer)) else { return }
+        restartLock.lock()
+        mainDemuxerSuspectDead = true
+        restartLock.unlock()
+        // Playback may have gone on meanwhile, so the position is read now.
+        let (anchor, idx) = consumerRecoveryTarget()
+        EngineLog.emit("[HLSVideoEngine] AE#1496 trying the source again at \(String(format: "%.2f", anchor))s -> seg\(idx)",
+                       category: .session)
+        requestRestart(at: idx, authoritative: true, publishesSeek: recoverySeekTargetProvider?() != nil)
     }
 
     /// Where a VOD revive re-anchors: a pending seek that never landed owns the aim, then the load's

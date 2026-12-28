@@ -1249,6 +1249,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var readErrorReviveGate = ReviveBudget(maxAttempts: 2, reset: .onProgress,
                                            ceiling: readErrorReviveCeiling)
     static let readErrorReviveCeiling = ReviveBudget.Ceiling(maxRevives: 5, windowSeconds: 600)
+    /// AE#1496 (under `restartLock`): revives while the source delivers nothing at all.
+    var barrenReviveGate = BarrenReviveBudget()
     /// #377: a separate, larger budget for read errors caused by an origin REFUSING us rather than
     /// failing. Separate because the two must not spend each other: two attempts is right for a
     /// source that may be gone, and wrong for one that is merely refusing for a while, where each
@@ -6387,7 +6389,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
         restartLock.unlock()
     }
 
-    func requestRestart(at idx: Int, authoritative: Bool = false) {
+    /// `publishesSeek` false for a restart nobody asked for by seeking: a host would see `isSeeking`
+    /// for as long as it takes, while the picture plays on from what AVPlayer holds (AE#1494).
+    func requestRestart(at idx: Int, authoritative: Bool = false, publishesSeek: Bool = true) {
         // A sequential origin has no restart. performRestart's demuxer seek has nowhere to land
         // on a non-seekable pb, and it ignores that failure: the new producer would keep reading
         // wherever the stream stands (or from byte 0 after a fresh reopen) and label those bytes
@@ -6404,7 +6408,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             return
         }
         // AE#1217: a restart the player's own read-ahead caused is not published as a seek.
-        let readAhead = provider?.takeReadAheadRestart(idx) ?? false
+        let readAhead = (provider?.takeReadAheadRestart(idx) ?? false) || !publishesSeek
         restartLock.lock()
         if readAhead { readAheadRestartTargets.insert(idx) }
         if authoritative, !isLiveSession { engineRestartTargets.insert(idx) }
@@ -6424,7 +6428,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             let isReadAhead = readAheadRestartTargets.remove(target) != nil
             restartLock.unlock()
             if isReadAhead, !published {
-                EngineLog.emit("[HLSVideoEngine] restart at idx=\(target) continues the player's read-ahead; "
+                EngineLog.emit("[HLSVideoEngine] restart at idx=\(target) continues what the player is reading; "
                                + "not published as a seek", category: .session)
                 return
             }

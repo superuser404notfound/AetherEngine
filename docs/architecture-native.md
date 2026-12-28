@@ -546,6 +546,16 @@ When a VOD pump dies (a read error, a refused credential renewed by the host, a 
 
 Rule 2 is what keeps a resume. Before the first frame the rendered position is still 0, so a revive during startup used to restart the producer at seg0 while AVPlayer waited for a segment near the resume point. A sequential origin is the exception: its first producer reads from byte 0 anyway, so there is no start position to keep.
 
+### A revive while the source is still down
+
+`BarrenReviveBudget` paces the read-error revives of a source that cannot be reached (AE#1496). A revive opens a fresh demuxer. While the source is down that open fails within milliseconds, the old reader is reused, serves what its window still holds, and fails again. Without a pause every revive was spent in 20 to 80 ms.
+
+A death counts as barren when the session read no byte from its source since the revive before it (`demuxerBytesFetched`). Stored segments are no measure here, because a segment cut again from bytes the reader already held is stored too. A barren death leaves `readErrorReviveGate` alone and waits 2, 4, 8, then 15 s. The stretch ends after 60 s of wall clock, and a revive that rides a whole reconnect ladder of its own uses that up as well. The aim is read when the wait is over, since playback may have gone on from the buffer.
+
+A source that does not count its bytes (a custom reader without `SourceTransferCounting`) keeps the ordinary budget.
+
+A revive is published as a seek only while a seek of the viewer is still pending. Otherwise the picture plays on from what AVPlayer holds, and `isSeeking` would be wrong.
+
 ### A stall while AVPlayer waits on the loopback
 
 The stall watchdog (#65, #93) nudges AVPlayer 6 s into a stall with no media fetch and replaces its item 6 s later. That ladder is for a consumer whose loader died (`-15628`), which asks for nothing.

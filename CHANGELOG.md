@@ -23,6 +23,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   Digital or Dolby Digital Plus track names its dialogue level, and a receiver lowers it by up to 30 dB for that. With
   `LoadOptions.audioBitstreamIgnoresDialnorm` the level goes out as -31, which lowers nothing. Off by default, and not
   tried on a receiver yet. See [formats.md › Dialogue level](docs/formats.md#dialogue-level-dialnorm-of-dolby-bitstreams).
+- **`captureDisplayedFrame(.decodedOnly)` takes a screenshot without touching the player (AE#1499, asked for by
+  @meguoe).** The normal read attaches a video output to the paused item, and on an iPhone 12 Pro Max that flashed the
+  picture. This one decodes the frame at the playhead from the segment the session holds, and is nil when it cannot.
+
 - **The playback speed can be observed (AE#1483, asked for by @jihongboo).** `$playbackRate` is the clamped speed and
   keeps its value while paused. `$maxSupportedRate` is published as well.
 - **`$airPlayActive` is public (AE#1484, asked for by @jihongboo).** It holds across the short drop AVPlayer reports while
@@ -55,6 +59,16 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   deep buffer, the native path restarted its producer below the media it still held once the source was back. When it
   reached a segment it had to write again, nobody did, and the item failed about two minutes later. The engine now
   restarts there. Such a restart also no longer reports `isSeeking` when the player simply read on.
+- **A source that is still down no longer uses up every retry in a tenth of a second (AE#1496, reported and measured by
+  @samimt55).** Once the reader's own reconnects were spent, the native path opened the source again at once, up to five
+  times within 20 to 80 ms, and then failed. While not one byte arrives it now waits 2 to 15 s between tries, for a
+  minute in all. A retry nobody asked for by seeking is no longer reported as `isSeeking`.
+
+- **The software path asks a lost source again while it still has film to play (AE#1497, reported and measured by
+  @samimt55).** After a failed read it played what it held and then failed, even when the source had been back for half
+  a minute. It now goes back to the last stored keyframe and reads on, every 5 to 30 s until that works or the stored
+  film has run out.
+
 - **`bufferedPosition` follows the read-ahead on VP9 and AV1 in Matroska.** The software path measured these two by packet
   duration, and Matroska writes 16 ms durations over 16/17 ms timestamps at 60 fps, so the position stopped at the first
   1 ms gap and a player saw nothing ahead with 20 s held. Each picture now lasts until the next one, as for H.264 and HEVC.
