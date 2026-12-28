@@ -1420,7 +1420,7 @@ Time lives on `player.clock`, a separate `ObservableObject`, so its ~10 Hz ticks
 
 **Software VOD.** `residentRanges` is where video coverage and the selected audio stream overlap, even if muted. A video-only source needs no audio.
 
-- H.264/HEVC, VC-1 and [WMV1/2](notes/wmv-cache-coverage.md) use verified intervals up to the next frame's PTS. So the final picture, which has no known successor, does not get an invented end.
+- H.264/HEVC, VC-1, VP9, AV1 and [WMV1/2](notes/wmv-cache-coverage.md) use verified intervals up to the next frame's PTS. So the final picture, which has no known successor, does not get an invented end.
 - Ranges are clipped against retained keyframes and discarded packet timestamps. Unknown or invalid coverage stays empty. Metadata limits may leave out old spans, to be safe, instead of claiming packets that no longer exist.
 - AVI MPEG-4 sessions that suppress generated packet PTS can qualify a separate presentation axis for the cache. It comes from the existing MPEG-4 parser and the same decoder's repaired frame timestamps. The packet delivered to the decoder is unchanged. Packets whose ownership is unqualified or ambiguous stay uncovered. Retiring temporary timing pairs does not by itself evict confirmed ranges or retained seek anchors. See the [synthetic reproduction and scope](notes/avi-mpeg4-cache-repro.md).
 - The software sampler builds an immutable snapshot in the background and publishes it on the main actor, including while paused. Cached seeks keep retained spans; a cache miss clears them when the old store is discarded. Seek, replacement and teardown guards reject a late snapshot.

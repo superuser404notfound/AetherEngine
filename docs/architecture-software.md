@@ -863,7 +863,7 @@ The host uses the existing `forwardBufferSegments` clamp and the native session 
 The cache frontier is how far ahead of the playhead the cache provably holds playable media. It is the intersection of the selected audio and video presentation coverage that contains the playhead.
 
 - Unknown intervals stay unknown. Byte counts are never turned into guessed seconds.
-- H.264 and HEVC use a bounded presentation reorder queue and confirmed successor timestamps. Why: a VFR packet's decode duration can be shorter than the picture's real display time, and a container that rounds durations down (41 ms against 41/42 ms deltas at 23.976 fps) would otherwise split the coverage at every frame (#613).
+- H.264 and HEVC use a bounded presentation reorder queue and confirmed successor timestamps. Why: a VFR packet's decode duration can be shorter than the picture's real display time, and a container that rounds durations down (41 ms against 41/42 ms deltas at 23.976 fps) would otherwise split the coverage at every frame (#613). VP9 and AV1 confirm each picture with the next one: their packets come in presentation order, a hidden reference inside the packet of the picture shown with it.
 - Larger discontinuities, and invalid or unexpectedly late timestamps, invalidate or split coverage.
 - Other codecs keep strict packet-duration coverage.
 - Coverage keeps its history behind the playhead for cached backward seeks, up to 4096 ranges per stream. When full, it forgets the ranges entirely behind the playhead rather than stop describing new packets.

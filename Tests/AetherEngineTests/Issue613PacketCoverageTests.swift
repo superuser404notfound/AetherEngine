@@ -37,7 +37,7 @@ struct Issue613PacketCoverageTests {
 
     private func makeReadAhead(
         root: URL, reorderDepth: Int?, forwardSeconds: Double, rangeCap: Int = 4096,
-        pts: @escaping @Sendable (Int) -> Int64
+        duration: Int64 = 41, pts: @escaping @Sendable (Int) -> Int64
     ) throws -> SoftwarePacketReadAhead {
         let counter = Counter()
         let fifo = try SoftwarePacketDiskFIFO(chunkTargetBytes: 64 * 1024, parentDirectory: root)
@@ -45,7 +45,7 @@ struct Issue613PacketCoverageTests {
             video: .init(index: 0, numerator: 1, denominator: Self.tickRate), audio: nil,
             byteBudget: 50_000_000, forwardSeconds: forwardSeconds, initialSourceClock: 0,
             fifo: fifo, videoReorderDepth: reorderDepth, coverageRangeCap: rangeCap
-        ) { _ in Self.packet(pts: pts(counter.next() - 1)) }
+        ) { _ in Self.packet(pts: pts(counter.next() - 1), duration: duration) }
     }
 
     private func withRoot<T>(_ body: (URL) throws -> T) throws -> T {
@@ -70,7 +70,7 @@ struct Issue613PacketCoverageTests {
 
     /// The bound that lets HEVC in: FFmpeg rejects more than 15 reorder pictures, inside the
     /// 32-timestamp queue. Codecs without an established bound keep the strict model.
-    @Test("H.264, HEVC and VC-1 take the successor model, other codecs keep the duration model")
+    @Test("H.264, HEVC and VC-1 take the full reorder queue, MPEG-2 and WMV3 keep the duration model")
     func reorderDepthByCodec() {
         #expect(SoftwarePlaybackHost.presentationReorderDepth(
             codecID: AV_CODEC_ID_H264.rawValue) == 32)
@@ -78,8 +78,26 @@ struct Issue613PacketCoverageTests {
             codecID: AV_CODEC_ID_HEVC.rawValue) == 32)
         #expect(SoftwarePlaybackHost.presentationReorderDepth(
             codecID: AV_CODEC_ID_VC1.rawValue) == 32)
-        for other in [AV_CODEC_ID_AV1, AV_CODEC_ID_VP9, AV_CODEC_ID_MPEG2VIDEO, AV_CODEC_ID_WMV3] {
+        for other in [AV_CODEC_ID_MPEG2VIDEO, AV_CODEC_ID_WMV3] {
             #expect(SoftwarePlaybackHost.presentationReorderDepth(codecID: other.rawValue) == nil)
+        }
+    }
+
+    /// 60 fps in Matroska: timestamps 0, 17, 33, 50 ms and every duration 16 ms.
+    @Test("VP9 and AV1 at 60 fps report what the read-ahead holds",
+          arguments: [AV_CODEC_ID_VP9.rawValue, AV_CODEC_ID_AV1.rawValue])
+    func roundedSixtyFramesStayOneIsland(codecID: UInt32) throws {
+        let depth = try #require(SoftwarePlaybackHost.presentationReorderDepth(codecID: codecID))
+        #expect(depth == 1)
+        try withRoot { root in
+            let source = try makeReadAhead(root: root, reorderDepth: depth, forwardSeconds: 10, duration: 16) {
+                Int64((Double($0) * 1000 / 60).rounded())
+            }
+            source.start()
+            waitForPark(source)
+            let frontier = source.snapshot.frontier
+            source.close()
+            #expect((frontier ?? 0) > 9.5)
         }
     }
 
