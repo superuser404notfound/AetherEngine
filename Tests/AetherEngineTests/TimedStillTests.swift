@@ -111,8 +111,6 @@ struct TimedStillTests {
         await extractor.shutdown()
     }
 
-    /// AVI and VFW Matroska keyframes arrive without a presentation time. Playback takes the decoder's
-    /// own placement for those, and so does a still.
     @Test("a still cancelled while its picture waits for the main actor is not delivered")
     func cancelledBeforeDelivery() async throws {
         let data = try #require(GreyStepsFixture.matroska[0])
@@ -122,6 +120,8 @@ struct TimedStillTests {
                               options: LoadOptions(autoplay: false))
         let gate = StillGateReader(data: data)
         let extractor = try #require(engine.makeFrameExtractor(reader: gate, formatHint: "matroska"))
+        // The session's own sampler could report playback short of data and make the still stand back.
+        engine.liveTelemetrySampler?.stop()
         for _ in 0..<FrameExtractor.yieldHealthyTicksRequired { engine.extractorYieldState.recordTick(healthy: true) }
         gate.arm()
         let pending = Task { @MainActor in await engine.timedStill(atSeconds: 5, from: extractor, maxWidth: 64) }
@@ -146,6 +146,8 @@ struct TimedStillTests {
         await extractor.shutdown()
     }
 
+    /// AVI and VFW Matroska keyframes arrive without a presentation time. Playback takes the decoder's
+    /// own placement for those, and so does a still.
     @Test("a keyframe the container stamps no presentation time on is timed the way playback times it")
     func containerWithoutPresentationTimes() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("grey-steps-\(UUID().uuidString).avi")
