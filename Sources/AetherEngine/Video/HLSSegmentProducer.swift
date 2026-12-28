@@ -4856,9 +4856,16 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         videoShiftPts = newShift
                         noCutWatchdog?.noteVideoSeam()
                         audioFollowSeamSinceBound = true
-                        audioBoundBehindClockStep = true
-                        chosenAudio.noteStep()
-                        if !sourceAnnouncesDiscontinuities {
+                        // libavformat ending its 33-bit wrap correction is no step of the source: what plays before it plays
+                        // on behind it, and a stream that pauses across it is still only pausing.
+                        let stepSeconds = abs(Double(jumpTicks % Self.mpegTSWrapTicks) * sourceVideoTbSeconds)
+                        let wrapSeconds = Double(Self.mpegTSWrapTicks) * sourceVideoTbSeconds
+                        let isSourceStep = min(stepSeconds, wrapSeconds - stepSeconds) >= 1
+                        if isSourceStep {
+                            audioBoundBehindClockStep = true
+                            chosenAudio.noteStep()
+                        }
+                        if isSourceStep, !sourceAnnouncesDiscontinuities {
                             // A pause of the bound stream before the step says nothing about what comes behind it.
                             audioFollowVideoTicksSinceBound = 0
                             audioPacketsSinceBoundLast = 0

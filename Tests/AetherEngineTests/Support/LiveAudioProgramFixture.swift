@@ -5,8 +5,10 @@ import Foundation
 /// starts at 1.4 s, so one behind the other is a clock restart.
 enum LiveAudioProgramFixture {
     /// `mark` is written into the access unit delimiters. It leaves the picture as it is and makes its bytes differ
-    /// from the other programs, or the source would seem to repeat itself. `silent` leaves a stream out for a while.
-    static func program(audio: [Int], mark: UInt8, silent: (pid: Int, from: Double, to: Double)? = nil) throws -> [UInt8] {
+    /// from the other programs, or the source would seem to repeat itself. `silent` leaves a stream out for a while,
+    /// and `later` moves the whole clock ahead by so many seconds.
+    static func program(audio: [Int], mark: UInt8, silent: (pid: Int, from: Double, to: Double)? = nil,
+                        later: Int = 0) throws -> [UInt8] {
         let source = [UInt8](try LongGOPTransportStreamFixture.data())
         var out: [UInt8] = []
         var seconds = 0.0
@@ -14,6 +16,7 @@ enum LiveAudioProgramFixture {
             var packet = Array(source[at..<(at + 188)])
             let pid = Int(packet[1] & 0x1F) << 8 | Int(packet[2])
             let payload = 4 + (packet[3] & 0x20 != 0 ? 1 + Int(packet[4]) : 0)
+            if later > 0 { move(&packet, payload: payload, isMedia: pid == 256 || pid == 257, by: Int64(later) * 90_000) }
             switch pid {
             case 256:
                 if packet[1] & 0x40 != 0 {
@@ -36,6 +39,26 @@ enum LiveAudioProgramFixture {
             }
         }
         return out
+    }
+
+    private static func move(_ packet: inout [UInt8], payload: Int, isMedia: Bool, by ticks: Int64) {
+        if packet[3] & 0x20 != 0, packet[4] >= 7, packet[5] & 0x10 != 0 {
+            let base = packet[6..<10].reduce(Int64(0)) { $0 << 8 | Int64($1) } << 1 | Int64(packet[10] >> 7)
+            let moved = base + ticks
+            for k in 0..<4 { packet[6 + k] = UInt8(truncatingIfNeeded: moved >> Int64(25 - 8 * k)) }
+            packet[10] = packet[10] & 0x7F | UInt8(moved & 1) << 7
+        }
+        guard isMedia, packet[1] & 0x40 != 0 else { return }
+        let stamps = packet[payload + 7] >> 6
+        for at in stamps == 3 ? [payload + 9, payload + 14] : stamps == 2 ? [payload + 9] : [] {
+            let p = packet[at..<(at + 5)].map(Int64.init)
+            let moved = ((p[0] >> 1 & 7) << 30 | p[1] << 22 | (p[2] >> 1) << 15 | p[3] << 7 | p[4] >> 1) + ticks
+            packet[at] = packet[at] & 0xF1 | UInt8(moved >> 30 & 7) << 1
+            packet[at + 1] = UInt8(moved >> 22 & 0xFF)
+            packet[at + 2] = UInt8(moved >> 15 & 0x7F) << 1 | 1
+            packet[at + 3] = UInt8(moved >> 7 & 0xFF)
+            packet[at + 4] = UInt8(moved & 0x7F) << 1 | 1
+        }
     }
 
     private static func table(_ packet: [UInt8], section: Int, audio: [Int], version: UInt8) -> [UInt8] {

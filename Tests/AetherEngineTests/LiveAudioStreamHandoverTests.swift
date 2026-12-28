@@ -129,6 +129,15 @@ struct LiveAudioStreamHandoverTests {
         #expect(try await moves(over: source).moves.isEmpty)
     }
 
+    @Test("a pause across the end of libavformat's wrap correction keeps the native track")
+    func pauseAcrossTheEndOfTheWrapCorrection() async throws {
+        // The session opens at 66.4 s, so libavformat lifts the program behind it, which starts at 1.4 s, by one 33-bit
+        // wrap, and takes that back at 6.4 s. The chosen stream follows the restart and pauses from 5 s to 20 s.
+        let source = try LiveAudioProgramFixture.program(audio: [257, 258], mark: 0x10, later: 65)
+            + LiveAudioProgramFixture.program(audio: [257, 258], mark: 0x30, silent: (258, 5, 20))
+        #expect(try await moves(over: source).moves.isEmpty)
+    }
+
     @Test("a producer that replaces another one knows that the chosen stream is behind a clock step")
     func stepIsCarriedOver() {
         let state = LiveChosenAudioState()
