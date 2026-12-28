@@ -242,7 +242,8 @@ enum VideoRoutingPolicy {
 
     /// Whether the native path puts H.264 High 4:2:2 / High 4:4:4 on screen in time. Measured false on an
     /// Apple TV 4K (A10X), although VideoToolbox builds a hardware session for the config record. Only tvOS
-    /// is ruled out; every other platform keeps the probe's answer, which is what the gate asked before.
+    /// is ruled out for both; iOS is ruled out for 4:4:4 alone (`nativeRenders444H264`). Everything else
+    /// keeps the probe's answer.
     #if os(tvOS)
     static let nativeRendersNon420H264 = false
     #else
