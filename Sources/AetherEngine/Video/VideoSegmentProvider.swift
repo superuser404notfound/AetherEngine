@@ -2370,8 +2370,12 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// `isSeeking` up the whole time (device run, both restarts after a seek back). A scrub asks for a
     /// segment away from the last request. Two ahead still continues the run, since AVPlayer can have
     /// two requests out.
-    static func requestContinuesRun(index: Int, previous: Int) -> Bool {
-        index > previous && index - previous <= 2
+    ///
+    /// The same segment again is the player's retry after a serve that ran out of time, not a jump (AE#1496). It is
+    /// whatever the first request for it was, `continuedBefore`.
+    static func requestContinuesRun(index: Int, previous: Int, continuedBefore: Bool = false) -> Bool {
+        if index == previous { return continuedBefore }
+        return index > previous && index - previous <= 2
     }
 
     private let requestRunLock = NSLock()
@@ -2385,7 +2389,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     private func noteRequest(_ index: Int) {
         requestRunLock.lock()
         defer { requestRunLock.unlock() }
-        if let last = lastRequestIndex, Self.requestContinuesRun(index: index, previous: last) {
+        if let last = lastRequestIndex, Self.requestContinuesRun(
+            index: index, previous: last, continuedBefore: continuingRequests.contains(index)) {
             // Bounded: only the requests still waiting on a restart decision matter.
             if continuingRequests.count > 32 { continuingRequests.removeAll() }
             continuingRequests.insert(index)

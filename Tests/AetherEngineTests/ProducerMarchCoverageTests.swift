@@ -142,5 +142,7 @@ struct ProducerMarchCoverageTests {
         #expect(!VideoSegmentProvider.requestContinuesRun(index: 35, previous: 32))
         #expect(!VideoSegmentProvider.requestContinuesRun(index: 32, previous: 32))
         #expect(!VideoSegmentProvider.requestContinuesRun(index: 15, previous: 136))
+        // A retry of the same segment stays what its first request was.
+        #expect(VideoSegmentProvider.requestContinuesRun(index: 32, previous: 32, continuedBefore: true))
     }
 }
