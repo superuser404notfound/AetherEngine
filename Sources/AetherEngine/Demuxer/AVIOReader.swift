@@ -154,6 +154,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     }
     var position: Int64 = 0
     private var fileSize: Int64 = -1
+    var onReadFailed: (() -> Void)?
 
     /// Typed source-fetch network phase, pushed on every stall/reconnect/recovery transition (#85).
     /// Mirrors `HLSVideoEngine.onSeekStateChanged`. `@Sendable`: invoked from the demux thread, the
@@ -2948,7 +2949,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     func read(into buf: UnsafeMutablePointer<UInt8>, size: Int32) -> Int32 {
         guard !isClosed else { return -1 }
         if isReadInterrupted { return FFmpegErr.exit }
-        if readDeadlinePassedOrAborted { readDeadlineFired = true; return -1 }
+        if readDeadlinePassedOrAborted { readDeadlineFired = true; onReadFailed?(); return -1 }
         guard var allowed = readByteBudget.allowance(size) else { return -1 }
         if liveBodyTypeIsPending { allowed = min(allowed, 8) }
         if liveBodyIsMP4 {
@@ -2975,6 +2976,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
             sourceByteStore?.noteReadPosition(storeReaderID, offset: position)
             applyThrottle(deliveredBytes: Int(n))
         }
+        if n < 0, n != FFmpegErr.eof, n != FFmpegErr.exit { onReadFailed?() }
         readByteBudget.consumed(n)
         return n
     }
@@ -8012,6 +8014,16 @@ enum AVIOReaderError: Error, Equatable, CustomStringConvertible, LocalizedError 
     /// Shared source bytes: a side reader of a session whose origin takes one request by
     /// contract (`heldSourceConnection`, `sequentialOrigin`) needed bytes the store does not hold.
     case sideFetchForbidden
+
+    /// Whether the source's bytes did not come, as opposed to bytes this reader does not take.
+    var isReadFailure: Bool {
+        switch self {
+        case .noResponse, .requestTimeout, .httpStatus, .transportSecurityFailed, .originIgnoresFlowControl,
+             .sideFetchForbidden: true
+        case .allocationFailed, .hlsPlaylistOnRawLivePath, .hlsPlaylistOnVODPath, .dashManifest,
+             .discImageMediaType, .originIgnoresRange: false
+        }
+    }
 
     var description: String {
         switch self {

@@ -44,7 +44,7 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   position on the axis `seek(to:)` takes and returns the keyframe still with the decoded frame's own time on that axis.
   An extractor only knows the source's timestamps, so on a file that starts at 60 s a host that passed `currentTime`
   got the wrong picture and could not tell. The answer is a `TimedStill`, so a still that stood back for playback is
-  told from a request that gave no picture. See
+  told from a request that gave no picture, and `sourceReadFailed` tells one whose bytes did not come from both. See
   [api.md › Stills on the session's axis](docs/api.md#stills-on-the-sessions-axis).
 - **`makeFrameExtractor(reader:formatHint:)`** builds a session's extractor over a reader the host opened for stills, with
   the session's decryption keys and its place behind playback. The public initializer takes no keys, and a host cannot
@@ -68,6 +68,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   the decoder's placement instead, but `FrameExtractor` did not: a frame-accurate still returned the first keyframe
   after the seek, and `scrubPreviewFrame` on a local file labelled it with the requested time. A frame that
   still carries no time now returns nil there; `scrubThumbnail` shows it as before.
+- **A failed read no longer leaves `FrameExtractor` with half an index.** libavformat reads a Matroska file's Cues once.
+  When that read failed or was cancelled, every later still searched the file for its cluster until the extractor closed.
+  An open that has not given a picture without a failed read is now closed, and the next still reads the file again.
 - **Playback no longer freezes minutes after a long source outage (AE#1494, reported and analysed by @samimt55).** With a
   deep buffer, the native path restarted its producer below the media it still held once the source was back. When it
   reached a segment it had to write again, nobody did, and the item failed about two minutes later. The engine now

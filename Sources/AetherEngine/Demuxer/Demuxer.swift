@@ -739,6 +739,10 @@ public final class Demuxer: @unchecked Sendable {
         didSet { (avioProvider as? AVIOReader)?.onNetworkPhaseChanged = onNetworkPhaseChanged }
     }
 
+    /// `AVIOProvider.onReadFailed` of whatever provider the next `open()` makes. A file libavformat opens
+    /// itself (`readsSourceDirectly`) has no provider and reports nothing here.
+    var onSourceReadFailed: (() -> Void)?
+
     /// Passed to the source reader so a held connection can tell a parked producer from a paused
     /// viewer. Same provider the segment producer reads. `didSet` re-forwards for the same reason
     /// `onNetworkPhaseChanged` does: it may be set before or after `open()`.
@@ -1373,6 +1377,7 @@ public final class Demuxer: @unchecked Sendable {
         if !closedBeforeConnect { avioProvider = provider }
         closeRequestLock.unlock()
         if closedBeforeConnect { throw DemuxerError.openFailed(code: -1) }
+        provider.onReadFailed = onSourceReadFailed
         do {
             try provider.open()
         } catch {

@@ -174,9 +174,9 @@ extension AetherEngine {
     ///
     /// `.yielded` is worth asking again: playback needs the line, a newer request took over, the
     /// caller cancelled, or the session is still loading or was rebuilt meanwhile. `.unavailable` is this request's answer: no
-    /// picture came out, which a failed read can cause as well as the source itself, or the session has
-    /// no fixed relation to the source's timestamps (live, remote HLS played by AVPlayer, a source that
-    /// only reads front to back, audio only, nothing loaded).
+    /// picture came out, or the session has no fixed relation to the source's timestamps (live, remote HLS
+    /// played by AVPlayer, a source that only reads front to back, audio only, nothing loaded). When the
+    /// bytes did not come, `sourceReadFailed` says so, and that one is worth asking again too.
     public func timedStill(atSeconds seconds: Double, from extractor: FrameExtractor,
                            maxWidth: Int = 320) async -> TimedStill {
         guard seconds.isFinite, seconds >= 0 else { return TimedStill(outcome: .unavailable) }
@@ -195,7 +195,7 @@ extension AetherEngine {
         guard !Task.isCancelled, generation == loadGeneration, axis == stillAxis else { return TimedStill(outcome: .yielded) }
         return TimedStill(outcome: still.outcome, actualSeconds: still.actualSeconds.map {
             PresentationAxis.display(sourcePTS: $0, origin: origin)
-        })
+        }, sourceReadFailed: still.sourceReadFailed)
     }
 
     /// How the session's axis relates to the timestamps a second reader of the source decodes.

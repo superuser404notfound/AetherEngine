@@ -3055,7 +3055,8 @@ if let frames {
     switch still.outcome {
     case .image(let image): show(image, at: still.actualSeconds)   // nil: the frame carried no timestamp
     case .yielded: break                                           // ask again later
-    case .unavailable: break                                       // no picture came out this time
+    case .unavailable where still.sourceReadFailed: break          // the bytes did not come: ask again later
+    case .unavailable: break                                       // it was read, and there is no picture
     }
 }
 ```
@@ -3063,7 +3064,9 @@ if let frames {
 - **Why the engine converts.** An extractor only knows the timestamps in the file. A file that starts at 60 s plays from 0. How the two relate depends on the route, and on some they are the same.
 - **`actualSeconds`** is measured from the decoded frame, a cached still included. It is never copied from the request. The keyframe can be seconds away from the target, on either side, so compare the two before you show it.
 - **`.yielded`** also covers a session that is still loading, and one that was rebuilt while the still decoded.
-- **`.unavailable`** answers this one request: no picture came out. A failed open or read ends here too, so it does not prove that the position has no still. It also covers sessions with no fixed relation to the source's timestamps: live, remote HLS played by AVPlayer, a source that only reads front to back, audio only. Nothing is read for those.
+- **`.unavailable`** answers this one request: no picture came out. It also covers sessions with no fixed relation to the source's timestamps: live, remote HLS played by AVPlayer, a source that only reads front to back, audio only. Nothing is read for those.
+- **`sourceReadFailed`** is true when a read failed while the still was made: the source or your reader reported an error, the reader was cancelled, the 8 s the seek and the decode may read for ran out, or an open over the network got no answer. With `.unavailable` it means the bytes did not come, so it does not prove that the position has no still. A picture can carry it too. A local file opened by URL never reports it.
+- **After a failed read** the extractor keeps its open file if that has already given a picture without one. Before that, the failure may have cut the container's index short, so the extractor closes the file, and the next request reads it from the start. Your reader is cancelled and then read again; it is not closed.
 - **The extractor** is one of this session's. After a new `load()`, `selectTitle(id:)` or `selectTitle(playlist:)`, build a new one.
 
 `makeFrameExtractor(reader:formatHint:)` is for a host that serves its own bytes. A still reads one keyframe here and there, so its reader may fetch differently than the playback one, and `makeIndependentReader()` cannot tell the two uses apart.
@@ -4593,7 +4596,7 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 | `DisplayCapabilities`, `StartupProgress`, `SeekEvent`, `PresentationAxisMap`, `NativeVideoFrameTime`, `SoftwareVideoFrameTime`, `SoftwarePiPSource`, `SystemCaptionRequest`, `AetherEngineError`, `HLSIngestError` | Covered in their sections above. |
 | `LiveDVRLimits`, `SoftwareDVRRetentionOptions` | The live DVR lease and the software spool's opt-in bounds; covered in [Live and DVR](#live-and-dvr). |
 | `ScrubFrame` | `image`, `actualSeconds`, `refined`, `validRange`. Returned by `scrubPreviewFrame`. |
-| `TimedStill` | `outcome` (a `StillOutcome`), `actualSeconds`. Returned by `timedStill`. nil `actualSeconds` means there is no image, or its frame carried no timestamp. |
+| `TimedStill` | `outcome` (a `StillOutcome`), `actualSeconds`, `sourceReadFailed`. Returned by `timedStill`. nil `actualSeconds` means there is no image, or its frame carried no timestamp. `sourceReadFailed` tells bytes that did not come from a source with no picture there. |
 | `BoundedStillFrame` | `image`, `actualSeconds`. nil `actualSeconds` means the decoded frame carried no timestamp, so the caller labels the requested time rather than claiming a measured one. |
 | `FontAttachment` | Attached font files for authored ASS rendering: `filename`, `mimeType`, `data`. |
 

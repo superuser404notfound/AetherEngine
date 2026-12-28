@@ -33,6 +33,12 @@ protocol AVIOProvider: AnyObject {
     /// value: matroska can report success on a partial index after a deadline abort.
     var readDeadlineFired: Bool { get }
 
+    /// Called when a read of the source fails: the source or the host's reader reported an error, or the
+    /// deadline passed. Not for the end of the source, a read a reposition replaced, or the byte budget.
+    /// libavformat can carry on after a failed read, so the seek or packet it belonged to need not fail.
+    /// Demux-thread-only, set before `open()`.
+    var onReadFailed: (() -> Void)? { get set }
+
     /// #112 round 9: total byte size of the stream the demuxer sees (Content-Length for HTTP, the
     /// virtual concat length for a disc adapter), nil until/unless known. Backs the byte-estimate
     /// seek fallback when a timestamp seek times out on an index-less container.

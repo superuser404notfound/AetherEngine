@@ -118,6 +118,15 @@ enum DASHSourceError: Error, Equatable, CustomStringConvertible {
     case manifestUnreadable(String)
     case cancelled
 
+    /// Whether the manifest or the media did not come, as opposed to a presentation this reader does not play.
+    var isReadFailure: Bool {
+        switch self {
+        case .representationUnreachable, .manifestUnreadable: true
+        case .notAManifest, .malformedManifest, .manifestTooLarge, .liveManifest, .periodCount, .noPlayableRepresentation,
+             .malformedIndex, .malformedInitialization, .tooManySubsegments, .cancelled: false
+        }
+    }
+
     var description: String {
         switch self {
         case .notAManifest: return "DASH: the body is not an MPD"
