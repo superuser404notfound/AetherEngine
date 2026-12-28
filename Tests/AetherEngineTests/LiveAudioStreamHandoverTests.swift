@@ -140,6 +140,36 @@ struct LiveAudioStreamHandoverTests {
         #expect(late.allSatisfy { abs($0) < 0.024 }, "\(late)")
     }
 
+    @Test("bridged sound keeps its place when the chosen stream returns in the middle of a program", arguments: [257, 258])
+    func bridgedReturnWithoutAStep(late pid: Int) async throws {
+        // The two streams are muxed eight frames apart, so the move leaves a hole or an overlap of that length.
+        let programs = [
+            try LiveAudioProgramFixture.program(audio: [257, 258], mark: 0x10, soundUntil: 32.4),
+            try LiveAudioProgramFixture.program(audio: [257, 258], mark: 0x30, silent: (258, 0, 16), soundUntil: 32.4,
+                                                lag: (pid, 8)),
+        ]
+        let late = try await BridgeClockProbe.drift(over: programs)
+        #expect(late.allSatisfy { abs($0) < 0.024 }, "\(late)")
+    }
+
+    @Test("behind a step back of a few seconds another stream stands in, and in time", arguments: [28, 29, 30])
+    func shortStepBack(later: Int) async throws {
+        // The first program ends at 33.4 s and the next one starts at 1.4 s plus `later`.
+        let ad = try LiveAudioProgramFixture.program(audio: [257], mark: 0x30, later: later)
+        let first = try LiveAudioProgramFixture.program(audio: [257, 258], mark: 0x10, soundUntil: 32.4)
+        let result = try await moves(over: first + ad)
+        #expect(result.moves == [result.first])
+        let late = try await BridgeClockProbe.drift(over: [first, ad])
+        #expect(late.allSatisfy { abs($0) < 0.024 }, "\(late)")
+    }
+
+    @Test("a packet of the old program behind a short step does not count as having followed it")
+    func oldSoundBehindAShortStep() {
+        #expect(HLSSegmentProducer.nextToThePictureSeconds(behindStepOf: 5) == 2.5)
+        #expect(HLSSegmentProducer.nextToThePictureSeconds(behindStepOf: 32) == 10)
+        #expect(HLSSegmentProducer.nextToThePictureSeconds(behindStepOf: .infinity) == 10)
+    }
+
     @Test("a pause across the end of libavformat's wrap correction keeps the native track")
     func pauseAcrossTheEndOfTheWrapCorrection() async throws {
         // The session opens at 66.4 s, so libavformat lifts the program behind it, which starts at 1.4 s, by one 33-bit

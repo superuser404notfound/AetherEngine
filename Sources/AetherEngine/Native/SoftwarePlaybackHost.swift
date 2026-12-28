@@ -934,7 +934,8 @@ final class SoftwarePlaybackHost {
         if liveAudioPositions.count > 6 { liveAudioPositions.removeFirst() }
         var lead = 0.0
         if dvrRing != nil {
-            let stands = liveAudioPositions.count == 6 && abs(position - liveAudioPositions[0]) < 0.5
+            // A viewer's pause is not a clock that waits for sound.
+            let stands = isPlaying && liveAudioPositions.count == 6 && abs(position - liveAudioPositions[0]) < 0.5
             lead = stands ? LiveAudioPresence.standingClockSeconds : LiveAudioPresence.ringLeadSeconds
         }
         let answer = liveAudioPresence.answer(chosen: chosen, at: position, lead: lead) { seconds in

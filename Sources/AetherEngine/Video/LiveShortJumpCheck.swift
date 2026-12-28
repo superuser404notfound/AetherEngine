@@ -34,8 +34,10 @@ struct LiveShortJumpCheck: Sendable {
     /// How far the stream that jumped runs on while the other one says nothing before the wait ends. That one
     /// has stopped, and nothing comes out while the pump reads ahead.
     static let longestWaitSeconds = 2.0
-    /// Packets the pump reads ahead for one decision. Past it the jump is left as it is.
+    /// Packets of the picture and the played sound the pump reads ahead for one decision, and packets of every
+    /// stream. Past either the jump is left as it is.
     static let maximumLookaheadPackets = 512
+    static let maximumPacketsRead = 4096
 
     static func isShortJump(_ seconds: Double) -> Bool {
         seconds >= shortestSeconds && seconds < longestSeconds

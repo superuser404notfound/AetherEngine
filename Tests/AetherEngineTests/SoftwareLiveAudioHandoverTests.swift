@@ -248,6 +248,7 @@ struct SoftwareLiveAudioHandoverTests {
         engine.handleLiveAudioAnswer(.chosen, host: host)
         // This host has no session, so the move fails, and that is remembered.
         await (try #require(engine.audioSelectionTask)).value
+        #expect(engine.liveAudioMoveFailedAt != nil)
         #expect(engine.audioSelectionTask == nil)
         #expect(engine.liveAudioStandInFor == nil)
     }

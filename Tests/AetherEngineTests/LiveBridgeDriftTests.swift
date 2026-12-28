@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import AetherEngine
 
-@Suite("Bridged sound of a live source stays with the picture")
+@Suite("Bridged sound of a live source stays with the picture", .timeLimit(.minutes(3)))
 struct LiveBridgeDriftTests {
     /// The long-GOP fixture with another byte in its access unit delimiters, or the source would seem to repeat itself.
     /// Its sound ends about a second before its picture, so there is a gap for the bridge to jump over.
