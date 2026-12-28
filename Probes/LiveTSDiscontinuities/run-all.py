@@ -24,7 +24,8 @@ What is measured, per run:
     silent    seconds without sound. Native: segments cut without sound, and holes between the sound of
               one segment and the next. Software: seconds in which nothing was queued ahead of the clock.
     av_ms     how far sound and picture were moved apart at the last clock step, in ms (software: the
-              fold offsets; native: the rebase shifts)
+              fold offsets; native: the rebase shifts, and the jumps of a bridge, which moves its own
+              timeline). Sound a bridge is fed twice does not show here; the unit tests cover that.
     track     the audio stream the session's sound comes from at the end
 """
 import argparse
@@ -55,6 +56,7 @@ SEGMENT = re.compile(r"live seg-\d+ finalized: start=([\d.]+)s dur=([\d.]+)s sou
 FOLD = re.compile(r"PTS discontinuity #\d+ \(\w+, ([^)]+)\): .*offset=(-?[\d.]+)s")
 VIDEO_REBASE = re.compile(r"video timeline rebase.*newShift=(-?\d+)")
 AUDIO_REBASE = re.compile(r"audio timeline rebase.*newShift=(-?\d+)|audio rebase corrected to video-derived shift: old=-?\d+ new=(-?\d+)")
+BRIDGE_JUMP = re.compile(r"\[AudioBridge\] live timeline jump: \+([\d.]+)s")
 FOLLOW = re.compile(r"audio follows the source to stream (\d+)|moving to stream (\d+) in place")
 ACTIVE = re.compile(r"^audio tracks: .* active=(\d+)")
 
@@ -74,6 +76,7 @@ def measure(path, picked_track):
     track = str(picked_track)
     software = False
     finished = False
+    jumped = 0.0
     for line in open(path, errors="replace"):
         if "dispatch: codec=" in line:
             software = "native" not in line
@@ -105,6 +108,13 @@ def measure(path, picked_track):
         found = AUDIO_REBASE.search(line)
         if found:
             shifts["audio"] = int(found.group(1) or found.group(2))
+            continue
+        if "[AudioBridge] init:" in line:
+            # A new session with a bridge of its own.
+            shifts, jumped = {}, 0.0
+        found = BRIDGE_JUMP.search(line)
+        if found:
+            jumped += float(found.group(1))
             continue
         found = SEGMENT.search(line)
         if found:
@@ -166,7 +176,7 @@ def measure(path, picked_track):
             apart = abs(offsets["video"] - audio) % (WRAP_TICKS / 90000.0)
             m["av_ms"] = min(apart, WRAP_TICKS / 90000.0 - apart) * 1000
     elif "video" in shifts and "audio" in shifts:
-        apart = abs(shifts["video"] - shifts["audio"]) % WRAP_TICKS
+        apart = abs(shifts["audio"] - shifts["video"] - round(jumped * 90000)) % WRAP_TICKS
         m["av_ms"] = min(apart, WRAP_TICKS - apart) / 90.0
     m["track"] = track
     return m
