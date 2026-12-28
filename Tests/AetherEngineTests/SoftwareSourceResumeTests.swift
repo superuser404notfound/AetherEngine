@@ -19,10 +19,11 @@ struct SoftwareSourceResumeTests {
         }
     }
 
-    private static func packet(_ stream: Int32, pts: Int64, dts: Int64, position: Int64, key: Bool) -> SoftwareStoredPacket {
+    private static func packet(_ stream: Int32, pts: Int64, dts: Int64, position: Int64, key: Bool,
+                               mark: UInt8 = 0) -> SoftwareStoredPacket {
         SoftwareStoredPacket(pts: pts, dts: dts, duration: stream == 0 ? 40 : 20, position: position,
                              streamIndex: stream, flags: key ? 1 : 0, timeBaseNumerator: 1,
-                             timeBaseDenominator: 1000, bytes: Data([UInt8(truncatingIfNeeded: position / 500)]),
+                             timeBaseDenominator: 1000, bytes: Data([UInt8(truncatingIfNeeded: position / 500), mark]),
                              sideData: [])
     }
 
@@ -63,13 +64,14 @@ struct SoftwareSourceResumeTests {
     }
 
     private func readAhead(_ source: Source, resumes: Bool = true) throws -> SoftwarePacketReadAhead {
-        SoftwarePacketReadAhead(
+        let resume: SoftwarePacketReadAhead.ResumeSource = { pts, _ in source.resume(pts) }
+        return SoftwarePacketReadAhead(
             video: .init(index: 0, numerator: 1, denominator: 1000),
             audio: .init(index: 1, numerator: 1, denominator: 1000),
             byteBudget: 8 << 20, forwardSeconds: 600, initialSourceClock: 0,
             fifo: try SoftwarePacketDiskFIFO(chunkTargetBytes: 64 * 1024,
                                              parentDirectory: FileManager.default.temporaryDirectory),
-            resumeSource: resumes ? { pts, _ in source.resume(pts) } : nil,
+            resumeSource: resumes ? resume : nil,
             resumeDelay: { _, _ in 0.02 }
         ) { _ in try source.read() }
     }
@@ -124,6 +126,76 @@ struct SoftwareSourceResumeTests {
         var got = 0
         #expect(throws: SourceLost.self) { while try second.read() != nil { got += 1 } }
         #expect(got == 75)
+    }
+
+    @Test("a landing behind the end is tried again further back", .timeLimit(.minutes(3)))
+    func stepsBackAfterALandingPastTheEnd() async throws {
+        let film = Self.file(pictures: 200)
+        // The first keyframe the seek finds is one the store does not have, as an MPEG-TS search can do.
+        let source = Source(film, failsAt: 455, refusals: 0, landsAt: { $0 > 5_000 ? 480 : 300 })
+        let cache = try readAhead(source)
+        defer { cache.close() }
+        cache.start()
+        var got: [SoftwareStoredPacket] = []
+        try await waitForTries(source, 2)
+        while let packet = try cache.read() { got.append(packet) }
+        #expect(got == film)
+        #expect(source.tryCount == 2)
+    }
+
+    @Test("pictures without a position or a time are repeated and stored like the others",
+          .timeLimit(.minutes(3)), arguments: 58...66)
+    func unplacedPictures(failsAt: Int) async throws {
+        // Every second picture shares the PES of the one before it.
+        var film = Self.file(pictures: 60).filter { $0.streamIndex == 0 }
+        film = film.enumerated().flatMap { i, picture in
+            [picture, Self.packet(0, pts: .min, dts: .min, position: -1, key: false, mark: UInt8(i))]
+        }
+        let source = Source(film, failsAt: failsAt, refusals: 0)
+        let cache = try readAhead(source)
+        defer { cache.close() }
+        cache.start()
+        try await waitForTries(source, 1)
+        var got: [SoftwareStoredPacket] = []
+        while let packet = try cache.read() { got.append(packet) }
+        #expect(got == film)
+    }
+
+    @Test("the source is asked for a place before the stored sound", .timeLimit(.minutes(3)))
+    func aimsBeforeTheSound() {
+        var resume = SoftwareSourceResume(video: .init(index: 0, numerator: 1, denominator: 1000),
+                                          audio: .init(index: 1, numerator: 1, denominator: 48_000))
+        #expect(resume.aimPTS == nil)
+        resume.noteStored(Self.packet(0, pts: 10_500, dts: 10_500, position: 1, key: true), epoch: 0)
+        #expect(resume.aimPTS == 10_500)
+        resume.noteStored(Self.packet(1, pts: 480_000, dts: 480_000, position: 0, key: true), epoch: 0)
+        #expect(resume.aimPTS == 10_000)
+        // Sound that ended long ago does not pull the seek back to it.
+        resume.noteStored(Self.packet(0, pts: 60_000, dts: 60_000, position: 2, key: true), epoch: 0)
+        #expect(resume.aimPTS == 60_000)
+    }
+
+    @Test("two subtitles of the same time are told apart by their place", .timeLimit(.minutes(3)))
+    func subtitlesOfOneTime() {
+        var resume = SoftwareSourceResume(video: .init(index: 0, numerator: 1, denominator: 1000), audio: nil)
+        let first = Self.packet(2, pts: 900, dts: 900, position: 100, key: true)
+        resume.noteStored(first, epoch: 0)
+        resume.beginResume()
+        #expect(resume.admit(first, epoch: 0) == .drop)
+        #expect(resume.admit(Self.packet(2, pts: 900, dts: 900, position: 200, key: true), epoch: 0) == .store)
+    }
+
+    @Test("a paused viewer's source is not asked for ever", .timeLimit(.minutes(3)))
+    func triesEnd() async throws {
+        let source = Source(Self.file(pictures: 60), failsAt: 75, refusals: .max)
+        let cache = try readAhead(source)
+        defer { cache.close() }
+        cache.start()
+        try await waitForTries(source, SoftwareSourceResume.maximumTries)
+        var got = 0
+        #expect(throws: SourceLost.self) { while try cache.read() != nil { got += 1 } }
+        #expect(got == 75)
+        #expect(source.tryCount == SoftwareSourceResume.maximumTries)
     }
 
     @Test("tries come close together once little is stored", .timeLimit(.minutes(3)))

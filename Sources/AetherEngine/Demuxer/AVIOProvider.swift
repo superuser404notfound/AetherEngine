@@ -82,6 +82,10 @@ protocol AVIOProvider: AnyObject {
     /// that needs the network is where playback continues, not index work that returns. Default no-op.
     func notePlaybackRepositioned()
 
+    /// AE#1497: the caller goes on after a failed read, so what the reader has spent on reconnects no longer
+    /// counts. A seek alone does not do that while its target is still in memory. Demux-thread-only, default no-op.
+    func startNewReadLineage()
+
     /// Measured throughput of recent source reads in bytes per second, or 0 when unavailable.
     var measuredBytesPerSecond: Double { get }
 
@@ -101,6 +105,7 @@ extension AVIOProvider {
     func beginIndexPass() {}
     func endIndexPass() {}
     func notePlaybackRepositioned() {}
+    func startNewReadLineage() {}
     var currentSourceOffset: Int64? { nil }
     var sourceSurvivesReopen: Bool { false }
     var measuredBytesPerSecond: Double { 0 }

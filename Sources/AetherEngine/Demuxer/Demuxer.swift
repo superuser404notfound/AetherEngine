@@ -4393,13 +4393,15 @@ public final class Demuxer: @unchecked Sendable {
     /// to the target (the transcode route). False where only a forward landing exists: a segmented
     /// reader and a disc reposition by their own maps, so the caller falls back to those.
     /// `isCurrent` is asked under the access lock, so a caller whose turn has passed moves nothing.
+    /// `asksSourceAnew` gives a reader that has given up its reconnect ladder back (AE#1497).
     func seek(toKeyframeBefore timestamp: Int64, streamIndex: Int32, timeBase: AVRational,
-              isCurrent: () -> Bool = { true }) -> Bool {
+              asksSourceAnew: Bool = false, isCurrent: () -> Bool = { true }) -> Bool {
         accessLock.lock()
         defer { accessLock.unlock() }
         guard isCurrent(), let ctx = formatContext, timeSeekableReader == nil, !isDiscSource,
               streamIndex >= 0, streamIndex < Int32(ctx.pointee.nb_streams),
               timeBase.num > 0, timeBase.den > 0 else { return false }
+        if asksSourceAnew { avioProvider?.startNewReadLineage() }
         let margin = Int64(Self.keyframeBeforeMarginSeconds * Double(timeBase.den) / Double(timeBase.num))
         let aim = timestamp &- margin
         noteCompositionRepairSeekLocked()

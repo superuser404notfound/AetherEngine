@@ -188,7 +188,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         self.forwardOnly = forwardOnly
         self.resumeSource = forwardOnly ? nil : resumeSource
         self.resumeDelay = resumeDelay
-        self.resume = SoftwareSourceResume(videoIndex: video.index)
+        self.resume = SoftwareSourceResume(video: video, audio: audio)
         self.anchorsOnLastKeyframe = anchorsOnLastKeyframe
         self.video = video
         self.audio = audio
@@ -789,24 +789,25 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
     /// stored to play meanwhile, the failure was not the source's, or its keys are missing.
     private func secondsUntilResumeLocked() -> TimeInterval? {
         guard resumeSource != nil, let failure, failureOrigin == .sourceRead, let failedAt,
-              !sourceRepositioning, count > 0, resume.keyframePTS != nil,
+              !sourceRepositioning, count > 0, resume.aimPTS != nil,
+              resumeAttempts < SoftwareSourceResume.maximumTries,
               PlaybackErrorKind.decryptionKind(of: failure) == nil else { return nil }
         let passed = Double(DispatchTime.now().uptimeNanoseconds - failedAt.uptimeNanoseconds) / 1_000_000_000
         return resumeDelay(resumeAttempts, reservoirSecondsLocked()) - passed
     }
 
     /// One more try at a source whose read failed (AE#1497). The packets stored so far keep playing.
-    /// The seek clears the reader's spent reconnect count, so the reads after it get a new ladder, and a
+    /// The reader starts its reconnect ladder anew for it, and a
     /// consumer that runs dry meanwhile waits for it like in any other outage.
     private func resumeRead(after error: Error, attempt: Int, stored: Double?, token: UInt64) {
-        guard let resumeSource, let keyframePTS = resume.keyframePTS else { return }
+        guard let resumeSource, let aim = resume.aimPTS else { return }
         let isCurrent: @Sendable () -> Bool = { [self] in
             condition.lock(); defer { condition.unlock() }
             return token == sourceEpoch && !closed && !sourceRepositioning
         }
         EngineLog.emit("[SWCache] source read failed, asking again (try \(attempt), "
                        + "\(stored.map { String(format: "%.1f", $0) } ?? "?")s stored)", category: .swPlayback)
-        guard resumeSource(keyframePTS, isCurrent) else {
+        guard resumeSource(aim, isCurrent) else {
             recordFailure(error, token: token, origin: .sourceRead)
             return
         }

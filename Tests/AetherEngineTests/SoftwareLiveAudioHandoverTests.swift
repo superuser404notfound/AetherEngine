@@ -240,6 +240,7 @@ struct SoftwareLiveAudioHandoverTests {
         let engine = try AetherEngine()
         defer { engine.stop() }
         let host = SoftwarePlaybackHost()
+        engine.softwareHost = host
         host.liveReplayContext.chosenAudioStream = 1
         engine.liveAudioMoveFailedAt = ProcessInfo.processInfo.systemUptime
         engine.handleLiveAudioAnswer(.chosen, host: host)

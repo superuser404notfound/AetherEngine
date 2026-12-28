@@ -83,6 +83,53 @@ struct ErrorEndedReconnectTests {
                 "the failed refill never surfaced as `.reconnecting` to the host")
     }
 
+    /// AE#1497: the read-ahead goes back a little and reads on. The target is still in the window, so the seek opens
+    /// no connection, and the spent streak has to be cleared by the caller.
+    @Test("a reader that has given up asks again after a new lineage, not after a seek alone",
+          .timeLimit(.minutes(3)), arguments: [false, true])
+    func newLineageAsksAgain(startsLineage: Bool) throws {
+        final class Origin: @unchecked Sendable {
+            private let lock = NSLock()
+            private var back = false
+            var isBack: Bool {
+                get { lock.lock(); defer { lock.unlock() }; return back }
+                set { lock.lock(); back = newValue; lock.unlock() }
+            }
+        }
+        let firstRange: Int64 = 512 * 1024
+        let origin = Origin()
+        let serverMaybe = ThrottledOriginServer(
+            totalSize: 64 * 1024 * 1024,
+            respond: { _, offset, _ in
+                origin.isBack || offset < (firstRange - Int64(AVIOReader.rangeCheckBytes)) ? .serve206 : .dropConnection
+            }
+        )
+        let server = try #require(serverMaybe)
+        defer { server.stop() }
+        let reader = AVIOReader(url: URL(string: "http://127.0.0.1:\(server.port)/movie.bin")!,
+                                boundedInitialFetch: firstRange, backoffScale: 0.02)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+        let size = 64 * 1024
+        let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: size)
+        defer { buf.deallocate() }
+        func readOn(upTo limit: Int64) -> Int64 {
+            var got: Int64 = 0
+            while got < limit {
+                let n = reader.read(into: buf, size: Int32(size))
+                if n <= 0 { break }
+                got += Int64(n)
+            }
+            return got
+        }
+        #expect(readOn(upTo: .max) == firstRange)
+        origin.isBack = true
+        if startsLineage { reader.startNewReadLineage() }
+        #expect(reader.seek(offset: firstRange - 128 * 1024, whence: SEEK_SET) >= 0)
+        let got = readOn(upTo: 1024 * 1024)
+        #expect(startsLineage ? got >= 1024 * 1024 : got <= 128 * 1024)
+    }
+
     /// The counterpart the guard must not break: a SINGLE dropped refill connection is a
     /// transient. The first ladder pass sees real progress since the last accounting, keeps
     /// the streak at zero, applies no backoff, and the retry completes the read.

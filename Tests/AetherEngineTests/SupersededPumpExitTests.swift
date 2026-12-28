@@ -103,6 +103,23 @@ struct SupersededPumpExitTests {
         #expect(recorder.seekSignals == 0)
     }
 
+    @Test("a revive that waited does nothing once another producer took over (AE#1496)")
+    func barrenReviveIsDroppedForAReplacement() throws {
+        var codecpar: UnsafeMutablePointer<AVCodecParameters>? = avcodec_parameters_alloc()
+        defer { avcodec_parameters_free(&codecpar) }
+        codecpar!.pointee.codec_id = AV_CODEC_ID_H264
+        codecpar!.pointee.codec_type = AVMEDIA_TYPE_VIDEO
+        let recorder = Recorder()
+        let engine = makeEngine(recorder)
+        let dead = try makeProducer(codecpar: codecpar!)
+        let current = try makeProducer(codecpar: codecpar!)
+        engine.producer = current
+        engine.fireBarrenRevive(deadProducer: dead, sessionEpoch: engine.sessionEpochSnapshot())
+        #expect(!engine.mainDemuxerSuspectDead)
+        #expect(recorder.seekSignals == 0)
+        #expect(engine.producer === current)
+    }
+
     @Test("a replay exit retunes only the current producer, never a superseded channel")
     func replayExitRequiresCurrentProducer() throws {
         var codecpar: UnsafeMutablePointer<AVCodecParameters>? = avcodec_parameters_alloc()

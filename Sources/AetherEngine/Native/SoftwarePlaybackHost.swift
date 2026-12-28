@@ -2421,11 +2421,14 @@ final class SoftwarePlaybackHost {
                     initialSourceClock: initialSourceClock, fifo: fifo,
                     videoReorderDepth: videoReorderDepth, cacheTiming: cacheTiming,
                     anchorsOnLastKeyframe: anchorsOnLastKeyframe,
-                    resumeSource: { keyframePTS, isCurrent in
-                        // That seek aims half a second lower, for another caller. The keyframe itself is stored.
+                    resumeSource: { aim, isCurrent in
+                        // The seek aims half a second below what it is given. In front of the first picture some
+                        // containers find nothing.
                         let margin = (Demuxer.keyframeBeforeMarginSeconds * Double(vtb.den) / Double(vtb.num)).rounded(.up)
-                        return dem.seek(toKeyframeBefore: keyframePTS &+ Int64(margin), streamIndex: video.index,
-                                        timeBase: vtb, isCurrent: isCurrent)
+                        let start = dem.stream(at: video.index)?.pointee.start_time ?? Int64.min
+                        let lowest = (start == Int64.min ? 0 : start) &+ Int64(margin)
+                        return dem.seek(toKeyframeBefore: max(aim, lowest), streamIndex: video.index,
+                                        timeBase: vtb, asksSourceAnew: true, isCurrent: isCurrent)
                     }
                 ) { isCurrent in
                     guard let packet = try dem.readPacket(isCurrent: isCurrent) else { return nil }

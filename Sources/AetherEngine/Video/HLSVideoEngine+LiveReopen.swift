@@ -571,6 +571,8 @@ extension HLSVideoEngine {
             restartLock.lock()
             let verdict = barrenReviveGate.noteDeath(sourceBytes: sourceBytes)
             let tries = barrenReviveGate.attempts
+            // A viewer's seek during the wait restarts the producer too, and must not reuse the dead reader.
+            if case .wait = verdict { mainDemuxerSuspectDead = true }
             restartLock.unlock()
             switch verdict {
             case .ordinary:

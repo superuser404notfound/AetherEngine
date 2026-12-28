@@ -3815,6 +3815,12 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
 
     /// Intentional reconnect for a seek; clears the unproductive streak.
     private func seekReconnect(at offset: Int64) {
+        startNewReadLineage()
+        startPersistentConnection(at: offset, spillWindowToDetour: true)
+    }
+
+    /// AE#1497: see `AVIOProvider`. The streaks of a refusing origin stay, so such a one gets a single request.
+    func startNewReadLineage() {
         unproductiveReconnects = 0
         bytesAtLastReconnect = cumulativeBytesFetched
         // A reposition starts a new lineage: the faulted-refill pacing belongs to the frontier
@@ -3822,7 +3828,6 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         winCond.lock()
         nextFaultedRefillAt = .distantPast
         winCond.unlock()
-        startPersistentConnection(at: offset, spillWindowToDetour: true)
     }
 
     /// Increments the unproductive-reconnect streak (resets if progress exceeded

@@ -142,11 +142,11 @@ struct LiveAudioStreamHandoverTests {
 
     @Test("bridged sound keeps its place when the chosen stream returns in the middle of a program", arguments: [257, 258])
     func bridgedReturnWithoutAStep(late pid: Int) async throws {
-        // The two streams are muxed eight frames apart, so the move leaves a hole or an overlap of that length.
+        // The two streams are muxed three packets of 0.33 s apart, so the move leaves a hole or an overlap of that length.
         let programs = [
             try LiveAudioProgramFixture.program(audio: [257, 258], mark: 0x10, soundUntil: 32.4),
             try LiveAudioProgramFixture.program(audio: [257, 258], mark: 0x30, silent: (258, 0, 16), soundUntil: 32.4,
-                                                lag: (pid, 8)),
+                                                lag: (pid, 3)),
         ]
         let late = try await BridgeClockProbe.drift(over: programs)
         #expect(late.allSatisfy { abs($0) < 0.024 }, "\(late)")
