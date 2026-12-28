@@ -6,9 +6,9 @@ import Foundation
 enum LiveAudioProgramFixture {
     /// `mark` is written into the access unit delimiters. It leaves the picture as it is and makes its bytes differ
     /// from the other programs, or the source would seem to repeat itself. `silent` leaves a stream out for a while,
-    /// and `later` moves the whole clock ahead by so many seconds.
+    /// `later` moves the whole clock ahead by so many seconds, and `soundUntil` ends every sound at a picture's time.
     static func program(audio: [Int], mark: UInt8, silent: (pid: Int, from: Double, to: Double)? = nil,
-                        later: Int = 0) throws -> [UInt8] {
+                        later: Int = 0, soundUntil: Double = .infinity) throws -> [UInt8] {
         let source = [UInt8](try LongGOPTransportStreamFixture.data())
         var out: [UInt8] = []
         var seconds = 0.0
@@ -25,6 +25,7 @@ enum LiveAudioProgramFixture {
                 }
                 for k in payload..<183 where packet[k..<(k + 5)].elementsEqual([0, 0, 0, 1, 9]) { packet[k + 5] = mark }
                 out += packet
+            case 257 where seconds >= soundUntil: break
             case 257:
                 for stream in audio {
                     if let silent, silent.pid == stream, seconds >= silent.from, seconds < silent.to { continue }

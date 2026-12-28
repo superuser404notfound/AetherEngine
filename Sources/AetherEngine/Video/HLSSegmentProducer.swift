@@ -1136,6 +1136,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private var bridgeLeadTicks: Int64 = 0
     /// How long the last audio packet plays, in the audio time base. 0 until one said so.
     private var lastAudioDurationTicks: Int64 = 0
+    /// The track moved to another stream of the same clock: what that one repeats of the sound a bridge was already
+    /// fed is left out. A bridge plays everything it gets, so a repeated piece would push all later sound back.
+    private var skipsBridgedOverlap = false
     /// AE#1109: set once this producer adopted a segment; the first one opened its epoch.
     private var adoptedFirstSegment = false
 
@@ -2546,6 +2549,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         lastGenuineAudioSourceDts = Int64.min
         audioPacketsSinceGenuineDts = 0
         audioFollowCandidate = nil
+        skipsBridgedOverlap = audioConfig?.bridge != nil
         audioPacketsBesideBound.removeAll()
         audioFollowPacketsSinceBound.removeAll()
         audioBoundBehindClockStep = false
@@ -5018,6 +5022,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         )
                         audioShiftPts = newShift
                         lastAudioSourceDts = packet.pointee.dts - 1
+                        // Behind a step nothing is repeated.
+                        skipsBridgedOverlap = false
                     } else if let override_ = pendingAudioShiftOverride {
                         // Video rebase arrived after audio rebased independently; correct toward video-derived value.
                         pendingAudioShiftOverride = nil
@@ -5111,6 +5117,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     guard let tb, tb.num > 0, tb.den > 0 else { return monoGlitchVideoTicks }
                     return Int64(0.5 * Double(tb.den) / Double(tb.num))
                 }()
+                if isAudioPkt, skipsBridgedOverlap, packet.pointee.dts != Int64.min {
+                    let end = SourceTimestampBounds.sum(lastAudioSourceDts, lastAudioDurationTicks)
+                    let early = SourceTimestampBounds.difference(end, packet.pointee.dts)
+                    if lastAudioSourceDts != Int64.min, early > lastAudioDurationTicks / 2, early <= monoGlitchAudioTicks { continue }
+                    skipsBridgedOverlap = false
+                }
                 if isAudioPkt, lastAudioSourceDts != Int64.min,
                    packet.pointee.dts != Int64.min,
                    packet.pointee.dts <= lastAudioSourceDts,

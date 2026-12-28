@@ -129,6 +129,17 @@ struct LiveAudioStreamHandoverTests {
         #expect(try await moves(over: source).moves.isEmpty)
     }
 
+    @Test("ads in a row, each without the chosen stream, do not push bridged sound back")
+    func bridgedSoundAcrossAds() async throws {
+        var programs: [[UInt8]] = []
+        for (k, audio) in [[257, 258], [257], [257, 258], [257], [257, 258]].enumerated() {
+            // The sound of each program ends a second before its picture, so there is a gap for the bridge to jump over.
+            programs.append(try LiveAudioProgramFixture.program(audio: audio, mark: UInt8(k * 2 + 1) << 4, soundUntil: 32.4))
+        }
+        let late = try await BridgeClockProbe.drift(over: programs)
+        #expect(late.allSatisfy { abs($0) < 0.024 }, "\(late)")
+    }
+
     @Test("a pause across the end of libavformat's wrap correction keeps the native track")
     func pauseAcrossTheEndOfTheWrapCorrection() async throws {
         // The session opens at 66.4 s, so libavformat lifts the program behind it, which starts at 1.4 s, by one 33-bit
