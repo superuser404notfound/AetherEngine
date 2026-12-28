@@ -111,6 +111,18 @@ struct ProducerMarchCoverageTests {
         #expect(!provider.takeReadAheadRestart(136), "answers once")
     }
 
+    @Test("AE#1494: a segment the server sends straight from disk continues the run as well")
+    func restartAfterAFastPathHitIsReadAhead() async {
+        let cache = deviceShapedCache()
+        defer { cache.close() }
+        let recorder = Recorder()
+        let provider = makeProvider(cache: cache, recorder: recorder, producerBase: 15)
+        #expect(provider.mediaSegmentURL(at: 135) != nil)
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 136) != nil })
+        #expect(recorder.all == [136])
+        #expect(provider.takeReadAheadRestart(136))
+    }
+
     @Test("AE#1217: a restart for a jump is a scrub")
     func restartForAJumpIsAScrub() async {
         let cache = deviceShapedCache()

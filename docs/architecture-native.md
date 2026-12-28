@@ -374,6 +374,8 @@ The run ends at the first hole or at the first segment that does not count. That
 
 The pump parks only when the run reaches at least 8 segments past its head, or the last plan index (the provider's forward-wait window). When the consumer plays past the run's end, the provider restarts a producer there.
 
+That needs the provider to know where the active producer is. It resets the write front (`resetHighWaterForRestart`) and moves its anchor for every restart it fires. A restart the engine fires itself, such as the revive after a read error or a wedge recovery, does both when it runs (`noteEngineRestart`, `performRestart`, AE#1494). A queued one that a newer seek drops moves nothing. Before that, a revive below a deep band kept the dead producer's front, the evicted segment counted as on its way, and playback froze there with the source healthy.
+
 The park lets go only for a gap in those 8 segments that the consumer has not reached yet. The provider waits on the active producer for an index that close to its restart point instead of restarting, so nobody else would fill it. A gap behind the consumer is an eviction behind the playhead, and cutting there would pull the band through a second time.
 
 The reader's open window still drains after the pump parks, a few MB in the measurements. On a 597 MB file resumed at 300 s and rewound to 0, the source traffic after the seek fell from 569 MB to 301 MB, and the 0 to 300 s stretch that had never been fetched is about 298 MB of that.

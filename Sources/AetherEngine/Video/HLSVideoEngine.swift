@@ -156,6 +156,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var provider: VideoSegmentProvider?
     /// AE#1217: restart targets the provider traced to the player's read-ahead. Guarded by restartLock.
     private var readAheadRestartTargets = Set<Int>()
+    /// Restarts the engine asked for itself, until they run. Guarded by `restartLock`.
+    private var engineRestartTargets = Set<Int>()
     let nativeLiveDVRPolicy = LiveDVRRetentionPolicy() // shared native retention contract; internal for integration witnesses
     private let liveRetentionQueue = DispatchQueue(label: "com.aetherengine.live-retention", qos: .utility)
     private var liveRetentionScheduled = false // restartLock; at most one pending I/O job
@@ -6386,6 +6388,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let readAhead = provider?.takeReadAheadRestart(idx) ?? false
         restartLock.lock()
         if readAhead { readAheadRestartTargets.insert(idx) }
+        if authoritative, !isLiveSession { engineRestartTargets.insert(idx) }
         let shouldRun = restartCoalescer.begin(idx, authoritative: authoritative)
         let seekTime = segmentStartSecondsLocked(idx) // under lock; segmentPlan guarded by restartLock (#38)
         restartLock.unlock()
@@ -6412,6 +6415,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
         publish(idx, seekTime)
         var target = idx
         while true {
+            // AE#1494: only once it runs. A queued one can still be dropped by a newer seek, and the
+            // provider would go on counting from a place no producer ever opened at.
+            restartLock.lock()
+            let engineFired = engineRestartTargets.remove(target) != nil
+            restartLock.unlock()
+            if engineFired { provider?.noteEngineRestart(at: target) }
             performRestart(at: target)
             restartLock.lock()
             let nextTarget = restartCoalescer.next(justRan: target)
@@ -6429,6 +6438,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // scrub to that segment would go unpublished.
         restartLock.lock()
         readAheadRestartTargets.removeAll()
+        engineRestartTargets.removeAll()
         restartLock.unlock()
         if published {
             onSeekStateChanged?(false, nil) // run settled; hand the falling edge to the landing watch (#38)
@@ -6661,6 +6671,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // Re-arm bridge PTS rebase so the encoder timeline starts from the new demuxer cursor.
         ab?.startSegment()
         seekMs = msSince(seekStart)
+
+        // AE#1494: the provider resets this only for the restarts it fires. After a revive the front of
+        // the dead producer stayed, and a hole below it read as something the new one would still write.
+        if !isLiveSession { cache?.resetHighWaterForRestart() }
 
         // Re-validate: a stop() landing during waits bumped sessionEpoch; don't resurrect into a torn-down session.
         restartLock.lock()

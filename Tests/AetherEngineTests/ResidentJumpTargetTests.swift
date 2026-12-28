@@ -131,6 +131,24 @@ struct ResidentJumpTargetTests {
         #expect(recorder.all.isEmpty)
     }
 
+    @Test("AE#1494: a producer re-cutting the target of the jump is left to finish it")
+    func recutOfTheTargetIsKept() async throws {
+        // Playing at 88 inside the band 10...110, then a seek back to 50. Nothing stored since the restart.
+        func restartsAfterTheJump(producerBase: Int, expecting: [Int]) async throws {
+            let cache = cache(band: 10...110, march: 10...10)
+            defer { cache.close() }
+            cache.resetHighWaterForRestart()
+            cache.declareTarget(88)
+            let recorder = Recorder()
+            let provider = makeProvider(cache: cache, recorder: recorder, producerBase: producerBase)
+            #expect(await Self.onOwnThread { provider.mediaSegment(at: 50) != nil })
+            if expecting.isEmpty { try await Task.sleep(nanoseconds: 200_000_000) }
+            try await waitFor { recorder.all == expecting }
+        }
+        try await restartsAfterTheJump(producerBase: 50, expecting: [])
+        try await restartsAfterTheJump(producerBase: 70, expecting: [111])
+    }
+
     @Test("a forward jump onto a band that reaches the end of the title has no gap to fill")
     func bandReachingTheEndKeepsTheProducer() async throws {
         let cache = cache(band: 180...199, march: 15...23)

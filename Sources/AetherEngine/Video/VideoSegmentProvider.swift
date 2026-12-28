@@ -1070,6 +1070,11 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             stateLock.unlock()
         }
     }
+    /// AE#1494: a restart the engine fires itself (a revive, a wedge or seek recovery) moves the anchor
+    /// too. Left at the previous one, a request for that index took the restart it needed for one
+    /// already running and waited out its whole budget.
+    func noteEngineRestart(at index: Int) { lastRestartIndex = index }
+
     private var _lastRestartIndex: Int = 0
     /// The anchor of the last restart that actually ran. A gap restart writes `_lastRestartIndex`
     /// before it is queued; when it is dropped, the anchor goes back to this, never to another
@@ -1950,6 +1955,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             stateLock.unlock()
             return nil
         }
+        // A segment served from disk is part of the player's run too. Without it the restart for the next
+        // one was published as a seek, and a host saw `isSeeking` while the picture played on.
+        noteRequest(index)
         return url
     }
 
@@ -2219,8 +2227,11 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         let marchReaches = base.map {
             Self.producerMarchCovers(index: gap, base: $0, front: activeMarchFront)
         } ?? false
+        // A producer that opened at the target itself and has not stored it yet is re-cutting it for this
+        // very seek (AE#412). Stopped now, the seek would land in the old cut, which cannot start there.
+        let recutsTarget = base == index && cache.highestStoredIndex < index
         // A gap restart already aimed here, queued, running or done, needs no second one.
-        let reachesGap = !finished && (gap == anchor || marchReaches)
+        let reachesGap = !finished && (gap == anchor || marchReaches || recutsTarget)
         guard Self.residentTargetNeedsProducerAtGap(
             gap: gap, segmentCount: currentSegmentCount, producerReachesGap: reachesGap,
             gapFolded: cache.foldCount(gap) > 0
@@ -3021,7 +3032,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         stateLock.unlock()
         if index < anchor {
             // Only when a producer really is at the anchor, or on its way there. The anchor can be a
-            // gap restart still queued, and a restart the engine fired itself does not move it.
+            // gap restart still queued.
             let base = activeProducerBase?()
             let producerAtAnchor = base == anchor
                 || (base == nil && restartActivity?() == true)

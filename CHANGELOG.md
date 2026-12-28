@@ -51,6 +51,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **Playback no longer freezes minutes after a long source outage (AE#1494, reported and analysed by @samimt55).** With a
+  deep buffer, the native path restarted its producer below the media it still held once the source was back. When it
+  reached a segment it had to write again, nobody did, and the item failed about two minutes later. The engine now
+  restarts there. Such a restart also no longer reports `isSeeking` when the player simply read on.
 - **`bufferedPosition` follows the read-ahead on VP9 and AV1 in Matroska.** The software path measured these two by packet
   duration, and Matroska writes 16 ms durations over 16/17 ms timestamps at 60 fps, so the position stopped at the first
   1 ms gap and a player saw nothing ahead with 20 s held. Each picture now lasts until the next one, as for H.264 and HEVC.
