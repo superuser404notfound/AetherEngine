@@ -1696,6 +1696,18 @@ extension AetherEngine {
         }
         try checkLoadCurrent(generation)
         #endif
+        // Handed no open demuxer, the session opens the URL itself. It is installed only once it has started, so a
+        // stop() until then reaches that open through here.
+        let unopenedDemuxer = preopenedDemuxer == nil ? Demuxer() : nil
+        defer { unregisterOpening(unopenedDemuxer) }
+        if let unopenedDemuxer {
+            guard loadGeneration == generation else {
+                session.stop(reason: .sourceChanged)
+                throw CancellationError()
+            }
+            session.unopenedDemuxer = unopenedDemuxer
+            registerOpening(unopenedDemuxer)
+        }
         // session.start() opens its own Demuxer + prewarm seek (~1-3 s on slow CDN); detach so @MainActor doesn't block.
         var playbackURL: URL
         if let resolvePanelRouting {
@@ -3072,14 +3084,20 @@ extension AetherEngine {
         let liveDVRByteBudget = loadedOptions.liveDVRByteBudget
         let handedOffDemuxer = unconsumedDemuxer
         unconsumedDemuxer = nil
+        let unopenedDemuxer = handedOffDemuxer == nil ? Demuxer() : nil
+        defer { unregisterOpening(unopenedDemuxer) }
         do {
+            if let unopenedDemuxer {
+                try checkLoadCurrent(generation)
+                registerOpening(unopenedDemuxer)
+            }
             try await BlockingWork.detached(priority: .userInitiated) {
-                [host, handedOffDemuxer, url, sourceHTTPHeaders, openProfile, isLive, dvrWindowSeconds, networkPhaseSink] in
+                [host, handedOffDemuxer, unopenedDemuxer, url, sourceHTTPHeaders, openProfile, isLive, dvrWindowSeconds, networkPhaseSink] in
                 let dem: Demuxer
                 if let pre = handedOffDemuxer {
                     dem = pre
                 } else {
-                    dem = Demuxer()
+                    dem = unopenedDemuxer ?? Demuxer()
                     try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: openProfile, isLive: isLive)
                 }
                 dem.onNetworkPhaseChanged = networkPhaseSink
@@ -3098,15 +3116,19 @@ extension AetherEngine {
                 )
             }.value
             if loadGeneration != generation {
-                if let dem = host.stopDetachingDemuxer() {
-                    BlockingWork.detached { dem.close() }
+                let dem = host.stopDetachingDemuxer()
+                BlockingWork.detached { [dem, unopenedDemuxer] in
+                    dem?.close()
+                    unopenedDemuxer?.close()
                 }
                 if self.softwareHost === host { self.softwareHost = nil }
                 try checkLoadCurrent(generation)
             }
         } catch {
-            if let dem = host.stopDetachingDemuxer() {
-                BlockingWork.detached { dem.close() }
+            let dem = host.stopDetachingDemuxer()
+            BlockingWork.detached { [dem, unopenedDemuxer] in
+                dem?.close()
+                unopenedDemuxer?.close()
             }
             if self.softwareHost === host { self.softwareHost = nil }
             throw error
@@ -3212,14 +3234,20 @@ extension AetherEngine {
         if loadGeneration == generation { recordStartupCheckpoint(.sessionConstructed) }   // #361
         let handedOffDemuxer = unconsumedDemuxer
         unconsumedDemuxer = nil
+        let unopenedDemuxer = handedOffDemuxer == nil ? Demuxer() : nil
+        defer { unregisterOpening(unopenedDemuxer) }
         do {
+            if let unopenedDemuxer {
+                try checkLoadCurrent(generation)
+                registerOpening(unopenedDemuxer)
+            }
             try await BlockingWork.detached(priority: .userInitiated) {
-                [host, handedOffDemuxer, url, sourceHTTPHeaders, openProfile, networkPhaseSink] in
+                [host, handedOffDemuxer, unopenedDemuxer, url, sourceHTTPHeaders, openProfile, networkPhaseSink] in
                 let dem: Demuxer
                 if let pre = handedOffDemuxer {
                     dem = pre
                 } else {
-                    dem = Demuxer()
+                    dem = unopenedDemuxer ?? Demuxer()
                     try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: openProfile)
                 }
                 dem.onNetworkPhaseChanged = networkPhaseSink
@@ -3231,8 +3259,10 @@ extension AetherEngine {
                 )
             }.value
             if loadGeneration != generation {
-                if let dem = host.stopDetachingDemuxer() {
-                    BlockingWork.detached { dem.close() }
+                let dem = host.stopDetachingDemuxer()
+                BlockingWork.detached { [dem, unopenedDemuxer] in
+                    dem?.close()
+                    unopenedDemuxer?.close()
                 }
                 if self.audioHost === host { self.audioHost = nil }
                 try checkLoadCurrent(generation)
@@ -3240,8 +3270,10 @@ extension AetherEngine {
             // AE#781: a rendered bed or E-AC-3 JOC keeps the HDMI route in Atmos, as under a picture.
             followAtmosOutput()
         } catch {
-            if let dem = host.stopDetachingDemuxer() {
-                BlockingWork.detached { dem.close() }
+            let dem = host.stopDetachingDemuxer()
+            BlockingWork.detached { [dem, unopenedDemuxer] in
+                dem?.close()
+                unopenedDemuxer?.close()
             }
             if self.audioHost === host { self.audioHost = nil }
             throw error
@@ -3612,7 +3644,10 @@ extension AetherEngine {
         stopInternal(resetDisplayCriteria: false,
                      keepNativeHost: !targetSoftwarePath && !mediaServicesWereReset,
                      keepCustomReader: true, keepCurrentItem: keepItem,
-                     keepsStashedSeek: keepsStashedSeek)
+                     keepsStashedSeek: keepsStashedSeek,
+                     // A custom reader is handed to the rebuilt session, so nothing of the old one may still
+                     // read from it, however long that takes.
+                     closesSourceInBackground: !isCustomSource)
         if !titleChanges { (pendingFramePacking, framePackingTitle) = carriedPacking }
         sessionCacheStatusToken &+= 1
         diagnostics.sessionCacheStatus = .inactive
@@ -3636,10 +3671,18 @@ extension AetherEngine {
         transcodeRouteReceiverAtLoad = preservedTranscodeReceiverAtLoad
         airPlayTranscodeRefusalAwaitsLoad = preservedTranscodeRefusalAwaitsLoad
 
+        guard await oldSourcesClosed(generation: gen) else {
+            EngineLog.emit("[AetherEngine] reload superseded while the old source closed; unwinding", category: .engine)
+            return nil
+        }
+
         // Custom sources: no URL to reopen; rebuild on the retained reader. Demuxer opens at byte 0; loadSoftware/loadNative seek to startPosition.
         // Preserve the caller's probe budget (#68) across the reopen so an audio/title switch doesn't re-incur the full find_stream_info cost the caller paid to avoid.
         let reloadProfile = playbackOpenProfile(options: loadedOptions, resumingAt: resumeAt)
         var customPreopened: Demuxer? = nil
+        // Registered until this rebuild returns, so it stays covered while the new session starts on it.
+        var openingDisc: Demuxer?
+        defer { unregisterOpening(openingDisc) }
         if isCustomSource, let reader = customReader {
             let hint = customFormatHint
             do {
@@ -3679,9 +3722,11 @@ extension AetherEngine {
             // silently revert to the main title. Preopen the disc demuxer with the title so the selection
             // survives the reload (#67). Non-disc URL sources keep customPreopened nil and reopen by URL.
             let headers = loadedOptions.httpHeaders
+            let d = Demuxer()
+            openingDisc = d
+            registerOpening(d)
             do {
                 customPreopened = try await BlockingWork.detached(priority: .userInitiated) {
-                    let d = Demuxer()
                     try d.open(url: url, extraHeaders: headers, profile: reloadProfile, selectTitleID: titleToReopen)
                     return d
                 }.value

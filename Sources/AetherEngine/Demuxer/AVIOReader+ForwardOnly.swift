@@ -266,6 +266,7 @@ extension AVIOReader {
             delegateQueue: AVIOReader.makePlaybackDelegateQueue()
         )
         let task = streamSession.dataTask(with: request)
+        delegate.openRequest = openRequests.begin()
 
         // Register before resume so markClosed()/close() can cancel; re-check after.
         streamLock.lock()
@@ -273,6 +274,7 @@ extension AVIOReader {
         streamingTask = task
         streamLock.unlock()
 
+        if isClosed { task.cancel() }   // see `openRequests`
         task.resume()
         if isClosed { task.cancel() }
 
@@ -358,5 +360,6 @@ private final class StreamingDelegate: EngineTLS.TaskDelegate, URLSessionDataDel
         }
         #endif
         onComplete(error)
+        openRequest?.end()
     }
 }

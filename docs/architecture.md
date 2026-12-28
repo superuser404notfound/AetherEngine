@@ -29,6 +29,7 @@ Contents:
 - [Threads and owners](#threads-and-owners)
   - [Byte-reader callback scheduling](#byte-reader-callback-scheduling)
   - [Blocking work and the cooperative pool](#blocking-work-and-the-cooperative-pool)
+  - [Closing the old source before the next open](#closing-the-old-source-before-the-next-open)
   - [Subtitle recognition scheduling](#subtitle-recognition-scheduling)
 - [Dependencies](#dependencies)
 - [Where to read next](#where-to-read-next)
@@ -287,6 +288,41 @@ What stays the same: per-origin caps, FIFO ordering, pacing, cancellation drains
 **Testing it.** `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` narrows the pool to one thread and reproduces pool exhaustion on any Mac. The full suite has to pass under it. How CI found the problem: [measurements.md, Cooperative pool exhaustion on CI](measurements.md#cooperative-pool-exhaustion-on-ci).
 
 **HTTP/1.1 body reads.** Persistent HTTP/1.1 body reads inherit the caller's isolation through the isolated parameter of `PersistentHTTP1Connection.readChunk`. The reason: the framing can own a mutable chunked-body decoder, and only one consumer may use it. So a read from a cancellation handler must not send that state to another executor. Cancellation still abandons the body through its existing drain-or-close path.
+
+### Closing the old source before the next open
+
+**Rule:** a load opens its source only after the main source of every session the engine had before is closed. A tuner or an IPTV plan with one allowed connection refuses the second one.
+
+A close waits for the read it interrupts, so it can take a while. Where it runs depends on who ends the session:
+
+| What ends the session | Software and audio-only route | Native route |
+| --- | --- | --- |
+| A `load()` that replaces it, or a rebuild by URL | in the background | in the background |
+| `stop()`, a background teardown, a load cancelled by its caller | on the main actor, that session's source is closed when the call returns, its cancelled request may end a moment later | in the background |
+| A rebuild on a custom reader, or a load of the reader that is already playing | on the main actor, because the same reader is opened again | in the background |
+
+A custom reader closes after the demuxer that reads from it on the software and audio-only route, on the same thread. On the native route its `close()` always comes on the main actor, usually before the demuxer's: it ends the read the session may be parked in. A custom reader that is replaced while its source is still opening closes on the main actor on every route.
+
+`SourceCloseGate` holds the closes that are still running, one gate per engine. The next load waits for them without holding the main actor, right before its first request.
+
+- **Closed means every request has ended.** `close()` only asks URLSession to cancel, and the end comes later on another thread. So an HTTP source, and the engine's live playlist reader, count as closed once URLSession has reported the end of every request they started (`OpenRequests`). What the server makes of it is out of reach: one that needs a moment to notice that its client has left can still refuse the next request.
+- **A source that was still opening counts too.** Its superseded load closes it on the way out, and the newer load waits for that. The same goes for a native session that was reopening its source: the reopen closes the connection it was bringing up. And for a load or a rebuild that opens its URL itself, because its probe failed or a rebuild has none (`openingDemuxers`).
+- **`stop()` then `load()`** waits the same way for whatever an earlier zap or the native route left closing. `stop()` itself does not wait for those: right after a zap it can return while the channel before is still closing.
+- **A superseded load** that waits here ends at once with `CancellationError`.
+- **A close that hangs** is waited for at most 5 s, counted from its start. Device sleep does not count, but time the app is suspended on a device that stays awake does. The engine then logs it and opens anyway, and no later load waits for it. A normal close takes milliseconds, and the longest wait inside a teardown is the 3 s a producer gets to finish. So a native zap away from a stuck producer can wait about 3 s.
+
+**Not covered.** Only a session's main source (with its separate audio source, if it has one) is waited for. These close on their own:
+
+- the source of a preloaded next item (`preloadNext`), which needs a second connection to exist at all
+- side connections: scrub frame extractors, the subtitle prefetch, the I-frame side reader, the source prewarm
+- a load that reroutes itself, between its probe and the route it moves to
+- sources AVPlayer opens itself: `nativeRemoteHLS` and audio it decodes
+- another `AetherEngine` instance in the same app: each waits for its own sources only
+- the last request of other readers. A custom `IOReader`, a disc image over HTTP, DASH and an on-demand HLS playlist count as closed when their `close()` returns
+
+A parked session holds files and no connection.
+
+**Log lines.** Each ended session writes `teardown: main actor held N ms (route=…, final=…)`, and a load that had to wait writes `load waited N ms`. Numbers: [measurements.md, Main-actor time of a teardown](measurements.md#main-actor-time-of-a-teardown).
 
 ### Subtitle recognition scheduling
 

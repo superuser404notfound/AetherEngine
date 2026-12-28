@@ -3715,9 +3715,23 @@ public final class AetherEngine: ObservableObject {
     /// never has. Unset in shipping builds.
     nonisolated(unsafe) static var forceAirPlayTranscodeRouteForTesting = false
 
+    /// The old sources still closing in the background. The next open waits for them.
+    var sourceCloses = SourceCloseGate()
+
     /// In-flight probe demuxer. Registered before the detached open so stopInternal can markClosed() it:
     /// without this, player dismissal/channel zapping left the probe reconnecting through subsequent sessions.
     private(set) var inFlightProbeDemuxer: Demuxer?
+    /// The demuxers of loads and rebuilds under way that no installed session or host closes yet. Registered before
+    /// their open, so `stopInternal` can abort it and the next open waits for them.
+    private(set) var openingDemuxers: [Demuxer] = []
+
+    func registerOpening(_ demuxer: Demuxer) {
+        openingDemuxers.append(demuxer)
+        probeCreatedForTesting?(demuxer)
+    }
+
+    func unregisterOpening(_ demuxer: Demuxer?) { openingDemuxers.removeAll { $0 === demuxer } }
+
     /// Test seam: suspends `awaitAudioSessionCategoryConfigured()` so tests can deterministically
     /// exercise startup probe overlap and early supersession on every platform.
     var audioSessionCategoryWaitForTesting: (@MainActor () async -> Void)?
@@ -3725,7 +3739,7 @@ public final class AetherEngine: ObservableObject {
     var probeTaskCompletedForTesting: (@Sendable () -> Void)?
     /// Test seam: called right after `probe.close()` in the early-supersession cleanup path.
     var earlySupersededProbeCloseObserverForTesting: (@Sendable () -> Void)?
-    /// Test seam: called when `load()` constructs a startup `Demuxer` probe.
+    /// Test seam: called when a load or rebuild constructs a `Demuxer` to open its URL with, before the open.
     var probeCreatedForTesting: (@Sendable (Demuxer) -> Void)?
     /// Test seam: suspends at the start of `loadSoftware` before host creation so tests can exercise
     /// pre-host supersession while `loadSoftware` owns `preopenedDemuxer`.
@@ -6177,7 +6191,10 @@ public final class AetherEngine: ObservableObject {
         // reloads. Sessions that never reach apply() clear a stale criteria via loadDisplayCriteriaAction
         // (audio-only fast path, suppressed hosts); a load() that throws before routing leaves it for stop().
         claimSoftwarePathTakeover()   // AE#629
-        stopInternal(resetDisplayCriteria: false, keepNativeHost: preserveNativeHost, keepCurrentItem: handOverInPlace)
+        // A host that loads the reader it is already playing gets it closed before it is opened again.
+        let reopensRunningReader = if case .custom(let reader, _) = source { reader === customReader } else { false }
+        stopInternal(resetDisplayCriteria: false, keepNativeHost: preserveNativeHost, keepCurrentItem: handOverInPlace,
+                     closesSourceInBackground: !reopensRunningReader)
         // AE#1095: a load ends a parked session unless it is one that may adopt it; that load's
         // native session matches the rest of the key itself.
         if case .url(let candidate) = source, options.retainsSessionCacheAfterStop, !options.isLive {
@@ -6328,6 +6345,9 @@ public final class AetherEngine: ObservableObject {
         discChapters = []
         softwareClockSessionZero = nil
         subtitleCueDiagnosticBudget = .init()
+
+        // Before anything below opens the new source.
+        guard await oldSourcesClosed(generation: gen) else { throw CancellationError() }
 
         // nativeRemoteHLS: skip probe + loopback; play HLS URL directly with AVPlayer (Jellyfin already serves HLS).
         // Routed before the probe because we never demux the m3u8.
@@ -11618,6 +11638,45 @@ public final class AetherEngine: ObservableObject {
             : nil
     }
 
+    private nonisolated static func closeSessionReader(_ reader: (any IOReader)?) {
+        if let ingest = reader as? HLSLiveIngestReader {
+            ingest.invalidateTransport()
+        } else {
+            reader?.close()
+        }
+    }
+
+    /// Waits until the main source of every session this engine ended is closed, without holding the main actor.
+    /// False when a newer load or a stop took over meanwhile. Does not suspend when nothing is closing.
+    func oldSourcesClosed(generation: UInt64) async -> Bool {
+        guard sourceCloses.isClosing else { return true }
+        let started = DispatchTime.now()
+        await sourceCloses.waitUntilClosed()
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+        EngineLog.emit(
+            "[AetherEngine] load waited \(String(format: "%.1f", ms))ms off the main actor for the old source to close",
+            category: .engine)
+        return loadGeneration == generation
+    }
+
+    /// The route a teardown is about to end, nil when nothing runs.
+    private var runningRouteForTeardownLog: String? {
+        if softwareHost != nil { return "software" }
+        if audioHost != nil { return "audio" }
+        if nativeVideoSession != nil { return "native" }
+        return nil
+    }
+
+    /// One line per ended session: how long its teardown held the main actor. A zap freezes the UI for
+    /// exactly this long, and only a device gives the number that matters.
+    private func logTeardown(route: String?, since started: DispatchTime, final: Bool) {
+        guard let route else { return }
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+        EngineLog.emit(
+            "[AetherEngine] teardown: main actor held \(String(format: "%.1f", ms))ms (route=\(route), final=\(final))",
+            category: .engine)
+    }
+
     /// - Parameter resetDisplayCriteria: When `true` (default), release
     ///   the `AVDisplayManager.preferredDisplayCriteria` so the panel
     ///   returns to its default mode. Used by `load()` and the public
@@ -11631,7 +11690,10 @@ public final class AetherEngine: ObservableObject {
     ///   black-screen latency per audio switch on the old fixed 5 s
     ///   poll; capped at ~2 s since #117, but still worth skipping).
     func stopInternal(resetDisplayCriteria: Bool = true, keepNativeHost: Bool = false, keepCustomReader: Bool = false, keepCurrentItem: Bool = false, finalTeardown: Bool = false,
-                      cacheCleanupReason: SessionCacheCleanupReason = .sourceChanged, keepsStashedSeek: Bool = false) {
+                      cacheCleanupReason: SessionCacheCleanupReason = .sourceChanged, keepsStashedSeek: Bool = false, closesSourceInBackground: Bool = false) {
+        let teardownStarted = DispatchTime.now()
+        let teardownRoute = runningRouteForTeardownLog
+        defer { logTeardown(route: teardownRoute, since: teardownStarted, final: finalTeardown) }
         #if canImport(AVKit) && !os(watchOS)
         pictureInPictureSession?.engineReleasesContent(final: finalTeardown)
         #endif
@@ -11645,6 +11707,7 @@ public final class AetherEngine: ObservableObject {
         damagedStretches.removeAll()
         // Bump generation to invalidate in-flight load() checkpoints.
         loadGeneration &+= 1
+        sourceCloses.releaseWaiters()
         pendingFramePacking = nil
         framePackingTitle = UUID()
         clearDisplaySwitchGate()
@@ -11711,7 +11774,16 @@ public final class AetherEngine: ObservableObject {
         // every audio switch. A new item invalidates it in startAtmosConfirmation().
         cancelAtmosConfirmation()
         // markClosed() aborts a probe blocked in avformat_open_input/find_stream_info (lock-free, idempotent).
-        inFlightProbeDemuxer?.markClosed()
+        // The load that opened it closes it on its way out, which the next open waits for. A reroute is that same
+        // load opening again, so it does not wait for itself.
+        if let probe = inFlightProbeDemuxer {
+            probe.markClosed()
+            if !startupContinuesAcrossReroute { sourceCloses.expectClose(of: probe) }
+        }
+        for demuxer in openingDemuxers {
+            demuxer.markClosed()
+            if !startupContinuesAcrossReroute { sourceCloses.expectClose(of: demuxer) }
+        }
         liveTelemetrySampler?.stop()
         liveTelemetrySampler = nil
         diagnostics.liveTelemetry = nil
@@ -11747,7 +11819,8 @@ public final class AetherEngine: ObservableObject {
         } else {
             nativeVideoSession?.parksSegmentsAtStop = cacheCleanupReason == .sessionStopped
         }
-        nativeVideoSession?.stop(reason: cacheCleanupReason)
+        nativeVideoSession?.stopHandingBackDemuxers(reason: cacheCleanupReason)
+            .forEach { sourceCloses.expectClose(of: $0) }
         nativeVideoSession = nil
         nativeSubtitleRenditionsServed = false
         dolbyVisionConversion = nil
@@ -11823,7 +11896,14 @@ public final class AetherEngine: ObservableObject {
             pictureInPictureFlagOutlivedSoftwareSession = true
         }
         softwareHost?.setVideoFrameTimeObserver(nil)
-        softwareHost?.stop()
+        var closingDemuxers: [Demuxer] = []
+        func close(_ old: Demuxer?) {
+            guard let old else { return }
+            if closesSourceInBackground { closingDemuxers.append(old) } else { old.close() }
+            // An inline close leaves at most a cancelled request that has not reported its end.
+            sourceCloses.expectClose(of: old)
+        }
+        close(softwareHost?.stopDetachingDemuxer(retiresAudioInBackground: closesSourceInBackground))
         softwarePiPSource = nil
         softwareHost = nil
 
@@ -11832,7 +11912,7 @@ public final class AetherEngine: ObservableObject {
         // Sodalite#242: the figures die with the hosts, so they are kept (and logged) first.
         captureNormalizationGainReport()
         audioCancellables.removeAll()
-        audioHost?.stop()
+        close(audioHost?.stopDetachingDemuxer(retiresAudioInBackground: closesSourceInBackground))
         audioHost = nil
 
         // AVPlayer audio host is KEPT alive (MPNowPlayingSession must persist). Mark inactive; next audio load
@@ -11871,15 +11951,25 @@ public final class AetherEngine: ObservableObject {
         }
 
         // Close custom reader on final teardown. Internal reloads pass keepCustomReader=true to survive for reuse.
+        var closingReader: (any IOReader)?
         if !keepCustomReader {
-            if let ingest = customReader as? HLSLiveIngestReader {
-                ingest.invalidateTransport()
-            } else {
-                customReader?.close()
-            }
+            closingReader = customReader
             customReader = nil
             customFormatHint = nil
             customSourceIsSeekable = false
+        }
+        let ingestRequests = (closingReader as? HLSLiveIngestReader)?.openRequests
+        // On the software and audio-only route the reader closes after the demuxer that reads from it, on either
+        // thread. A native session's demuxer closes in the background, and its reader here, usually before it: that
+        // ends the read the session's pump may be parked in.
+        if closingDemuxers.isEmpty {
+            Self.closeSessionReader(closingReader)
+            if let ingestRequests { sourceCloses.expectEnd(of: ingestRequests) }
+        } else {
+            sourceCloses.close(ending: ingestRequests ?? OpenRequests()) { [closingDemuxers, closingReader] in
+                closingDemuxers.forEach { $0.close() }
+                Self.closeSessionReader(closingReader)
+            }
         }
 
         if resetDisplayCriteria {

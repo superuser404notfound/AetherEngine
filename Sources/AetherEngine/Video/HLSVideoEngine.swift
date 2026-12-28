@@ -1986,6 +1986,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// Pre-opened demuxer reused by `start()` to skip `avformat_find_stream_info` (~1-3 s on slow CDN).
     /// Consumed in `start()`; unconsumed instances are closed by `stop()`.
     private var preopenedDemuxer: Demuxer?
+    /// The demuxer `prepare()` opens the source with when it was handed none that is open. The engine keeps hold of
+    /// it, because a session that is still starting is not installed and gets no `stop()`. Set before `prepare()`.
+    var unopenedDemuxer: Demuxer?
 
     /// Open profile carrying the probe budget (#68) for the fallback open and live reopen:
     /// `.livePlayback` for live sessions and `.playback` for VOD, unless the caller set
@@ -2105,12 +2108,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
             dem = preopened
             preopenedDemuxer = nil
         } else {
-            dem = Demuxer()
+            dem = unopenedDemuxer ?? Demuxer()
+            unopenedDemuxer = nil
             do {
                 try dem.open(url: sourceURL, extraHeaders: sourceHTTPHeaders,
                              profile: openProfile.withRequestHeaders(requestHeaders)
                                 .withLiveReopenURL(isLiveSession ? liveReopenURL : nil), isLive: isLiveSession)
             } catch {
+                dem.close()
                 throw Self.openFailure(from: error)
             }
         }
@@ -4527,7 +4532,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// Preserve the original zero-argument function type for hosts storing a stop callback.
     public func stop() { stop(reason: .sessionStopped) }
 
-    public func stop(reason: SessionCacheCleanupReason) {
+    public func stop(reason: SessionCacheCleanupReason) { stopHandingBackDemuxers(reason: reason) }
+
+    /// `stop(reason:)`, and the demuxers that close because of it, on background threads: the session's own by
+    /// the cleanup below, one a reopen was still bringing up by that reopen on its way out.
+    @discardableResult
+    func stopHandingBackDemuxers(reason: SessionCacheCleanupReason) -> [Demuxer] {
         preparedServe = nil
         cancelResidentRangesPublish()
         // Sodalite#32: drop the tap routes first so a pump still draining its last packets no-ops
@@ -4665,6 +4675,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             transcoder?.invalidate()
             _ = ownedParams
         }
+        return [d, sd, preopened, reopening, restartReopening].compactMap(\.self)
     }
 
     deinit {
@@ -6652,8 +6663,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
                         category: .session
                     )
                 } catch {
-                    unregisterRestartReopenDemuxer(fresh)
+                    // Closed while still registered, so a stop() meanwhile hands it back.
                     fresh.close()
+                    unregisterRestartReopenDemuxer(fresh)
                     EngineLog.emit(
                         "[HLSVideoEngine] restart at idx=\(idx): "
                         + (oldPumpExited ? "#169 suspect-dead demuxer" : "old producer wedged")

@@ -149,6 +149,9 @@ public enum EngineTLS {
     /// Shared per-task delegate base handling TLS trust resolution, redirect header scrubbing,
     /// optional origin redirect budgeting, and optional network diagnostic trace forwarding.
     class TaskDelegate: RedirectScrubbingDelegate, @unchecked Sendable {
+        /// The request this delegate serves, set before its task starts and ended with it.
+        var openRequest: OpenRequests.Request?
+
         func urlSession(
             _ session: URLSession,
             task: URLSessionTask,
@@ -169,6 +172,9 @@ public enum EngineTLS {
     }
 
     final class SessionTrustDelegate: RedirectScrubbingDelegate, @unchecked Sendable {
+        /// The requests of a session that is counted as one: it ends once the invalidated session's last task did.
+        var openRequest: OpenRequests.Request?
+
         override init(
             extraHeaders: [String: String] = [:],
             mergesIsolatedCookieJar: Bool = false,
@@ -191,6 +197,8 @@ public enum EngineTLS {
         ) {
             EngineTLS.resolve(challenge, completionHandler: completionHandler)
         }
+
+        func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) { openRequest?.end() }
     }
 }
 

@@ -746,6 +746,33 @@ For subtitles that left the rebuilt session without a drain target: no cue was d
 
 The native host shell had the same split (Sodalite#149): checking `playbackBackend` alone threw away the `NativeAVPlayerHost` the teardown had kept, and the viewer came back from a tvOS screensaver to playing video with a dead system Now-Playing card.
 
+### Main-actor time of a teardown
+
+Current rule: [architecture.md › Closing the old source before the next open](architecture.md#closing-the-old-source-before-the-next-open).
+
+**Apple TV 4K (4th generation), tvOS 27.4 beta,** measured on 2026-12-28 in a Release build: live 1080i25 MPEG-2 with AC-3 in MPEG-TS at 9 Mbit/s, software route, a channel change every 4 s. Two runs per version, 20 changes each. A second thread that pinged the main thread saw the same stalls.
+
+| Teardown of a replaced session | Shortest | Median | Longest |
+| --- | --- | --- | --- |
+| Demuxer close and audio stop on the main actor | 61.9 ms | 78.4 ms | 105.9 ms |
+| Both in the background | 6.1 ms | 8.4 ms | 21.0 ms |
+
+- The next load waited 0.5 to 6.0 ms for the old source, median 3.1 ms.
+- A final `stop()` keeps both on the main actor: 63 to 109 ms over both versions.
+
+**Mac,** measured on the same day, one run each: 21 zaps, 2 s apart, between live channels of a small synthetic MPEG-TS (H.264 and one audio track) on a loopback origin, software route. The values come from the engine's own `teardown: main actor held` line, the first zap has nothing to end, so 20 values each.
+
+| Teardown of a replaced session | Shortest | Median | Longest |
+| --- | --- | --- | --- |
+| Demuxer close and audio stop on the main actor | 42.8 ms | 51.9 ms | 70.7 ms |
+| Both in the background | 0.9 ms | 1.0 ms | 1.7 ms |
+
+- The next load waited 0.1 to 0.2 ms for the old source.
+- A final `stop()` keeps both on the main actor: 45.1 and 46.0 ms.
+- Measured before the wait covered the end of the connection. Both revisions compared on a busy Mac, two runs each in turns: medians of 3.7 and 5.3 ms without that, 4.2 and 4.4 ms with it.
+
+Repeat it with `AETHER_MEASURE_TEARDOWN=1 swift test --filter SourceCloseBeforeNextOpenTests/measureTeardown`.
+
 ### Dual-layer in-place output metadata
 
 Measured on the Mac only: writing output metadata in place changes no pixel, so the dual-layer base-layer decoder does it (`allowsInPlaceOutputMetadata`).

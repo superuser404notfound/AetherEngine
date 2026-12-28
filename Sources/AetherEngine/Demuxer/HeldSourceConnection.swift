@@ -18,7 +18,7 @@ import Foundation
 ///   for this flag, which is one of the reasons it is opt in rather than the default.
 /// - **The system proxy configuration is not in this path.** A stream task connects to a host and
 ///   port; `URLRequest`'s proxy handling does not apply.
-/// - **TLS is the OS's**, through `startSecureConnection()` with `EngineTLS.sessionDelegate` on the
+/// - **TLS is the OS's**, through `startSecureConnection()` with an `EngineTLS.SessionTrustDelegate` on the
 ///   session, so a host trust decision reaches it the same way it reaches every other engine
 ///   session.
 ///
@@ -98,6 +98,7 @@ final class HeldSourceConnection: @unchecked Sendable {
 
     private let stateLock = NSLock()
     private var _cancelled = false
+    private let openRequests: OpenRequests
     private var session: URLSession?
     private var task: URLSessionStreamTask?
     /// Wire bytes read past the response head, still to be unframed.
@@ -113,6 +114,7 @@ final class HeldSourceConnection: @unchecked Sendable {
          label: String,
          generation: Int = 0,
          ticket: OriginRequestBudget.Ticket? = nil,
+         openRequests: OpenRequests = OpenRequests(),
          delegate: HeldSourceConnectionDelegate) {
         self.respondedBy = url
         self.offset = offset
@@ -120,6 +122,7 @@ final class HeldSourceConnection: @unchecked Sendable {
         self.userAgent = userAgent
         self.generation = generation
         self.ticket = ticket
+        self.openRequests = openRequests
         self.delegate = delegate
         self.queue = DispatchQueue(label: "aether.avio.held.\(label)", qos: .userInitiated)
     }
@@ -228,8 +231,10 @@ final class HeldSourceConnection: @unchecked Sendable {
         configuration.timeoutIntervalForRequest = Self.readTimeout
         configuration.timeoutIntervalForResource = .greatestFiniteMagnitude
         // AE#1196: a stream task follows the session's proxy configurations like a data task does.
+        // One session per connection, so the session's end is the connection's.
+        let sessionDelegate = EngineTLS.SessionTrustDelegate()
         let session = URLSession(configuration: EngineNetwork.configure(configuration),
-                                 delegate: EngineTLS.sessionDelegate,
+                                 delegate: sessionDelegate,
                                  delegateQueue: AVIOReader.makePlaybackDelegateQueue())
         let task = session.streamTask(withHostName: host, port: port)
 
@@ -241,6 +246,7 @@ final class HeldSourceConnection: @unchecked Sendable {
         }
         self.session = session
         self.task = task
+        sessionDelegate.openRequest = openRequests.begin()
         pending = Data()
         stateLock.unlock()
 

@@ -1310,6 +1310,11 @@ final class AudioOutput: @unchecked Sendable {
         varispeed = 1
         resetVarispeedLocked()
         varispeedReader = nil
+        retireBurstOutputLocked()
+    }
+
+    /// Called with `lock` held.
+    private func retireBurstOutputLocked() {
         #if os(iOS) || os(tvOS)
         burstOutputRetired = true
         burstOutputPending.removeAll()
@@ -1318,6 +1323,27 @@ final class AudioOutput: @unchecked Sendable {
         // Off `lock`: stopping Remote IO is an IPC round trip.
         if let stopped { DispatchQueue.global(qos: .userInitiated).async { stopped.stop() } }
         #endif
+    }
+
+    /// Ends this output without holding the main actor for it: silent before this returns, and nothing is
+    /// played or started after it. The clock stop and the flush, which wait on the system's audio queue,
+    /// follow on a background thread, and the video layer is detached after them, the order `stop()` and
+    /// `detachVideoLayer` have on a session's final stop.
+    @MainActor
+    @discardableResult
+    func retireInBackground(detaching displayLayer: AVSampleBufferDisplayLayer? = nil) -> Task<Void, Never> {
+        lock.lock()
+        _clockCommandRevision &+= 1
+        _epoch &+= 1
+        playbackEnabled = false
+        endPreroll()
+        renderer.isMuted = true
+        retireBurstOutputLocked()
+        lock.unlock()
+        return Task { @MainActor [self] in
+            await BlockingWork.detached(priority: .userInitiated) { [self] in stop() }.value
+            if let displayLayer { await detachVideoLayer(displayLayer)?.value }
+        }
     }
 
     /// Atomically jump the master clock to a time and resume at a rate. The ONLY way the clock is (re)anchored:

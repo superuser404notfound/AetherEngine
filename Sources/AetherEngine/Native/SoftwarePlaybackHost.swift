@@ -3709,7 +3709,9 @@ final class SoftwarePlaybackHost {
         held?.close()
     }
 
-    func stopDetachingDemuxer() -> Demuxer? {
+    /// Everything `stop()` does except the demuxer's close, which joins a read and is left to the caller.
+    /// `retiresAudioInBackground`: silent at once, the output's stop and layer detach follow off the main actor.
+    func stopDetachingDemuxer(retiresAudioInBackground: Bool = false) -> Demuxer? {
         demuxer?.markClosed()
         stopRequested = true
         pausedBeforeFirstFrame = false
@@ -3752,8 +3754,12 @@ final class SoftwarePlaybackHost {
         recordedContinuous = false
 
         if let aOut = audioOutput {
-            aOut.stop()
-            aOut.detachVideoLayer(renderer.displayLayer)
+            if retiresAudioInBackground {
+                aOut.retireInBackground(detaching: renderer.displayLayer)
+            } else {
+                aOut.stop()
+                aOut.detachVideoLayer(renderer.displayLayer)
+            }
         }
         audioOutput = nil
         audioDecoder?.close()

@@ -405,6 +405,8 @@ Diagnose with `aetherctl play --audio-stats` (see [cli.md](cli.md)).
 
 Retirement is how a stopped host lets go of its renderers safely. Each software playback host owns a fresh display layer. On stop, `AudioOutput` asks for immediate synchronizer removal with an invalid time, and returns without blocking the main actor.
 
+- When a load replaces the session, the output is muted at once and can no longer start. Its clock stop and flush, which wait on the system's audio queue, follow on a background thread, and the layer is detached after them. A `stop()` does both before it returns.
+- The demuxer is closed as described in [Closing the old source before the next open](architecture.md#closing-the-old-source-before-the-next-open).
 - A shared retirement task keeps the output, synchronizer and display layer alive until AVFoundation calls the completion handler. Cancellation does not release them early.
 - Repeated detach requests share that task.
 - A caller that reuses the same layer must await retirement before attaching it again.
