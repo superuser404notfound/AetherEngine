@@ -613,6 +613,7 @@ An HDR master playlist is only served when the panel is ready for it. Otherwise 
 - Measured before the change: an HDR10 film at 47.952 fps stayed on 50 Hz SDR, on an Apple TV 4K (3rd generation, tvOS 27.3.1) that does switch for 23.976 fps titles.
 - Every frame is shown, and one in four stays for two refreshes, so motion is slightly less even than at a true 48 Hz.
 - The published rates do not change: `SourceProbe.videoFrameRate` reads 48, `sourceVideoFrameRate` the exact rate.
+- This covers the criteria the engine writes. With `displayCriteriaOwner = .avKit` or a host as the writer, the engine has no say in the rate.
 - Not yet checked on a TV with the new rate.
 
 #### Per-mode capability table
