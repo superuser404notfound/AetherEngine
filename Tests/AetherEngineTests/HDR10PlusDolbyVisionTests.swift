@@ -226,6 +226,45 @@ struct HDR10PlusDolbyVisionTests {
         #expect(injector.process(short, framing: .lengthPrefixed(size: 2)) == .unsupportedFraming)
     }
 
+    @Test("the RPU goes before an end of sequence unit", arguments: [true, false])
+    func rpuBeforeEndOfSequence(annexB: Bool) throws {
+        let units: [[UInt8]] = [Self.slice, [36 << 1, 0x01], [37 << 1, 0x01]]
+        let packet = annexB ? Self.packet(units.flatMap { [0, 0, 0, 1] + $0 }) : Self.avccPacket(units)
+        defer { Self.free(packet) }
+        let framing: VideoNALFraming = annexB ? .annexB : .lengthPrefixed(size: 4)
+        let injector = HDR10PlusDolbyVisionInjector(generator: DolbyVisionRPUGenerator(level6: .generatorDefault, primaryIndex: nil))
+        #expect(injector.process(packet, framing: framing) == .injected(opensShot: true))
+        var types: [UInt8] = []
+        A53SEIParser.forEachNAL(packet.pointee.data, Int(packet.pointee.size), framing) { nal, _ in
+            types.append((nal[0] >> 1) & 0x3F)
+        }
+        #expect(types == [(Self.slice[0] >> 1) & 0x3F, 62, 36, 37])
+        #expect(HDR10PlusDolbyVisionPolicy.carriesDolbyVisionUnits(packet, framing: framing))
+    }
+
+    @Test("Level 6 and Level 9 come from the HDR10 SEI payloads")
+    func staticMetadataFromSEI() {
+        let mastering = HDR10StaticMetadata(maxCLL: 0, maxFALL: 0, masteringPeakNits: 4000, masteringMinNits: 0.005)
+        let full = HDR10PlusDolbyVisionPolicy.conversion(from: .init(
+            masteringDisplay: mastering.masteringDisplayColorVolume,
+            contentLightLevel: HDR10StaticMetadataSEI.contentLightLevel(maxCLL: 1200, maxFALL: 300)))
+        #expect(full.level6 == .init(maxMasteringLuminance: 4000, minMasteringLuminance: 50, maxCLL: 1200, maxFALL: 300))
+        #expect(full.primaryIndex == 2)
+        let none = HDR10PlusDolbyVisionPolicy.conversion(from: .none)
+        #expect(none == .init(level6: .generatorDefault, primaryIndex: nil))
+    }
+
+    @Test("a rebuild that drops or resumes the conversion relabels the session")
+    func rebuiltLabel() {
+        func label(_ published: VideoFormat, _ clamped: VideoFormat, _ plus: Bool) -> VideoFormat {
+            AetherEngine.rebuiltConversionLabel(published: published, clamped: clamped, sourceCarriesHDR10Plus: plus)
+        }
+        #expect(label(.dolbyVision, .hdr10, true) == .hdr10Plus)
+        #expect(label(.dolbyVision, .hdr10, false) == .hdr10)
+        #expect(label(.hdr10Plus, .dolbyVision, true) == .dolbyVision)
+        #expect(label(.sdr, .dolbyVision, true) == .sdr)
+    }
+
     @Test("scene cuts follow presentation order, never missing one")
     func sceneCuts() {
         // Decode order of an IBBP stream across a cut at presentation 3: scene A is 0...2, B is 3...5.

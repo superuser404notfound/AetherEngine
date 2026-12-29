@@ -3823,6 +3823,22 @@ extension AetherEngine {
             let loadStart = DispatchTime.now()
             if targetSoftwarePath {
                 EngineLog.emit("[AetherEngine] reload: loadSoftware enter audio=\(audioStreamIndex.map(String.init) ?? "nil") resumeAt=\(String(format: "%.2f", resumeAt))s", category: .engine)
+                if sourceConvertsHDR10PlusToDolbyVision {
+                    // Only the native path writes the RPUs, so here the session shows its HDR10+ source. The
+                    // load's decision stays: a later rebuild on the native path converts again.
+                    sessionClampedVideoFormat = Self.rebuildClampedVideoFormat(
+                        sourceFormat: sourceVideoFormat,
+                        baseTransfer: sessionVideoBaseTransfer,
+                        dolbyVisionHandling: sessionDolbyVisionHandling,
+                        baseLayerPresentable: sourceDolbyVisionBaseLayerPresentable,
+                        capabilities: Self.reloadDisplayCapabilities(
+                            observedAtLoad: sessionObservedDisplayCaps,
+                            hostAssertsDolbyVision: loadedOptions.panelPresentsDolbyVision,
+                            readNow: { Self.displayCapabilities }))
+                    videoFormat = Self.rebuiltConversionLabel(
+                        published: videoFormat, clamped: sessionClampedVideoFormat,
+                        sourceCarriesHDR10Plus: sourceCarriesHDR10PlusMetadata)
+                }
                 try await loadSoftware(
                     url: url,
                     sourceHTTPHeaders: loadedOptions.httpHeaders,
@@ -3915,6 +3931,11 @@ extension AetherEngine {
                     dolbyVisionHandling: sessionDolbyVisionHandling,
                     baseLayerPresentable: sourceDolbyVisionBaseLayerPresentable,
                     capabilities: reloadDisplayCaps)
+                if sourceConvertsHDR10PlusToDolbyVision {
+                    videoFormat = Self.rebuiltConversionLabel(
+                        published: videoFormat, clamped: sessionClampedVideoFormat,
+                        sourceCarriesHDR10Plus: sourceCarriesHDR10PlusMetadata)
+                }
                 try await loadNative(
                     url: url,
                     sourceHTTPHeaders: loadedOptions.httpHeaders,

@@ -119,6 +119,7 @@ These flags mean the same on every subcommand that takes them. The per-command t
 | `--no-dv` | `serve`, `validate`, `segverify` | Forces the SDR / HDR10 route, see [Dolby Vision routes](#dolby-vision-routes). | off |
 | `--force-dv` | `serve`, `validate`, `segverify` | `LoadOptions.forceDolbyVisionOnNonDVDisplay`: serves Profile 8.1 as Profile 5 (AE#455). Only with `--no-dv`. | off |
 | `--dv-base-layer` | `serve`, `validate`, `segverify`, `play` | `LoadOptions.dolbyVisionHandling = .baseLayerOnly`. | off |
+| `--hdr10plus-dv` | `serve`, `validate`, `segverify`, `play` | `LoadOptions.convertsHDR10PlusToDolbyVision`: serves an HDR10+ source as Dolby Vision Profile 8.1, see [formats](formats.md#hdr10-to-dolby-vision). `play` also needs a display with Dolby Vision or `--assert-dv`. The other three convert without looking for HDR10+ first. | off |
 | `--untagged-color hdr10\|hlg` | `probe`, `serve` | `LoadOptions.untaggedVideoColor` (AE#1103): a 10-bit stream with no colour description is shown as HDR10 or HLG. A stream that declares anything keeps it. | off |
 | `--audio-index <n>` | `serve`, `customio` | Names the source audio stream at load. | engine choice |
 | `--standard-join` | `play`, `live` | `LoadOptions.liveJoinProfile = .standard`, see [Live join and cushion](#live-join-and-cushion). | `.fastZap` |
@@ -380,7 +381,7 @@ open 'http://127.0.0.1:<port>/<token>/master.m3u8'   # macOS QuickTime
 | `--picture-area x,y,w,h` | `LoadOptions.declaredPictureArea`, normalized to the frame with the origin top-left. On SDR the init declares it as a centred `clap`. | no `clap` |
 | `--detect-picture-area` | Runs the `PictureAreaSurvey` a load runs for `LoadOptions.declaresDetectedPictureArea`, prints it, and serves with the area it would declare. `--picture-area` wins. | off |
 | `--picture-area-budget S` | The survey's budget in seconds (`pictureAreaDetectionBudgetSeconds`). | 3 |
-| `--no-dv`, `--force-dv`, `--dv-base-layer` | Dolby Vision route. See [Shared flags](#shared-flags). | off |
+| `--no-dv`, `--force-dv`, `--dv-base-layer`, `--hdr10plus-dv` | Dolby Vision route. See [Shared flags](#shared-flags). | off |
 | `--start-position S`, `--throttle-kbps N` | See [Shared flags](#shared-flags). | none, no cap |
 | `--atmos-bed <layout>`, `--bed-format apac\|lpcm\|auto`, `--audio-index <n>` | Object-audio bed and audio stream. See [Shared flags](#shared-flags). | off, `apac`, engine choice |
 | `--audio-delay <ms>` | Parks the server with the audio offset in its muxer. See [Shared flags](#shared-flags). | 0 |
@@ -443,7 +444,7 @@ Without the flag the session is what this system gets: 2D everywhere except visi
 
 Runs `serve`, then runs `xcrun mediastreamvalidator` against the loopback manifest, prints the report, and tears the engine down. Needs Xcode (`xcrun`) on the PATH.
 
-**Usage:** `aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] <url>`
+**Usage:** `aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] [--hdr10plus-dv] <url>`
 
 The flags mean the same as on [serve](#dolby-vision-routes). `validate` also runs the AE#532 record audit first.
 
@@ -462,13 +463,13 @@ A segment that yields `framesDecoded == 0` is not self-contained. Its first samp
 
 This check is the ground truth the #92 fix was validated against. For comparison, ffmpeg's `hls` muxer scores every segment independent.
 
-**Usage:** `aetherctl segverify [--from N] [--count K] [--no-dv] [--force-dv] [--dv-base-layer] [--dump <dir>] <url>`
+**Usage:** `aetherctl segverify [--from N] [--count K] [--no-dv] [--force-dv] [--dv-base-layer] [--hdr10plus-dv] [--dump <dir>] <url>`
 
 | Flag | Meaning | Default |
 |---|---|---|
 | `--from N` | First segment to test. | 0 |
 | `--count K` | Number of segments to test. | 12 |
-| `--no-dv`, `--force-dv`, `--dv-base-layer` | Dolby Vision route. See [Shared flags](#shared-flags). | off |
+| `--no-dv`, `--force-dv`, `--dv-base-layer`, `--hdr10plus-dv` | Dolby Vision route. See [Shared flags](#shared-flags). | off |
 | `--dump <dir>` | Writes `segverify_seg<N>.mp4` (`init.mp4` plus segment N) for each tested segment. | off |
 
 **Exit codes**
@@ -667,6 +668,7 @@ Other lines `play` prints:
 | `--no-sw-escalation` | `LoadOptions.escalatesToSoftwarePath = false` (AE#629). | escalation on |
 | `--assert-dv` | `LoadOptions.panelPresentsDolbyVision` (AE#493). | off |
 | `--dv-base-layer` | `LoadOptions.dolbyVisionHandling = .baseLayerOnly`. See [Shared flags](#shared-flags). | off |
+| `--hdr10plus-dv` | `LoadOptions.convertsHDR10PlusToDolbyVision`. See [Shared flags](#shared-flags). | off |
 | `--dv-base-layer-p7` | `LoadOptions.dolbyVisionHandling = .baseLayerOnlyForProfile7` (AE#1157): the base layer for a Profile 7 source only. The `[AetherEngine] dolbyVisionHandling=` line says which way it resolved. `play` only, and not together with `--dv-base-layer`. | off |
 | `--fel` | `LoadOptions.preferDualLayerDolbyVision = true`. | off |
 | `--fel-output` | `LoadOptions.dualLayerRoute = .avPlayerOutput`. Needs `--fel`. | off |

@@ -956,7 +956,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// does not convert: the option off, a display without Dolby Vision, or a source that is not HEVC PQ or
     /// already carries a Dolby Vision record.
     func hdr10PlusDolbyVisionParameters(
-        _ source: UnsafeMutablePointer<AVCodecParameters>, stream: UnsafeMutablePointer<AVStream>
+        _ source: UnsafeMutablePointer<AVCodecParameters>, stream: UnsafeMutablePointer<AVStream>, demuxer: Demuxer
     ) -> (parameters: OwnedCodecParameters, conversion: HDR10PlusDolbyVisionMapping.Conversion)? {
         guard convertsHDR10PlusToDolbyVision, dvModeAvailable,
               source.pointee.codec_id == AV_CODEC_ID_HEVC,
@@ -983,41 +983,16 @@ public final class HLSVideoEngine: @unchecked Sendable {
             record.pointee.dv_bl_signal_compatibility_id = 1
         }
 
-        var level6 = HDR10PlusDolbyVisionMapping.Level6.generatorDefault
-        var primaries: [Double]?
-        func double(_ r: AVRational) -> Double { r.den != 0 ? Double(r.num) / Double(r.den) : 0 }
-        if let mdcv = av_packet_side_data_get(source.pointee.coded_side_data, source.pointee.nb_coded_side_data,
-                                              AV_PKT_DATA_MASTERING_DISPLAY_METADATA),
-           let raw = mdcv.pointee.data, mdcv.pointee.size >= MemoryLayout<AVMasteringDisplayMetadata>.size {
-            raw.withMemoryRebound(to: AVMasteringDisplayMetadata.self, capacity: 1) { m in
-                if m.pointee.has_luminance != 0, double(m.pointee.max_luminance) > 0 {
-                    level6.maxMasteringLuminance = Int(double(m.pointee.max_luminance).rounded())
-                    level6.minMasteringLuminance = Int((double(m.pointee.min_luminance) * 10000).rounded())
-                }
-                if m.pointee.has_primaries != 0 {
-                    let p = m.pointee.display_primaries
-                    primaries = [double(p.0.0), double(p.0.1), double(p.1.0), double(p.1.1),
-                                 double(p.2.0), double(p.2.1),
-                                 double(m.pointee.white_point.0), double(m.pointee.white_point.1)]
-                }
-            }
-        }
-        if let clli = av_packet_side_data_get(source.pointee.coded_side_data, source.pointee.nb_coded_side_data,
-                                              AV_PKT_DATA_CONTENT_LIGHT_LEVEL),
-           let raw = clli.pointee.data, clli.pointee.size >= MemoryLayout<AVContentLightMetadata>.size {
-            raw.withMemoryRebound(to: AVContentLightMetadata.self, capacity: 1) { c in
-                level6.maxCLL = Int(c.pointee.MaxCLL)
-                level6.maxFALL = Int(c.pointee.MaxFALL)
-            }
-        }
-        let primaryIndex = primaries.flatMap { HDR10PlusDolbyVisionMapping.primaryIndex($0) }
+        let conversion = HDR10PlusDolbyVisionPolicy.staticMetadata(
+            demuxer: demuxer, videoStreamIndex: stream.pointee.index, codecpar: source)
+        let level6 = conversion.level6
         EngineLog.emit(
             "[HLSVideoEngine] HDR10+ -> Dolby Vision Profile 8.1 level \(level): RPU per picture from its HDR10+ "
             + "(dovi_tool's mapping, libdovi's generator); L6 mastering \(level6.maxMasteringLuminance) nits, "
             + "MaxCLL \(level6.maxCLL), MaxFALL \(level6.maxFALL); L9 primaries "
-            + (primaryIndex.map { "index \($0)" } ?? "generator default"),
+            + (conversion.primaryIndex.map { "index \($0)" } ?? "generator default"),
             category: .session)
-        return (copy, HDR10PlusDolbyVisionMapping.Conversion(level6: level6, primaryIndex: primaryIndex))
+        return (copy, conversion)
     }
 
     /// Deep copy of AVCodecParameters decoupled from the demuxer's lifetime. Raw pointers into
@@ -2244,7 +2219,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // HDR10+ -> Dolby Vision: from here on the stream is described as the Profile 8.1 it is served as, so
         // the codec route, the muxer's `dvvC` and the manifest all read one record.
         let hdr10PlusDolbyVision = transcoder == nil
-            ? hdr10PlusDolbyVisionParameters(sourceCodecpar, stream: videoStream) : nil
+            ? hdr10PlusDolbyVisionParameters(sourceCodecpar, stream: videoStream, demuxer: dem) : nil
         if let hdr10PlusDolbyVision { ownedCodecParams.append(hdr10PlusDolbyVision.parameters) }
         let codecpar = transcoder?.outputParameters ?? hdr10PlusDolbyVision?.parameters.ptr ?? sourceCodecpar
         let isHEVC = codecpar.pointee.codec_id == AV_CODEC_ID_HEVC

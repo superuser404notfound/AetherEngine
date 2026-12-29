@@ -778,7 +778,8 @@ public final class AetherEngine: ObservableObject {
 
     /// The Dolby Vision profile rewrite applied to the served stream, nil when the session serves the source's
     /// own profile (or no Dolby Vision). `.profile7ToProfile81` on every Profile 7 source not served as its
-    /// base layer, whatever the display; `sourceDVProfile` keeps 7.
+    /// base layer, whatever the display; `sourceDVProfile` keeps 7. `.hdr10PlusToProfile81` on an HDR10+
+    /// source served as Dolby Vision (`LoadOptions.convertsHDR10PlusToDolbyVision`).
     @Published public internal(set) var dolbyVisionConversion: DolbyVisionConversion? = nil
 
     /// What the FEL curve fold does in this session (AE#1158), nil without a Profile 7 conversion and until the

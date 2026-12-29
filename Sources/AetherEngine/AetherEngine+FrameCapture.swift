@@ -64,7 +64,9 @@ extension AetherEngine {
         if let host = nativeHost {
             // The source's format, not the published badge: `videoFormat` follows the display
             // handshake and still read SDR for a Dolby Vision title right after its first frame.
-            if Self.frameCaptureReadsNativeOutput(policy: policy, videoFormat: sourceVideoFormat,
+            // An HDR10+ source served as Dolby Vision (`convertsHDR10PlusToDolbyVision`) counts as one.
+            let servedFormat = dolbyVisionConversion == nil ? sourceVideoFormat : .dolbyVision
+            if Self.frameCaptureReadsNativeOutput(policy: policy, videoFormat: servedFormat,
                                                   externalPlaybackActive: Self.externalPlaybackActive(host)),
                let buffer = await host.captureDisplayedFrame(timeout: Self.frameCaptureNativeWait) {
                 let captured = await Self.capturedFrameOffMain(UncheckedSendable(buffer), format: nil, copies: false)

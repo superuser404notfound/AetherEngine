@@ -78,7 +78,7 @@ final class DolbyVisionRPUGenerator {
 
 /// Per-session packet rewrite for `LoadOptions.convertsHDR10PlusToDolbyVision`: each HEVC access unit gets
 /// one Profile 8.1 RPU, derived from the access unit's own HDR10+ and appended as its last NAL unit, which is
-/// where a Dolby Vision RPU lives. Everything else in the packet, the HDR10+ SEI included, passes through
+/// where a Dolby Vision RPU lives (only an end of sequence or end of bitstream unit stays behind it). Everything else in the packet, the HDR10+ SEI included, passes through
 /// byte for byte.
 ///
 /// A picture without HDR10+ of its own keeps its shot's metadata. Before the first HDR10+ picture the shot
@@ -100,7 +100,7 @@ final class HDR10PlusDolbyVisionInjector {
     }
 
     private static let nalTypeRPU: UInt8 = 62
-    private static let lengthPrefixSize = 4
+    static let lengthPrefixSize = 4
 
     private let generator: DolbyVisionRPUGenerator
     private let peakSource: HDR10PlusDolbyVisionMapping.PeakSource
@@ -136,11 +136,19 @@ final class HDR10PlusDolbyVisionInjector {
 
         var hasPicture = false
         var hasRPU = false
+        var insertion = size
         A53SEIParser.forEachNAL(base, size, framing) { nal, length in
             guard length >= 2 else { return }
             let type = (nal[0] >> 1) & 0x3F
             if type < 32 { hasPicture = true }
             if type == Self.nalTypeRPU { hasRPU = true }
+            // EOS (36) and EOB (37) close the access unit, and what follows them belongs to the next one.
+            if (type == 36 || type == 37), insertion == size {
+                switch framing {
+                case .annexB: insertion = max(0, (nal - base) - 3)
+                case .lengthPrefixed: insertion = (nal - base) - Self.lengthPrefixSize
+                }
+            }
         }
         guard !hasRPU else { return .alreadyDolbyVision }
         guard hasPicture else { return .noRPU }
@@ -165,9 +173,10 @@ final class HDR10PlusDolbyVisionInjector {
         let total = size + prefix.count + rpu.count
         let pad = Int(AV_INPUT_BUFFER_PADDING_SIZE)
         guard let newRef = av_buffer_alloc(total + pad), let dst = newRef.pointee.data else { return .noRPU }
-        memcpy(dst, base, size)
-        prefix.withUnsafeBufferPointer { _ = memcpy(dst + size, $0.baseAddress!, $0.count) }
-        rpu.withUnsafeBufferPointer { _ = memcpy(dst + size + prefix.count, $0.baseAddress!, $0.count) }
+        memcpy(dst, base, insertion)
+        prefix.withUnsafeBufferPointer { _ = memcpy(dst + insertion, $0.baseAddress!, $0.count) }
+        rpu.withUnsafeBufferPointer { _ = memcpy(dst + insertion + prefix.count, $0.baseAddress!, $0.count) }
+        memcpy(dst + insertion + prefix.count + rpu.count, base + insertion, size - insertion)
         memset(dst + total, 0, pad)   // decoders read past size
         av_buffer_unref(&packet.pointee.buf)
         packet.pointee.buf = newRef
@@ -209,20 +218,111 @@ enum HDR10PlusDolbyVisionPolicy {
     /// Packets of any stream, for a file whose head is all audio and subtitles.
     static let headPacketFuse = 512
 
-    /// Looks for HDR10+ in the first video packets of the session's own probe demuxer. Peeks, so playback
-    /// gets the same packets next and nothing seeks. Blocking; call off the main actor.
+    /// Whether the first video packets of the session's own probe demuxer carry HDR10+ this conversion can
+    /// serve. Peeks, so playback gets the same packets next and nothing seeks. Blocking; call off the main
+    /// actor. After this answer the display and the manifest say Dolby Vision, and Apple's decoder drops
+    /// pictures without an RPU, so everything that could keep the RPUs away is asked here:
+    /// - RPUs (62) or enhancement-layer units (63) already in the stream: Dolby Vision whose container record
+    ///   got lost, possibly Profile 7, which must not go out as 8.1.
+    /// - A NAL length prefix the injector does not write.
+    /// - A static half libdovi refuses.
     static func headCarriesHDR10Plus(demuxer: Demuxer, videoStreamIndex: Int32) -> Bool {
         guard let stream = demuxer.stream(at: videoStreamIndex),
               let codecpar = stream.pointee.codecpar else { return false }
+        let framing = A53SEIParser.nalFraming(
+            codec: .hevc, extradata: codecpar.pointee.extradata, size: Int(codecpar.pointee.extradata_size))
+        if case .lengthPrefixed(let width) = framing, width != HDR10PlusDolbyVisionInjector.lengthPrefixSize {
+            return false
+        }
         var found = false
+        var carriesDolbyVision = false
         var videoPackets = 0
         try? demuxer.peekPackets(maxPackets: headPacketFuse) { packet in
             guard packet.pointee.stream_index == videoStreamIndex else { return false }
             videoPackets += 1
-            found = HDR10PlusMetadataScan.packetCarriesHDR10Plus(packet, codecParameters: codecpar)
-            return found || videoPackets >= headVideoPacketBudget
+            if carriesDolbyVisionUnits(packet, framing: framing) { carriesDolbyVision = true }
+            found = found || HDR10PlusMetadataScan.packetCarriesHDR10Plus(packet, codecParameters: codecpar)
+            return carriesDolbyVision || found || videoPackets >= headVideoPacketBudget
+        }
+        guard found, !carriesDolbyVision else { return false }
+        let statics = staticMetadata(demuxer: demuxer, videoStreamIndex: videoStreamIndex, codecpar: codecpar)
+        let generator = DolbyVisionRPUGenerator(level6: statics.level6, primaryIndex: statics.primaryIndex)
+        guard generator.rpuNAL(for: HDR10PlusDolbyVisionInjector.staticLevel1(statics.level6), opensShot: true) != nil else {
+            EngineLog.emit("[HDR10PlusDolbyVision] libdovi wrote no RPU for this source: "
+                           + (generator.lastError ?? "no reason given"), category: .engine)
+            return false
+        }
+        return true
+    }
+
+    static func carriesDolbyVisionUnits(_ packet: UnsafePointer<AVPacket>, framing: VideoNALFraming) -> Bool {
+        guard let data = packet.pointee.data, packet.pointee.size > 2 else { return false }
+        var found = false
+        A53SEIParser.forEachNAL(data, Int(packet.pointee.size), framing) { nal, length in
+            guard length >= 2 else { return }
+            let type = (nal[0] >> 1) & 0x3F
+            if type == 62 || type == 63 { found = true }
         }
         return found
+    }
+
+    /// The static half of every RPU. The container's values come first, then the SEI in the `hvcC`, then the
+    /// SEI of the first pictures, which is the only place a transport stream has them. Peeks like
+    /// `headCarriesHDR10Plus`, and only while something is missing.
+    static func staticMetadata(
+        demuxer: Demuxer, videoStreamIndex: Int32, codecpar: UnsafePointer<AVCodecParameters>
+    ) -> HDR10PlusDolbyVisionMapping.Conversion {
+        var values = HDR10StaticMetadataSEI.declared(by: codecpar).values
+        if !values.isComplete {
+            let framing = A53SEIParser.nalFraming(
+                codec: .hevc, extradata: codecpar.pointee.extradata, size: Int(codecpar.pointee.extradata_size))
+            var videoPackets = 0
+            try? demuxer.peekPackets(maxPackets: headPacketFuse) { packet in
+                guard packet.pointee.stream_index == videoStreamIndex else { return false }
+                videoPackets += 1
+                if let data = packet.pointee.data, packet.pointee.size > 0 {
+                    values = values.filling(from: HDR10StaticMetadataSEI.scan(
+                        data, size: Int(packet.pointee.size), codec: .hevc, framing: framing))
+                }
+                return values.isComplete || videoPackets >= headVideoPacketBudget
+            }
+        }
+        var result = conversion(from: values)
+        // A container may state the luminance without the primaries, which `declared` treats as nothing.
+        if values.masteringDisplay == nil,
+           let item = av_packet_side_data_get(codecpar.pointee.coded_side_data, codecpar.pointee.nb_coded_side_data,
+                                              AV_PKT_DATA_MASTERING_DISPLAY_METADATA),
+           let raw = item.pointee.data, item.pointee.size >= MemoryLayout<AVMasteringDisplayMetadata>.size {
+            let metadata = raw.withMemoryRebound(to: AVMasteringDisplayMetadata.self, capacity: 1) { $0.pointee }
+            if metadata.has_luminance != 0, metadata.max_luminance.den != 0, metadata.min_luminance.den != 0,
+               metadata.max_luminance.num > 0 {
+                result.level6.maxMasteringLuminance = Int(av_q2d(metadata.max_luminance).rounded())
+                result.level6.minMasteringLuminance = Int((av_q2d(metadata.min_luminance) * 10_000).rounded())
+            }
+        }
+        return result
+    }
+
+    /// Level 6 and the Level 9 index from the two HDR10 SEI payloads. What is missing keeps the generator's
+    /// default.
+    static func conversion(from values: HDR10StaticMetadataSEI.Values) -> HDR10PlusDolbyVisionMapping.Conversion {
+        var level6 = HDR10PlusDolbyVisionMapping.Level6.generatorDefault
+        var primaryIndex: Int?
+        if let statics = HDR10StaticMetadata(masteringDisplayColorVolume: values.masteringDisplay,
+                                             contentLightLevel: values.contentLightLevel) {
+            if statics.masteringPeakNits > 0 {
+                level6.maxMasteringLuminance = Int(statics.masteringPeakNits.rounded())
+                level6.minMasteringLuminance = Int((statics.masteringMinNits * 10_000).rounded())
+            }
+            level6.maxCLL = statics.maxCLL
+            level6.maxFALL = statics.maxFALL
+        }
+        if let bytes = values.masteringDisplay.map({ [UInt8]($0) }), bytes.count == HDR10StaticMetadataSEI.masteringDisplaySize {
+            // Green, blue, red, white in the SEI; red, green, blue, white in the table.
+            let xy = [8, 10, 0, 2, 4, 6, 12, 14].map { Double(Int(bytes[$0]) << 8 | Int(bytes[$0 + 1])) / 50_000 }
+            primaryIndex = HDR10PlusDolbyVisionMapping.primaryIndex(xy)
+        }
+        return .init(level6: level6, primaryIndex: primaryIndex)
     }
 
     /// The load's log line for a host that asked.
@@ -235,6 +335,6 @@ enum HDR10PlusDolbyVisionPolicy {
         if !optionsAllow(options) {
             return "not converting, a live or software-path session, or one that asks for no Dolby Vision or no HDR10+"
         }
-        return "not converting, no HDR10+ in the source's first video packets"
+        return "not converting, no HDR10+ this conversion can serve in the source's first video packets"
     }
 }

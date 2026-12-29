@@ -927,7 +927,7 @@ See [whole-probe limits and cancellation](api.md#whole-probe-limits-and-cancella
 **What the engine sends.** Dolby Vision Profile 8.1, on the same route as a film that has it on disc (`hvc1`, `dvvC`, `SUPPLEMENTAL-CODECS="dvh1.08.LL/db1p"`, Dolby Vision display criteria).
 
 - The picture data is unchanged, and the HDR10+ stays in it.
-- Each picture gets one RPU, Dolby Vision's metadata unit, as its last NAL unit. The I-frame playlist carries them too.
+- Each picture gets one RPU, Dolby Vision's metadata unit, as its last NAL unit (before an end of sequence unit). The I-frame playlist carries them too.
 - The Dolby Vision level comes from the size and frame rate, by FFmpeg's table (`dv_levels[]` in `libavcodec/dovi_rpuenc.c`).
 
 **What is carried over.** The brightness of each scene, not the creative intent. The HDR10+ tone curves (Bezier) are not translated. The mapping is the one of [`dovi_tool generate --hdr10plus-json`](https://github.com/quietvoid/dovi_tool), and libdovi writes the RPUs.
@@ -937,7 +937,7 @@ See [whole-probe limits and cancellation](api.md#whole-probe-limits-and-cancella
 | Level 1 maximum | The HDR10+ peak, the largest value of its distribution |
 | Level 1 average | `average_maxrgb` |
 | Level 1 minimum | Always 0 |
-| Level 6 | The static HDR10 metadata (mastering display, MaxCLL, MaxFALL). 1000 and 0.0001 cd/m² when the file states none |
+| Level 6 | The static HDR10 metadata (mastering display, MaxCLL, MaxFALL), from the container or the first pictures. 1000 and 0.0001 cd/m² when the file states none |
 | Level 9 | The mastering primaries, when they are one of Dolby's predefined sets |
 
 Level 1 is clamped for CM v4.0 as dovi_tool clamps it.
@@ -948,14 +948,16 @@ Level 1 is clamped for CM v4.0 as dovi_tool clamps it.
 **When it applies.** The decision falls at load, before the display is asked for a mode, so all of these have to hold:
 
 - The display presents Dolby Vision.
-- The source is HEVC with PQ and has no Dolby Vision of its own.
+- The source is HEVC with PQ and has no Dolby Vision of its own, neither in the container nor in the first pictures.
 - One of the first eight video packets carries HDR10+. They are read on the load's own connection and then played.
 - The session is VOD on the native path.
 - `dolbyVisionHandling` is not `.baseLayerOnly` and `hdr10PlusHandling` is not `.strip`.
 
-The log says which one failed (`convertsHDR10PlusToDolbyVision: not converting, ...`). A session that ends up on the software path after the display was asked plays as its HDR10+ source.
+The log says which one failed (`convertsHDR10PlusToDolbyVision: not converting, ...`).
 
-**What a host sees.** `videoFormat` reads `.dolbyVision`, `sourceVideoFormat` keeps what the file carries, and `dolbyVisionConversion` reads `.hdr10PlusToProfile81`. In-place rebuilds keep the load's decision, because they do not ask the display again. So `reloadAtCurrentPosition(applying:)` refuses to change the option.
+**With bitstream passthrough the conversion does not happen.** Audio sent as a bitstream plays on the software path, and only the native path writes the RPUs. The film then plays as its HDR10+ source, on a display that was already switched to Dolby Vision. The same goes for every other session that ends up on the software path after the display was asked.
+
+**What a host sees.** `videoFormat` reads `.dolbyVision`, `sourceVideoFormat` keeps what the file carries, and `dolbyVisionConversion` reads `.hdr10PlusToProfile81`. `captureDisplayedFrame()` reads the frame the way it does for any Dolby Vision title, so a screenshot leaves the picture alone. In-place rebuilds keep the load's decision, because they do not ask the display again. So `reloadAtCurrentPosition(applying:)` refuses to change the option.
 
 **How it was checked.** On hdr10plus_tool's test stream, a reference model of these steps and dovi_tool itself gave the same Level 1 on all 259 pictures. `HDR10PlusDolbyVisionTests` pins the Swift side to that model and reads the RPUs back with libdovi.
 

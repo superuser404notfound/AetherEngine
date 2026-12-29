@@ -96,6 +96,16 @@ extension AetherEngine {
             capabilities: presentsBaseLayer ? capabilities.withoutDolbyVision() : capabilities)
     }
 
+    /// `videoFormat` after an in-place rebuild of a session that converts HDR10+ to Dolby Vision. The rebuild
+    /// may drop the conversion (software path, `.strip`, `.baseLayerOnly`) or take it up again, and asks the
+    /// display nothing, so an SDR answer stands.
+    nonisolated static func rebuiltConversionLabel(
+        published: VideoFormat, clamped: VideoFormat, sourceCarriesHDR10Plus: Bool
+    ) -> VideoFormat {
+        presentedVideoFormat(effectiveFormat: clamped, panelPresentsHDR: published != .sdr,
+                             sourceCarriesHDR10Plus: sourceCarriesHDR10Plus)
+    }
+
     /// What the load's probe reads off the video stream for the format clamp and the source labels. A
     /// rebuild that stays on the same title keeps the probe's values; a disc title switch on a custom
     /// source reaches the rebuild without a probe, so it reads them again from the reopened title.
