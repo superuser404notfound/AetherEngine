@@ -691,9 +691,9 @@ Many IPTV and debrid plans cap simultaneous connections. Two options cover the t
 - **`maxConcurrentSourceRequests`**: set it to the provider's limit. `1` also turns off the engine's speculative side requests.
 - **`heldSourceConnection`**: for origins that punish the request rate instead. They refuse new requests for minutes while still serving one that is already open. The engine asks once and keeps reading from that one connection (HTTP/1.1 only, no system proxy).
 
-A channel change needs no option: a new `load()` opens its source only after the old session's main source is closed ([how, and what is not covered](architecture.md#closing-the-old-source-before-the-next-open)).
-
 Both are in [api.md › maxConcurrentSourceRequests](api.md#maxconcurrentsourcerequests) and [heldSourceConnection](api.md#heldsourceconnection).
+
+A channel change needs no option: a new `load()` opens its source only after the old session's main source is closed ([how, and what is not covered](architecture.md#closing-the-old-source-before-the-next-open)).
 
 ## Custom input
 

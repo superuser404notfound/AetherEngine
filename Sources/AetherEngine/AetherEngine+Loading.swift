@@ -1708,16 +1708,27 @@ extension AetherEngine {
             session.unopenedDemuxer = unopenedDemuxer
             registerOpening(unopenedDemuxer)
         }
+        // One step of the start. A failed one stops the session, whose demuxers then close in the background.
+        // `source` is named too: a start that stopped the session itself hands nothing back.
+        let source = preopenedDemuxer ?? unopenedDemuxer
+        func startStep<T: Sendable>(_ step: @escaping @Sendable () throws -> T) async throws -> T {
+            let (result, closing) = await BlockingWork.detached(priority: .userInitiated) {
+                [session, source] () -> (Result<T, any Error>, [Demuxer]) in
+                do { return (.success(try step()), []) } catch {
+                    let closing = session.stopHandingBackDemuxers(reason: .loadFailed)
+                    return (.failure(error), closing + [source].compactMap(\.self))
+                }
+            }.value
+            noteAbandoned(closing)
+            return try result.get()
+        }
         // session.start() opens its own Demuxer + prewarm seek (~1-3 s on slow CDN); detach so @MainActor doesn't block.
         var playbackURL: URL
         if let resolvePanelRouting {
             // AE#348: the panel is still switching. Produce the first segments now and choose the
             // playlist once `resolvePanelRouting` has the settled answer; `panelIsInHDRMode` above was
             // read before that and is not what routes this session.
-            try await BlockingWork.detached(priority: .userInitiated) { [session] in
-                do { try session.prepare() }
-                catch { session.stop(reason: .loadFailed); throw error }
-            }.value
+            try await startStep { try session.prepare() }
             let routesAsHDRPanel: Bool
             do {
                 routesAsHDRPanel = try await resolvePanelRouting(session.reopenedVideo)
@@ -1726,18 +1737,12 @@ extension AetherEngine {
                     session.notePanelPresentsHDR(true)
                 }
             } catch {
-                session.stop(reason: .loadFailed)
+                noteAbandoned(session.stopHandingBackDemuxers(reason: .loadFailed))
                 throw error
             }
-            playbackURL = try await BlockingWork.detached(priority: .userInitiated) { [session] in
-                do { return try session.serve(panelIsInHDRMode: routesAsHDRPanel) }
-                catch { session.stop(reason: .loadFailed); throw error }
-            }.value
+            playbackURL = try await startStep { try session.serve(panelIsInHDRMode: routesAsHDRPanel) }
         } else {
-            playbackURL = try await BlockingWork.detached(priority: .userInitiated) { [session] in
-                do { return try session.start() }
-                catch { session.stop(reason: .loadFailed); throw error }
-            }.value
+            playbackURL = try await startStep { try session.start() }
         }
         // AirPlay (#86): while external playback is active, serve the loopback over the device's LAN IP so
         // the receiver reaches the engine-processed stream (DV/Atmos/subtitles preserved). An HDR/DV master
@@ -1754,7 +1759,7 @@ extension AetherEngine {
         // one through `onVODSourceFailed` (its identity check drops it). Fail the load with it
         // instead of mounting a session that will never serve a segment.
         if let failure = session.pendingVODSourceFailure {
-            session.stop(reason: .loadFailed)
+            noteAbandoned(session.stopHandingBackDemuxers(reason: .loadFailed))
             throw Self.hostFacingLoadError(failure)
         }
         self.nativeVideoSession = session
@@ -2781,10 +2786,7 @@ extension AetherEngine {
     ) async throws {
         var unconsumedDemuxer = preopenedDemuxer
         defer {
-            if let dem = unconsumedDemuxer {
-                dem.markClosed()
-                BlockingWork.detached { dem.close() }
-            }
+            if let dem = unconsumedDemuxer { abandon(dem) }
         }
         if let hook = beforeSoftwareHostBuildForTesting {
             await hook()
@@ -3125,11 +3127,7 @@ extension AetherEngine {
                 try checkLoadCurrent(generation)
             }
         } catch {
-            let dem = host.stopDetachingDemuxer()
-            BlockingWork.detached { [dem, unopenedDemuxer] in
-                dem?.close()
-                unopenedDemuxer?.close()
-            }
+            abandon(host.stopDetachingDemuxer(), handedOffDemuxer, unopenedDemuxer)
             if self.softwareHost === host { self.softwareHost = nil }
             throw error
         }
@@ -3164,10 +3162,7 @@ extension AetherEngine {
     ) async throws {
         var unconsumedDemuxer = preopenedDemuxer
         defer {
-            if let dem = unconsumedDemuxer {
-                dem.markClosed()
-                BlockingWork.detached { dem.close() }
-            }
+            if let dem = unconsumedDemuxer { abandon(dem) }
         }
         if let hook = beforeAudioHostBuildForTesting {
             await hook()
@@ -3270,11 +3265,7 @@ extension AetherEngine {
             // AE#781: a rendered bed or E-AC-3 JOC keeps the HDMI route in Atmos, as under a picture.
             followAtmosOutput()
         } catch {
-            let dem = host.stopDetachingDemuxer()
-            BlockingWork.detached { [dem, unopenedDemuxer] in
-                dem?.close()
-                unopenedDemuxer?.close()
-            }
+            abandon(host.stopDetachingDemuxer(), handedOffDemuxer, unopenedDemuxer)
             if self.audioHost === host { self.audioHost = nil }
             throw error
         }
@@ -3738,6 +3729,7 @@ extension AetherEngine {
                     return nil
                 }
                 EngineLog.emit("[AetherEngine] reload: disc URL reopen failed: \(error)", category: .engine)
+                abandon(d)
                 activeAudioTrackIndex = previousAudioIndex
                 publishError(.reloadFailed, "Reload failed: \(error.localizedDescription)", underlying: error)
                 return error

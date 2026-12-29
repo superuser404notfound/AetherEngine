@@ -9,7 +9,8 @@ import Foundation
 /// One gate per engine. Engines in one process never wait for each other's sources.
 @MainActor
 final class SourceCloseGate {
-    /// The longest any open waits for one close, counted from the start of that close. A normal close takes
+    /// The longest any open waits for one close, counted from the start of that close, or for a failed load from the
+    /// teardown after it. A normal close takes
     /// milliseconds, and the longest wait inside the engine's own teardown is the 3 s it gives a producer to
     /// finish. Past this the close is hung and is no longer waited for, by this load or by a later one.
     /// It does not run while the device sleeps, when no close can make progress either.

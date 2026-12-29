@@ -3732,6 +3732,22 @@ public final class AetherEngine: ObservableObject {
 
     func unregisterOpening(_ demuxer: Demuxer?) { openingDemuxers.removeAll { $0 === demuxer } }
 
+    /// The demuxers that loads and rebuilds gave up without being replaced, mostly because they failed. The next
+    /// load's `stopInternal` has its open wait for them. They are not handed to the gate when they are given up: a
+    /// reroute may follow inside the same load, and that does not wait for itself.
+    private(set) var abandonedDemuxers: [Demuxer] = []
+
+    /// For demuxers that somebody else closes.
+    func noteAbandoned(_ demuxers: [Demuxer]) { abandonedDemuxers += demuxers }
+
+    /// Closes `demuxers` off the main actor.
+    func abandon(_ demuxers: Demuxer?...) {
+        let closing = demuxers.compactMap(\.self)
+        closing.forEach { $0.markClosed() }
+        noteAbandoned(closing)
+        BlockingWork.detached { closing.forEach { $0.close() } }
+    }
+
     /// Test seam: suspends `awaitAudioSessionCategoryConfigured()` so tests can deterministically
     /// exercise startup probe overlap and early supersession on every platform.
     var audioSessionCategoryWaitForTesting: (@MainActor () async -> Void)?
@@ -6540,6 +6556,8 @@ public final class AetherEngine: ObservableObject {
         )
         var probeOpened = false
         var probeFailure: Error?
+        // No route takes a probe that failed to open, so it closes here, whichever way this load ends.
+        defer { if !probeOpened { abandon(probe) } }
         do {
             try await probeTask.value
             probeOpened = true
@@ -7012,10 +7030,7 @@ public final class AetherEngine: ObservableObject {
             }
             do {
                 if useNativeAudio {
-                    if probeOpened {
-                        probe.markClosed()
-                        BlockingWork.detached { [probe] in probe.close() }
-                    }
+                    if probeOpened { abandon(probe) }
                     try await loadAudioNative(url: url, startPosition: startPosition, httpHeaders: options.httpHeaders, generation: gen)
                     try checkLoadCurrent(gen)
                     audioSessionRequestsOwnedByAVFoundation = true
@@ -7960,8 +7975,7 @@ public final class AetherEngine: ObservableObject {
                presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer,
                opensProfile5: sourceOpensProfile5InSoftware) {
             closeFailedLoadLiveIngest()
-            probe.markClosed()
-            BlockingWork.detached { [probe] in probe.close() }
+            abandon(probe)
             let profileLabel = "\(correctedDVProfile ?? dvConfig.profile)"
             EngineLog.emit(
                 "[AetherEngine] DV Profile \(profileLabel) routed to the software path; IPT-PQ-c2 has "
@@ -7979,8 +7993,7 @@ public final class AetherEngine: ObservableObject {
            probe.audioStreamIndex < 0,
            probe.firstAudioStreamIndexByType < 0 {
             closeFailedLoadLiveIngest()
-            probe.markClosed()
-            BlockingWork.detached { [probe] in probe.close() }
+            abandon(probe)
             EngineLog.emit(
                 "[AetherEngine] demuxed-audio live source routed to the software path "
                 + "(codec=\(detectedCodecID.rawValue)); side-audio merge is native-only, failing fast",
@@ -11783,6 +11796,10 @@ public final class AetherEngine: ObservableObject {
         for demuxer in openingDemuxers {
             demuxer.markClosed()
             if !startupContinuesAcrossReroute { sourceCloses.expectClose(of: demuxer) }
+        }
+        if !startupContinuesAcrossReroute {
+            abandonedDemuxers.forEach { sourceCloses.expectClose(of: $0) }
+            abandonedDemuxers = []
         }
         liveTelemetrySampler?.stop()
         liveTelemetrySampler = nil
