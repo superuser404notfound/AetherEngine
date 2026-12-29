@@ -67,13 +67,13 @@ func printUsage() {
 
     Usage:
       aetherctl probe [--title N | --playlist NAME] [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>
-      aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--untagged-color hdr10|hlg] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto]] [--audio-index N] [--stereo auto|mono|sbs|ou] [--picture-area x,y,w,h | --detect-picture-area [--picture-area-budget S]] <url>
-      aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] <url>
+      aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--hdr10plus-dv] [--untagged-color hdr10|hlg] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto]] [--audio-index N] [--stereo auto|mono|sbs|ou] [--picture-area x,y,w,h | --detect-picture-area [--picture-area-budget S]] <url>
+      aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] [--hdr10plus-dv] <url>
       aetherctl swdecode [--frames N] <url>
       aetherctl bench [--iterations N] [--json out.json] [--baseline base.json] [--tolerance PCT]
       aetherctl bench --compare <base.json> <new.json> [--tolerance PCT]
       aetherctl play [--fel [--fel-output]] [--upscale [--line-art]] [--upscale-fullhd] [--ewa-lanczos SPEC] [--tone-map NITS] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-rebuffer-resume SECONDS] [--live-cushion SECONDS] [--live-join-at-start] [--dvr-window N] [--subs <codec-or-lang>]
-                 [--assert-dv] [--dv-base-layer | --dv-base-layer-p7]
+                 [--assert-dv] [--dv-base-layer | --dv-base-layer-p7] [--hdr10plus-dv]
                  [--start-position S] [--switch-audio <index>[@ms]] [--live-reopen-param NAME]
                  [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]] [--cc 608|708|both]
                  [--subtitle-offset-reach SECONDS] [--subtitle-delay-reach SECONDS] [--subtitle-advance-reach SECONDS]
@@ -126,7 +126,7 @@ func printUsage() {
                       --sequential-origin declares a fake-range origin (one unranged
                       GET, no ranged probes) and needs --declared-duration on VOD
                       since the tail estimate is skipped)
-      aetherctl segverify [--from N] [--count K] [--no-dv] [--force-dv] [--dv-base-layer] [--dump <dir>] <url>
+      aetherctl segverify [--from N] [--count K] [--no-dv] [--force-dv] [--dv-base-layer] [--hdr10plus-dv] [--dump <dir>] <url>
                           (#92: SW-decode each segment in isolation; framesDecoded==0 => not independent)
       aetherctl disc-inspect <disc.iso>
       aetherctl dovitest [--out PATH.hevc] <file>
@@ -208,6 +208,15 @@ func printUsage() {
                      record over a BT.2020 YCbCr VUI (a relabelled P7 /
                      P8 remux); a genuine P5 has no base layer and keeps
                      its route. Also accepted by `play`.
+      --hdr10plus-dv LoadOptions.convertsHDR10PlusToDolbyVision: on a
+                     display with Dolby Vision, serve an HEVC PQ source
+                     carrying HDR10+ as Dolby Vision Profile 8.1, one
+                     RPU per picture generated from its HDR10+ (libdovi,
+                     dovi_tool's mapping). serve / validate / segverify
+                     build the engine directly and convert whatever the
+                     source carries (no HDR10+ falls back to its static
+                     metadata); `play` goes through the load, which first
+                     proves the HDR10+. Also accepted by `segverify`.
 
     Flags (play only):
       --dv-base-layer-p7
@@ -441,6 +450,7 @@ if first == "segverify" {
     let noDV    = takeFlag("--no-dv", from: &rest)
     let forceDV = takeFlag("--force-dv", from: &rest)
     let dvBaseLayer = takeFlag("--dv-base-layer", from: &rest)
+    let hdr10PlusDV = takeFlag("--hdr10plus-dv", from: &rest)
     let dumpDir = takeStringFlag("--dump", from: &rest)
     guard let urlArg = rest.first(where: { !$0.hasPrefix("--") }) else {
         print("ERROR: segverify requires a <url> argument")
@@ -451,6 +461,7 @@ if first == "segverify" {
     exit(runSegVerify(url: parseSourceURL(urlArg), from: fromIdx, count: count, dvModeAvailable: !noDV,
                       forceDVWithoutDisplay: forceDV,
                       dolbyVisionHandling: dvBaseLayer ? .baseLayerOnly : .automatic,
+                      convertsHDR10PlusToDolbyVision: hdr10PlusDV,
                       dumpDir: dumpDir))
 }
 
@@ -1022,6 +1033,8 @@ if first == "play" {
     }
     let playDVHandling: DolbyVisionHandling = playDVBaseLayer
         ? .baseLayerOnly : (playDVBaseLayerP7 ? .baseLayerOnlyForProfile7 : .automatic)
+    // `LoadOptions.convertsHDR10PlusToDolbyVision`: an HDR10+ source as Dolby Vision on a DV display.
+    let playHDR10PlusDV = takeFlag("--hdr10plus-dv", from: &rest)
     // AE#560: record the live source to a file from the session's existing connection.
     let playRecord = takeStringFlag("--record", from: &rest).map { URL(fileURLWithPath: $0) }
     // AE#1257: with --record, start the recording this many seconds behind the playhead.
@@ -1540,6 +1553,7 @@ if first == "play" {
                  serveIFrames: playServesIFrames,
                  bitmapText: playBitmapText,
                  dolbyVisionHandling: playDVHandling,
+                 convertsHDR10PlusToDolbyVision: playHDR10PlusDV,
                  preferDualLayerDolbyVision: playPreferDualLayerDV,
                  dualLayerRoute: playFelOutput ? .avPlayerOutput : .softwareHost,
                  upscalesLowResolutionVideo: playUpscale,
@@ -1561,6 +1575,7 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
     let forceDV = takeFlag("--force-dv", from: &rest)
     // The base layer of a Dolby Vision source, the Dolby Vision left out of the container.
     let dvHandling: DolbyVisionHandling = takeFlag("--dv-base-layer", from: &rest) ? .baseLayerOnly : .automatic
+    let hdr10PlusDV = takeFlag("--hdr10plus-dv", from: &rest)
     let framesOverride = takeIntFlag("--frames", from: &rest)
     let atSeconds = takeDoubleFlag("--at", from: &rest) ?? 60.0
     let extractLoops = takeIntFlag("--loops", from: &rest) ?? 1
@@ -1721,7 +1736,7 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
                        discPlaylist: probePlaylist))
     case "serve":
         runServe(url: url, dvModeAvailable: dvModeAvailable, forceDVWithoutDisplay: forceDV,
-                 dolbyVisionHandling: dvHandling,
+                 dolbyVisionHandling: dvHandling, convertsHDR10PlusToDolbyVision: hdr10PlusDV,
                  nativeSubsIndex: nativeSubsIndex, startPosition: startPosition,
                  audioDelayMs: serveAudioDelayMs, iFrames: serveIFrames,
                  objectAudioRendering: serveObjectAudioRendering,
@@ -1731,7 +1746,7 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
                      ? surveyPictureArea(url: url, budgetSeconds: servePictureAreaBudget) : nil))
     case "validate":
         exit(runValidate(url: url, dvModeAvailable: dvModeAvailable, forceDVWithoutDisplay: forceDV,
-                         dolbyVisionHandling: dvHandling))
+                         dolbyVisionHandling: dvHandling, convertsHDR10PlusToDolbyVision: hdr10PlusDV))
     case "swdecode":
         exit(runSWDecode(url: url, maxPackets: framesOverride ?? 100))
     case "extract":

@@ -834,6 +834,11 @@ public final class AetherEngine: ObservableObject {
     /// so a reload builds the same frame grid without the probe that measured it.
     var sourceMeasuredFrameRate: AVRational? = nil
 
+    /// This session serves its HDR10+ source as Dolby Vision Profile 8.1 (`convertsHDR10PlusToDolbyVision`).
+    /// Decided by `load`, which asked the display for Dolby Vision accordingly, and replayed by in-place
+    /// rebuilds, which ask the display for nothing.
+    var sourceConvertsHDR10PlusToDolbyVision = false
+
     /// AE#541: the two load-time terms of the HDR route that a reload cannot take again. The criteria
     /// readout is only an answer around the handshake, and an in-place rebuild runs none, so an audio
     /// pick that routed from the raw `panelIsInHDRMode` alone dropped an HDR title from the master to
@@ -6426,6 +6431,8 @@ public final class AetherEngine: ObservableObject {
         var detectedVideoStereoLayout: VideoStereoLayout? = nil
         var detectedVideoProjection: VideoProjection? = nil
         var detectedDVProfile: Bool = false
+        // `convertsHDR10PlusToDolbyVision` resolved against this source and display.
+        var detectedConvertsHDR10PlusToDolbyVision = false
         // `dolbyVisionHandling = .baseLayerOnly` resolved against this source: the two halves the
         // format clamp, the criteria request and the software-path guard below all read.
         var detectedDVBaseLayerPresentable = false
@@ -6610,10 +6617,29 @@ public final class AetherEngine: ObservableObject {
                        presentsBaseLayer: presentsDolbyVisionBaseLayer) {
                     EngineLog.emit(line, category: .engine)
                 }
+                // HDR10+ -> Dolby Vision: decided before the display is asked for a mode, so a converting session
+                // asks for Dolby Vision. Peeks the probe demuxer's own head, so it costs no second connection.
+                let hdr10PlusEligible = HDR10PlusDolbyVisionPolicy.sourceIsEligible(
+                    codecID: detectedCodecID, hasDolbyVisionRecord: detectedDVProfileNum != nil,
+                    colorTransfer: stream.pointee.codecpar.pointee.color_trc)
+                if HDR10PlusDolbyVisionPolicy.worthReadingHead(
+                    options: options, displayPresentsDolbyVision: sessionDisplayCaps.supportsDolbyVision,
+                    sourceEligible: hdr10PlusEligible) {
+                    let headIndex = videoIdx
+                    detectedConvertsHDR10PlusToDolbyVision = await BlockingWork.detached(priority: .userInitiated) { [probe] in
+                        HDR10PlusDolbyVisionPolicy.headCarriesHDR10Plus(demuxer: probe, videoStreamIndex: headIndex)
+                    }.value
+                }
+                if options.convertsHDR10PlusToDolbyVision {
+                    let outcome = HDR10PlusDolbyVisionPolicy.outcomeDescription(
+                        options: options, displayPresentsDolbyVision: sessionDisplayCaps.supportsDolbyVision,
+                        sourceEligible: hdr10PlusEligible, converts: detectedConvertsHDR10PlusToDolbyVision)
+                    EngineLog.emit("[AetherEngine] convertsHDR10PlusToDolbyVision: \(outcome)", category: .engine)
+                }
                 detectedBaseTransfer = stream.pointee.codecpar.pointee.color_trc
                 // One rule with the rebuild's clamp, so the two cannot drift.
                 effectiveFormat = Self.rebuildClampedVideoFormat(
-                    sourceFormat: detectedFormat,
+                    sourceFormat: detectedConvertsHDR10PlusToDolbyVision ? .dolbyVision : detectedFormat,
                     baseTransfer: detectedBaseTransfer,
                     dolbyVisionHandling: sessionDVHandling,
                     baseLayerPresentable: detectedDVBaseLayerPresentable,
@@ -6646,7 +6672,8 @@ public final class AetherEngine: ObservableObject {
                 // DV->HDR10 when the panel can't host it; we don't pre-strip engine-side. Pairs with
                 // always-emit-SUPPLEMENTAL + no-strip in HLSVideoEngine's profile81/profile84 emission.
                 // The base-layer route is the one exception: it serves hvc1 and asks for hvc1.
-                detectedDVProfile = (detectedFormat == .dolbyVision) && !presentsDolbyVisionBaseLayer
+                detectedDVProfile = ((detectedFormat == .dolbyVision) && !presentsDolbyVisionBaseLayer)
+                    || detectedConvertsHDR10PlusToDolbyVision
                 detectedFieldOrder = stream.pointee.codecpar.pointee.field_order
                 let width = stream.pointee.codecpar.pointee.width
                 let height = stream.pointee.codecpar.pointee.height
@@ -6840,6 +6867,7 @@ public final class AetherEngine: ObservableObject {
         sessionVideoBaseTransfer = detectedBaseTransfer
         sourceDVProfile = detectedDVProfileNum
         sourceMeasuredFrameRate = measuredFrameRate
+        sourceConvertsHDR10PlusToDolbyVision = detectedConvertsHDR10PlusToDolbyVision
         sourceVideoFrameRate = detectedRate
         sourceVideoBitrate = detectedVideoBitrate
         sourceVideoStreamFormat = detectedVideoStreamFormat
@@ -7921,6 +7949,20 @@ public final class AetherEngine: ObservableObject {
             EngineLog.emit("[AetherEngine] TEST override: forcing software path", category: .engine)
         }
         EngineLog.emit("[AetherEngine] dispatch: codec=\(detectedCodecID.rawValue) → \(useSoftwarePath ? "software" : "native")\(videoTranscodeCodec.map { " (transcoded to \($0.rawValue))" } ?? "")", category: .engine)
+        if useSoftwarePath, detectedConvertsHDR10PlusToDolbyVision {
+            // The RPUs are written by the native path's segment producer, so here the HDR10+ source is
+            // presented as it is, on a display that was already asked for Dolby Vision.
+            detectedConvertsHDR10PlusToDolbyVision = false
+            sourceConvertsHDR10PlusToDolbyVision = false
+            effectiveFormat = Self.rebuildClampedVideoFormat(
+                sourceFormat: detectedFormat, baseTransfer: detectedBaseTransfer, dolbyVisionHandling: sessionDVHandling,
+                baseLayerPresentable: detectedDVBaseLayerPresentable, capabilities: sessionDisplayCaps)
+            sessionClampedVideoFormat = effectiveFormat
+            if videoFormat == .dolbyVision { videoFormat = effectiveFormat }
+            EngineLog.emit(
+                "[AetherEngine] convertsHDR10PlusToDolbyVision: routed to the software path after the display "
+                + "was asked for Dolby Vision; served as its HDR10+ source, no RPUs", category: .engine)
+        }
         // #361: routing is settled here and not at the first `useSoftwarePath` assignment; the
         // interlace refute probe and the VideoToolbox capability probe above can both overturn it,
         // and the refute probe decodes a real sample, which is work worth showing.
@@ -8141,6 +8183,7 @@ public final class AetherEngine: ObservableObject {
                     forcedDolbyVisionYieldsToHDR10Plus: forcedDVYieldsToHDR10Plus,
                     // Unresolved after a failed probe: the session resolves it when its own open has the profile.
                     dolbyVisionHandling: probeOpened ? sessionDVHandling : options.dolbyVisionHandling,
+                    convertsHDR10PlusToDolbyVision: detectedConvertsHDR10PlusToDolbyVision,
                     dolbyVisionRPUProfile: detectedDVRPUProfile,
                     measuredFrameRate: measuredFrameRate,
                     matchContentEnabled: options.matchContentEnabled,
@@ -9662,6 +9705,7 @@ public final class AetherEngine: ObservableObject {
         sourceDolbyVisionRPUProfile = nil
         sourceDolbyVisionRPUMissing = false
         sourceMeasuredFrameRate = nil
+        sourceConvertsHDR10PlusToDolbyVision = false
         sessionPanelHDRReadout = nil
         sessionObservedDisplayCaps = nil
         sourceVideoFrameRate = nil

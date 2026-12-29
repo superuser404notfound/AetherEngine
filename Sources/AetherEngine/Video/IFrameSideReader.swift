@@ -9,6 +9,10 @@ final class IFrameSideReader: @unchecked Sendable {
     private let open: (Demuxer) throws -> Void
     private let cleanup: () -> Void
     private let convertP7ToProfile81: Bool
+    /// The session's HDR10+ -> Dolby Vision rewrite, so a trick-play picture carries the RPU its segment
+    /// counterpart does. One generator for the reader (its pairs are per shot), a fresh injector per
+    /// keyframe: a keyframe read on its own opens its shot.
+    private let hdr10PlusDolbyVision: DolbyVisionRPUGenerator?
     private let nalFraming: VideoNALFraming
     /// `LoadOptions.hdr10PlusHandling == .strip`: the trick-play keyframes lose their HDR10+ like the playing samples.
     private let stripHDR10PlusCodec: AVCodecID?
@@ -50,6 +54,7 @@ final class IFrameSideReader: @unchecked Sendable {
     init(open: @escaping (Demuxer) throws -> Void,
          cleanup: @escaping () -> Void = {},
          convertP7ToProfile81: Bool = false,
+         hdr10PlusDolbyVision: HDR10PlusDolbyVisionMapping.Conversion? = nil,
          nalFraming: VideoNALFraming = .lengthPrefixed(size: 4),
          stripHDR10PlusCodec: AVCodecID? = nil,
          readDeadlineSeconds: TimeInterval = 8,
@@ -57,6 +62,9 @@ final class IFrameSideReader: @unchecked Sendable {
         self.open = open
         self.cleanup = cleanup
         self.convertP7ToProfile81 = convertP7ToProfile81
+        self.hdr10PlusDolbyVision = hdr10PlusDolbyVision.map {
+            DolbyVisionRPUGenerator(level6: $0.level6, primaryIndex: $0.primaryIndex)
+        }
         self.nalFraming = nalFraming
         self.stripHDR10PlusCodec = stripHDR10PlusCodec
         self.readDeadlineSeconds = readDeadlineSeconds
@@ -170,6 +178,9 @@ final class IFrameSideReader: @unchecked Sendable {
             }
             if let codecID = stripHDR10PlusCodec {
                 HDR10PlusMetadataScan.stripHDR10Plus(packet, codecID: codecID, framing: nalFraming)
+            }
+            if let generator = hdr10PlusDolbyVision {
+                _ = HDR10PlusDolbyVisionInjector(generator: generator).process(packet, framing: nalFraming)
             }
             guard let bytes = packet.pointee.data, packet.pointee.size > 0 else { return nil }
             let size = Int(packet.pointee.size)

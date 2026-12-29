@@ -151,6 +151,7 @@ extension AetherEngine {
         // RPU reading would correct the new title's record there (AE#532). The new title has not been read.
         sourceDolbyVisionRPUProfile = nil
         sourceDolbyVisionRPUMissing = false
+        sourceConvertsHDR10PlusToDolbyVision = false
         sourceDVBLCompatID = inputs.dvBLCompatID
         sourceDolbyVisionBaseLayerPresentable = inputs.baseLayerPresentable
         sourceVideoFormat = inputs.format

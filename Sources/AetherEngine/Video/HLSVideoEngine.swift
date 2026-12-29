@@ -103,6 +103,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// AV1. Set with the video config; read by the macOS label upgrade (`dolbyVisionLabelUpgrade`).
     private(set) var servesComposableDolbyVisionRecord = false
 
+    /// From `LoadOptions.convertsHDR10PlusToDolbyVision`, already resolved by the caller (the display presents
+    /// Dolby Vision, the source carries HDR10+); default false. Acted on in `prepare` for an HEVC PQ source
+    /// with no Dolby Vision record of its own (`hdr10PlusDolbyVisionParameters`).
+    let convertsHDR10PlusToDolbyVision: Bool
+
     /// AE#532: the profile this source's own RPU reports, when the container record was worth doubting
     /// (`DolbyVisionRecordAudit`). nil when nothing was read, which is every source but a Profile 5
     /// record over a BT.2020 YCbCr HDR VUI. The route believes it over the record.
@@ -944,6 +949,77 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// the target's segments from retention).
     var recoverySeekTargetProvider: (@Sendable () -> Double?)?
 
+    /// The Profile 8.1 description of an HDR10+ source this session converts to Dolby Vision: a copy of its
+    /// parameters with a Dolby Vision configuration record (profile 8, compatibility 1, the level its size
+    /// and rate call for, RPU and base layer present), and the static half of every RPU (Level 6 from its
+    /// mastering display and MaxCLL / MaxFALL, Level 9 from its mastering primaries). nil when the session
+    /// does not convert: the option off, a display without Dolby Vision, or a source that is not HEVC PQ or
+    /// already carries a Dolby Vision record.
+    func hdr10PlusDolbyVisionParameters(
+        _ source: UnsafeMutablePointer<AVCodecParameters>, stream: UnsafeMutablePointer<AVStream>
+    ) -> (parameters: OwnedCodecParameters, conversion: HDR10PlusDolbyVisionMapping.Conversion)? {
+        guard convertsHDR10PlusToDolbyVision, dvModeAvailable,
+              source.pointee.codec_id == AV_CODEC_ID_HEVC,
+              source.pointee.color_trc == AVCOL_TRC_SMPTE2084,
+              av_packet_side_data_get(source.pointee.coded_side_data, source.pointee.nb_coded_side_data,
+                                      AV_PKT_DATA_DOVI_CONF) == nil,
+              let copy = OwnedCodecParameters(copying: source) else { return nil }
+        let level = HDR10PlusDolbyVisionMapping.dolbyVisionLevel(
+            width: Int(source.pointee.width), height: Int(source.pointee.height),
+            framesPerSecond: AetherEngine.detectFrameRate(stream: stream))
+        let size = MemoryLayout<AVDOVIDecoderConfigurationRecord>.size
+        guard let item = av_packet_side_data_new(
+            &copy.ptr.pointee.coded_side_data, &copy.ptr.pointee.nb_coded_side_data,
+            AV_PKT_DATA_DOVI_CONF, size, 0) else { return nil }
+        memset(item.pointee.data, 0, size)
+        item.pointee.data.withMemoryRebound(to: AVDOVIDecoderConfigurationRecord.self, capacity: 1) { record in
+            record.pointee.dv_version_major = 1
+            record.pointee.dv_version_minor = 0
+            record.pointee.dv_profile = 8
+            record.pointee.dv_level = UInt8(level)
+            record.pointee.rpu_present_flag = 1
+            record.pointee.el_present_flag = 0
+            record.pointee.bl_present_flag = 1
+            record.pointee.dv_bl_signal_compatibility_id = 1
+        }
+
+        var level6 = HDR10PlusDolbyVisionMapping.Level6.generatorDefault
+        var primaries: [Double]?
+        func double(_ r: AVRational) -> Double { r.den != 0 ? Double(r.num) / Double(r.den) : 0 }
+        if let mdcv = av_packet_side_data_get(source.pointee.coded_side_data, source.pointee.nb_coded_side_data,
+                                              AV_PKT_DATA_MASTERING_DISPLAY_METADATA),
+           let raw = mdcv.pointee.data, mdcv.pointee.size >= MemoryLayout<AVMasteringDisplayMetadata>.size {
+            raw.withMemoryRebound(to: AVMasteringDisplayMetadata.self, capacity: 1) { m in
+                if m.pointee.has_luminance != 0, double(m.pointee.max_luminance) > 0 {
+                    level6.maxMasteringLuminance = Int(double(m.pointee.max_luminance).rounded())
+                    level6.minMasteringLuminance = Int((double(m.pointee.min_luminance) * 10000).rounded())
+                }
+                if m.pointee.has_primaries != 0 {
+                    let p = m.pointee.display_primaries
+                    primaries = [double(p.0.0), double(p.0.1), double(p.1.0), double(p.1.1),
+                                 double(p.2.0), double(p.2.1),
+                                 double(m.pointee.white_point.0), double(m.pointee.white_point.1)]
+                }
+            }
+        }
+        if let clli = av_packet_side_data_get(source.pointee.coded_side_data, source.pointee.nb_coded_side_data,
+                                              AV_PKT_DATA_CONTENT_LIGHT_LEVEL),
+           let raw = clli.pointee.data, clli.pointee.size >= MemoryLayout<AVContentLightMetadata>.size {
+            raw.withMemoryRebound(to: AVContentLightMetadata.self, capacity: 1) { c in
+                level6.maxCLL = Int(c.pointee.MaxCLL)
+                level6.maxFALL = Int(c.pointee.MaxFALL)
+            }
+        }
+        let primaryIndex = primaries.flatMap { HDR10PlusDolbyVisionMapping.primaryIndex($0) }
+        EngineLog.emit(
+            "[HLSVideoEngine] HDR10+ -> Dolby Vision Profile 8.1 level \(level): RPU per picture from its HDR10+ "
+            + "(dovi_tool's mapping, libdovi's generator); L6 mastering \(level6.maxMasteringLuminance) nits, "
+            + "MaxCLL \(level6.maxCLL), MaxFALL \(level6.maxFALL); L9 primaries "
+            + (primaryIndex.map { "index \($0)" } ?? "generator default"),
+            category: .session)
+        return (copy, HDR10PlusDolbyVisionMapping.Conversion(level6: level6, primaryIndex: primaryIndex))
+    }
+
     /// Deep copy of AVCodecParameters decoupled from the demuxer's lifetime. Raw pointers into
     /// AVStreams become use-after-free on live reopen (avformat_close_input frees them while the
     /// continuation producer still reads via saved configs). Freed after pump unwinds.
@@ -1162,6 +1238,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let forceDolbyVisionOnNonDVDisplay: Bool
         let forcedDolbyVisionYieldsToHDR10Plus: Bool
         let dolbyVisionHandling: DolbyVisionHandling
+        let convertsHDR10PlusToDolbyVision: Bool
         let dolbyVisionRPUProfile: Int?
         let measuredFrameRate: [Int32]?
         let matchContentEnabled: Bool
@@ -1194,6 +1271,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 forceDolbyVisionOnNonDVDisplay: forceDolbyVisionOnNonDVDisplay,
                 forcedDolbyVisionYieldsToHDR10Plus: forcedDolbyVisionYieldsToHDR10Plus,
                 dolbyVisionHandling: dolbyVisionHandling,
+                convertsHDR10PlusToDolbyVision: convertsHDR10PlusToDolbyVision,
                 dolbyVisionRPUProfile: dolbyVisionRPUProfile,
                 measuredFrameRate: measuredFrameRate.map { [$0.num, $0.den] },
                 matchContentEnabled: matchContentEnabled,
@@ -1563,6 +1641,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         forceDolbyVisionOnNonDVDisplay: Bool = false,
         forcedDolbyVisionYieldsToHDR10Plus: Bool = false,
         dolbyVisionHandling: DolbyVisionHandling = .automatic,
+        convertsHDR10PlusToDolbyVision: Bool = false,
         dolbyVisionRPUProfile: Int? = nil,
         measuredFrameRate: AVRational? = nil,
         matchContentEnabled: Bool = true,
@@ -1662,6 +1741,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.forceDolbyVisionOnNonDVDisplay = forceDolbyVisionOnNonDVDisplay
         self.forcedDolbyVisionYieldsToHDR10Plus = forcedDolbyVisionYieldsToHDR10Plus
         self.dolbyVisionHandling = dolbyVisionHandling
+        self.convertsHDR10PlusToDolbyVision = convertsHDR10PlusToDolbyVision
         self.dolbyVisionRPUProfile = dolbyVisionRPUProfile
         self.measuredFrameRate = measuredFrameRate
         self.matchContentEnabled = matchContentEnabled
@@ -2091,6 +2171,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let videoRange: HLSVideoRange
         let dvVariant: DVVariant
         let convertP7ToProfile81: Bool
+        let convertsHDR10Plus: Bool
     }
     private var preparedServe: PreparedServe?
 
@@ -2160,7 +2241,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
         } else {
             transcoder = nil
         }
-        let codecpar = transcoder?.outputParameters ?? sourceCodecpar
+        // HDR10+ -> Dolby Vision: from here on the stream is described as the Profile 8.1 it is served as, so
+        // the codec route, the muxer's `dvvC` and the manifest all read one record.
+        let hdr10PlusDolbyVision = transcoder == nil
+            ? hdr10PlusDolbyVisionParameters(sourceCodecpar, stream: videoStream) : nil
+        if let hdr10PlusDolbyVision { ownedCodecParams.append(hdr10PlusDolbyVision.parameters) }
+        let codecpar = transcoder?.outputParameters ?? hdr10PlusDolbyVision?.parameters.ptr ?? sourceCodecpar
         let isHEVC = codecpar.pointee.codec_id == AV_CODEC_ID_HEVC
         let isH264 = codecpar.pointee.codec_id == AV_CODEC_ID_H264
         servedVideoIsH264 = isH264
@@ -2879,6 +2965,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             codecTagOverride: codecTagOverride,
             doviConfig: doviConfig,
             convertP7ToProfile81: convertP7ToProfile81,
+            hdr10PlusDolbyVision: hdr10PlusDolbyVision?.conversion,
             colorOverride: p5ColorOverride,
             extradataOverride: videoExtradataOverride,
             nalFramingOverride: measuredVideoNALFraming,
@@ -3395,7 +3482,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             codecpar: codecpar, demuxer: dem, plan: plan, segmentCache: segmentCache, server: srv,
             provider: prov, frameRate: frameRate, servedAudioLanguage: servedAudioLanguage,
             servedAudioIsAtmosStreamCopy: servedAudioIsAtmosStreamCopy, videoRange: videoRange,
-            dvVariant: dvVariant, convertP7ToProfile81: convertP7ToProfile81)
+            dvVariant: dvVariant, convertP7ToProfile81: convertP7ToProfile81,
+            convertsHDR10Plus: hdr10PlusDolbyVision != nil)
     }
 
     /// Choose the playlist AVPlayer is handed, once the panel can answer for itself.
@@ -3541,7 +3629,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.servedSourceIsHDR = videoRange != .sdr
         self.servedVideoRange = videoRange
         self.servedDolbyVisionNeedsMasterBrand = prov.masterSupplementalCodecs != nil
-        self.servedDolbyVisionConversion = convertP7ToProfile81 ? .profile7ToProfile81 : nil
+        self.servedDolbyVisionConversion = convertP7ToProfile81
+            ? .profile7ToProfile81
+            : (prepared.convertsHDR10Plus ? .hdr10PlusToProfile81 : nil)
         EngineLog.emit("[HLSVideoEngine] serving on \(url.absoluteString) (dvModeAvailable=\(dvModeAvailable) effectiveDvMode=\(effectiveDvMode) panelIsHDR=\(panelIsInHDRMode) displaySupportsHDR=\(displaySupportsHDR) matchContent=\(matchContentEnabled) sourceIsHDR=\(videoRange != .sdr || effectiveDvMode) useMaster=\(useMasterPlaylist) videoRange=\(videoRange) dvVariant=\(dvVariant) audioLang=\(servedAudioLanguage ?? "none"))")
         return url
     }
@@ -4770,6 +4860,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             },
             cleanup: { custom?.reader.close() },
             convertP7ToProfile81: cfg.convertP7ToProfile81,
+            hdr10PlusDolbyVision: cfg.hdr10PlusDolbyVision,
             nalFraming: framing,
             stripHDR10PlusCodec: stripsHDR10Plus ? cfg.codecpar.pointee.codec_id : nil)
         return IFrameRendition(

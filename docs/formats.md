@@ -918,6 +918,47 @@ HDR10+ metadata (ST 2094-40) stays in the HEVC bitstream as user-data-registered
 
 See [whole-probe limits and cancellation](api.md#whole-probe-limits-and-cancellation) for bounded source reads.
 
+### HDR10+ to Dolby Vision
+
+`LoadOptions.convertsHDR10PlusToDolbyVision` plays an HDR10+ film as Dolby Vision. It is for a TV that has Dolby Vision and no HDR10+ (LG, Sony, most projectors). Such a TV ignores the HDR10+ and shows the film as plain HDR10, with one static grade from start to end. Off by default. Built by @stoleneggplant.
+
+**Not tried on a TV yet.** The generated metadata is checked against dovi_tool, but nobody has seen the result on a display.
+
+**What the engine sends.** Dolby Vision Profile 8.1, on the same route as a film that has it on disc (`hvc1`, `dvvC`, `SUPPLEMENTAL-CODECS="dvh1.08.LL/db1p"`, Dolby Vision display criteria).
+
+- The picture data is unchanged, and the HDR10+ stays in it.
+- Each picture gets one RPU, Dolby Vision's metadata unit, as its last NAL unit. The I-frame playlist carries them too.
+- The Dolby Vision level comes from the size and frame rate, by FFmpeg's table (`dv_levels[]` in `libavcodec/dovi_rpuenc.c`).
+
+**What is carried over.** The brightness of each scene, not the creative intent. The HDR10+ tone curves (Bezier) are not translated. The mapping is the one of [`dovi_tool generate --hdr10plus-json`](https://github.com/quietvoid/dovi_tool), and libdovi writes the RPUs.
+
+| Dolby Vision | Taken from |
+| --- | --- |
+| Level 1 maximum | The HDR10+ peak, the largest value of its distribution |
+| Level 1 average | `average_maxrgb` |
+| Level 1 minimum | Always 0 |
+| Level 6 | The static HDR10 metadata (mastering display, MaxCLL, MaxFALL). 1000 and 0.0001 cd/m² when the file states none |
+| Level 9 | The mastering primaries, when they are one of Dolby's predefined sets |
+
+Level 1 is clamped for CM v4.0 as dovi_tool clamps it.
+
+- **A picture without HDR10+** keeps the values of its scene. Before the first HDR10+ picture the static metadata is used.
+- **Scene cuts.** A picture opens a scene when its Level 1 differs from the picture shown just before it. Packets arrive in decode order, so an anchor picture can be marked as well. That is a refresh inside a scene with equal values, and changes nothing.
+
+**When it applies.** The decision falls at load, before the display is asked for a mode, so all of these have to hold:
+
+- The display presents Dolby Vision.
+- The source is HEVC with PQ and has no Dolby Vision of its own.
+- One of the first eight video packets carries HDR10+. They are read on the load's own connection and then played.
+- The session is VOD on the native path.
+- `dolbyVisionHandling` is not `.baseLayerOnly` and `hdr10PlusHandling` is not `.strip`.
+
+The log says which one failed (`convertsHDR10PlusToDolbyVision: not converting, ...`). A session that ends up on the software path after the display was asked plays as its HDR10+ source.
+
+**What a host sees.** `videoFormat` reads `.dolbyVision`, `sourceVideoFormat` keeps what the file carries, and `dolbyVisionConversion` reads `.hdr10PlusToProfile81`. In-place rebuilds keep the load's decision, because they do not ask the display again. So `reloadAtCurrentPosition(applying:)` refuses to change the option.
+
+**How it was checked.** On hdr10plus_tool's test stream, a reference model of these steps and dovi_tool itself gave the same Level 1 on all 259 pictures. `HDR10PlusDolbyVisionTests` pins the Swift side to that model and reads the RPUs back with libdovi.
+
 ### HDR Vivid (CUVA) dynamic metadata
 
 HDR Vivid (CUVA T/UWA 005.1) is built to be backward compatible: the base layer is plain HLG or PQ in BT.2020, and its dynamic metadata is an optional registered T.35 SEI on top (country 0x26, provider 0x0004, oriented code 0x0005).

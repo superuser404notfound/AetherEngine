@@ -75,6 +75,7 @@ struct Issue460SessionOptionCorrectionTests {
         proposed.sharedOutputRole = .secondary
         proposed.timelineOrigin = 31.25
         proposed.decryption = ClearKeyDecryption(defaultKey: Data(repeating: 7, count: 16))
+        proposed.convertsHDR10PlusToDolbyVision = true
         #expect(SessionOptionCorrection.refusedFields(from: base, to: proposed)
                 == SessionOptionCorrection.loadIdentityFields)
     }

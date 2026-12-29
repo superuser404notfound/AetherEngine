@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AetherLibavcodec
 @testable import AetherEngine
 
 /// End-to-end tests for `AetherEngine.probe(url:detecting: .hdr10Plus)` against two fixtures that differ in
@@ -306,6 +307,33 @@ struct HDR10PlusProbeIntegrationTests {
             source: .custom(reader, formatHint: "mp4"), detecting: .hdr10Plus)
         #expect(probe.carriesHDR10PlusMetadata)
         #expect(probe.videoFormat == .hdr10Plus)
+    }
+
+    @Test("The Dolby Vision conversion finds HDR10+ in the head and leaves every packet for playback",
+          .timeLimit(.minutes(3)), arguments: [true, false])
+    func conversionPeeksTheHead(carries: Bool) throws {
+        let url = try Self.writeFixture(carries ? Self.hdr10PlusBase64 : Self.hdr10Base64, name: "head")
+        defer { try? FileManager.default.removeItem(at: url) }
+        func timestamps(_ demuxer: Demuxer) throws -> [Int64] {
+            var out: [Int64] = []
+            while let packet = try demuxer.readPacket() {
+                out.append(packet.pointee.pts)
+                var owned: UnsafeMutablePointer<AVPacket>? = packet
+                trackedPacketFree(&owned)
+            }
+            return out
+        }
+        let untouched = Demuxer()
+        defer { untouched.close() }
+        try untouched.open(url: url)
+        let peeked = Demuxer()
+        defer { peeked.close() }
+        try peeked.open(url: url)
+        #expect(HDR10PlusDolbyVisionPolicy.headCarriesHDR10Plus(
+            demuxer: peeked, videoStreamIndex: peeked.videoStreamIndex) == carries)
+        let expected = try timestamps(untouched)
+        #expect(expected.count == 2)
+        #expect(try timestamps(peeked) == expected)
     }
 
     @Test("Combined HDR/Atmos probing skips audio work for no-audio and non-EAC3 sources",

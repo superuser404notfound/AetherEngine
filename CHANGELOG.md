@@ -40,6 +40,12 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   Off by default. See [architecture-software.md](docs/architecture-software.md#live-sources-on-the-software-host).
 - **`setNowPlayingMetadata(_:)` stages the Now Playing card from a `MediaMetadata` (AE#1488, asked for by @jihongboo).** The
   cover is decoded off the main thread.
+- **HDR10+ films can play as Dolby Vision on a TV that has Dolby Vision but no HDR10+ (built by @stoleneggplant, asked for by
+  FunnyBoy on Discord).** Such a TV gets an HDR10+ film as plain HDR10 otherwise, with one setting for the whole film.
+  With `LoadOptions.convertsHDR10PlusToDolbyVision` the engine turns the brightness values of each scene into Dolby
+  Vision metadata, the way dovi_tool does. The picture data stays as it is. The HDR10+ tone curves are not carried over.
+  Off by default, and not tried on a TV yet. See
+  [formats.md › HDR10+ to Dolby Vision](docs/formats.md#hdr10-to-dolby-vision).
 
 ### Changed
 
