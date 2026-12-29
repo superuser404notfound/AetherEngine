@@ -63,10 +63,10 @@ final class ExtractorYieldState: @unchecked Sendable {
     }
 
     /// The software path has no forward buffer in seconds (the pump is renderer-back-pressured). A
-    /// paused or finished pipeline cannot starve; after a paused seek it holds one frame and a zero cushion, and
-    /// gating on that cost every scrub preview until play. A playing one is healthy while its cushion
-    /// is not empty, its reader runway (when it has a reader) is deep enough or reaches the end of the
-    /// file, and it is not rebuffering.
+    /// paused or finished pipeline cannot starve; after a paused seek it holds one frame and a zero
+    /// cushion, and gating on that cost every scrub preview until play. A playing one is healthy while
+    /// its cushion is not empty, its reader runway (when it has a reader) is deep enough or reaches the
+    /// end of the file, and it is not rebuffering.
     /// A seek or a load gives no verdict: resetting the run there held every preview back for three
     /// seconds after each seek. Live is not held to the runway, because near the edge the reader only
     /// has what the origin sent so far, a few MB at most, and every DVR preview would stand back.
