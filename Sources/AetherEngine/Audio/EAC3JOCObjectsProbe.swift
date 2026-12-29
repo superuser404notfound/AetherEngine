@@ -17,6 +17,11 @@ import AudioToolbox
 /// object sample and keeps its `dec3` untouched.
 final class EAC3JOCObjectsProbe: @unchecked Sendable {
 
+    /// Stereo can miss centre dialogue, and 5.1 still drops some objects.
+    /// At 7.1, every audible section of Dolby's JOC signal kept its objects.
+    /// Both tvOS 26.6.1 and macOS 27.0.1 folded the heights into 7.1.
+    static let decodedChannelCount = 8
+
     /// The probe's decision, also the form the session's init is served in.
     enum Decision: Equatable, Sendable {
         case pending
@@ -261,7 +266,15 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
         }
     }
 
-    /// The two system decoders, both to interleaved stereo float. The object form needs no cookie
+    /// Tests: core and object peaks across frames, or nil if the decoders cannot open.
+    static func peaksForTesting(_ frames: [[UInt8]]) -> (core: Float, objects: Float)? {
+        guard let decoders = try? Decoders() else { return nil }
+        return frames.compactMap(decoders.decode).reduce((core: 0, objects: 0)) {
+            (max($0.core, $1.core), max($0.objects, $1.objects))
+        }
+    }
+
+    /// The two system decoders, both to interleaved 7.1 float. The object form needs no cookie
     /// (measured: same output with and without the `dec3` bytes).
     private final class Decoders {
         struct OpenError: Error { let status: OSStatus }
@@ -271,7 +284,7 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
 
         private let core: AudioConverterRef
         private let objects: AudioConverterRef
-        private var output = [Float](repeating: 0, count: 4096 * 2)
+        private var output = [Float](repeating: 0, count: 4096 * decodedChannelCount)
         private let pending = Pending()
 
         init() throws {
@@ -302,15 +315,20 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
             var out = AudioStreamBasicDescription(
                 mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
                 mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-                mBytesPerPacket: 8, mFramesPerPacket: 1, mBytesPerFrame: 8, mChannelsPerFrame: 2,
+                mBytesPerPacket: UInt32(4 * decodedChannelCount), mFramesPerPacket: 1,
+                mBytesPerFrame: UInt32(4 * decodedChannelCount), mChannelsPerFrame: UInt32(decodedChannelCount),
                 mBitsPerChannel: 32, mReserved: 0)
             var made: AudioConverterRef?
             let status = AudioConverterNew(&input, &out, &made)
             guard status == noErr, let made else { throw OpenError(status: status) }
             var layout = AudioChannelLayout()
-            layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
-            _ = AudioConverterSetProperty(made, kAudioConverterOutputChannelLayout,
-                                          UInt32(MemoryLayout<AudioChannelLayout>.size), &layout)
+            layout.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_7_1_C
+            let layoutStatus = AudioConverterSetProperty(made, kAudioConverterOutputChannelLayout,
+                                                         UInt32(MemoryLayout<AudioChannelLayout>.size), &layout)
+            guard layoutStatus == noErr else {
+                AudioConverterDispose(made)
+                throw OpenError(status: layoutStatus)
+            }
             return made
         }
 
@@ -350,18 +368,19 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
                 pending.consumed = false
                 defer { pending.bytes = nil }
                 while true {
-                    var frames = UInt32(output.count / 2)
+                    var frames = UInt32(output.count / decodedChannelCount)
                     let status: OSStatus = output.withUnsafeMutableBytes { out in
                         var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
-                            mNumberChannels: 2, mDataByteSize: UInt32(out.count), mData: out.baseAddress))
+                            mNumberChannels: UInt32(decodedChannelCount), mDataByteSize: UInt32(out.count),
+                            mData: out.baseAddress))
                         return AudioConverterFillComplexBuffer(
                             converter, Self.supplyInput, Unmanaged.passUnretained(pending).toOpaque(),
                             &frames, &list, nil)
                     }
-                    for i in 0..<Int(frames) * 2 { peak = max(peak, abs(output[i])) }
+                    for i in 0..<Int(frames) * decodedChannelCount { peak = max(peak, abs(output[i])) }
                     if status == Self.needMoreInput || (status == noErr && frames == 0) { break }
                     if status != noErr { failed = true; break }
-                    if pending.consumed && frames < UInt32(output.count / 2) { break }
+                    if pending.consumed && frames < UInt32(output.count / decodedChannelCount) { break }
                 }
             }
             return failed ? nil : peak
