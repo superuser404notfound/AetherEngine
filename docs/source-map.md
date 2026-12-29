@@ -406,7 +406,7 @@ Notes:
 | File | What it does |
 | --- | --- |
 | `DisplayCriteriaController.swift` | AVDisplayManager content-rate / dynamic-range hints (native path). |
-| `FrameRateSnap.swift` | Snaps to standard rates (23.976, 24, 25, 29.97, 30, 50, 59.94, 60). |
+| `FrameRateSnap.swift` | Snaps to standard content rates (23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60), and names the rate to ask the TV for: 59.94 or 60 Hz for 48p. |
 | `DisplayCriteriaOwner.swift` | `DisplayCriteriaOwner`: who writes `preferredDisplayCriteria` for a load (AE#842). |
 | `DisplayPixelSize.swift` | The main display's native size in pixels, the box the upscale stage (#846) fits into. |
 

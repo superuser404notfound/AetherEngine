@@ -51,6 +51,19 @@ struct FrameRateSnapTests {
         #expect(FrameRateSnap.snap(120) == nil)  // above all standard rates
     }
 
+    @Test("48p asks the TV for 60 Hz, everything else for its own rate")
+    func displayRateReplaces48() {
+        #expect(FrameRateSnap.displayRate(48000.0 / 1001.0) == 59.94)
+        #expect(FrameRateSnap.displayRate(47.95) == 59.94)
+        #expect(FrameRateSnap.displayRate(48) == 60)
+        for rate in FrameRateSnap.standard where rate != 48 {
+            #expect(FrameRateSnap.displayRate(rate) == rate)
+        }
+        #expect(FrameRateSnap.displayRate(24000.0 / 1001.0) == 23.976)
+        #expect(FrameRateSnap.displayRate(45) == nil)
+        #expect(FrameRateSnap.displayRate(0) == nil)
+    }
+
     @Test("Invalid inputs return nil")
     func invalidInputsReturnNil() {
         #expect(FrameRateSnap.snap(0) == nil)

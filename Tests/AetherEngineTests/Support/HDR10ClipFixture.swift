@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 
 // Synthetic color pattern only; no third-party media. HEVC Main 10, PQ, 24 fps, 4 s. Generate with:
 // ffmpeg -f lavfi -i color=c=blue:size=128x72:rate=24 -t 4 -c:v libx265 -preset ultrafast
@@ -49,4 +50,14 @@ enum HDR10ClipFixture {
         "DgIB0sn+IOtLn4QiYBlQAAAADgIB0tH+IOtLn4QiYBlQAAAADgIB0tn+IONLn4QiYBlQAAAADgIB0uH+IOtLn4QiYBlQAAAADgIB0un+",
         "IOtLn4QiYBlQAAAADgIB0vH+IOtLn4QiYBlQAAAADgIB0vn+IONLn4QiYBlQ"
     ].joined())!
+
+    /// The same pictures at another rate. A frame lasts 512 ticks, so 24576 makes 48 fps.
+    static func data(mediaTimescale: UInt32) throws -> Data {
+        var copy = data
+        let box = try #require(copy.range(of: Data("mdhd".utf8)))
+        // Version and flags, creation time and modification time come first, four bytes each.
+        let start = box.upperBound + 12
+        copy.replaceSubrange(start..<start + 4, with: withUnsafeBytes(of: mediaTimescale.bigEndian) { Data($0) })
+        return copy
+    }
 }

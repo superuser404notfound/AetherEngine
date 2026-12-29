@@ -1048,7 +1048,7 @@ extension AetherEngine {
             format: format, engineWritesCriteria: options.engineWritesDisplayCriteria) else { return }
         _ = displayCriteria.apply(
             format: format,
-            frameRate: nativeHost?.detectedVideoFrameRate,
+            frameRate: nativeHost?.detectedVideoFrameRate.map { FrameRateSnap.displayRate($0) ?? $0 },
             codecTag: nil,
             omitColorExtensions: options.omitCriteriaColorExtensions
         )

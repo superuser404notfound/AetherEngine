@@ -608,6 +608,13 @@ An HDR master playlist is only served when the panel is ready for it. Otherwise 
 
 **Frame rate is required (#130).** An HDR master also needs a known source frame rate. When AVPlayer parses the master, it drops a `VIDEO-RANGE=PQ`/`HLG` variant that has no `FRAME-RATE` attribute, and fails the item with `-1002` without ever fetching the media playlist. (SDR variants are accepted without it.) The manifest frame rate comes from the probe's `avg_frame_rate`, with `r_frame_rate` as the fallback. A source where both are unset (some live MPEG-TS ingests) goes media-direct instead of serving a master AVPlayer would provably reject.
 
+**48p is asked for as 60 Hz.** An Apple TV has no 48 Hz mode for Match Frame Rate, [Apple lists 24, 25, 30, 50 and 60](https://support.apple.com/102277). A request for 48 Hz is not rounded, tvOS starts no switch at all, and the HDR half of the request is lost with it. So the engine asks for 59.94 Hz for a 47.952 fps title and for 60 Hz for a 48 fps one.
+
+- Measured before the change: an HDR10 film at 47.952 fps stayed on 50 Hz SDR, on an Apple TV 4K (3rd generation, tvOS 27.3.1) that does switch for 23.976 fps titles.
+- Every frame is shown, and one in four stays for two refreshes, so motion is slightly less even than at a true 48 Hz.
+- The published rates do not change: `SourceProbe.videoFrameRate` reads 48, `sourceVideoFrameRate` the exact rate.
+- Not yet checked on a TV with the new rate.
+
 #### Per-mode capability table
 
 The per-mode capability split (HDR10, HLG, Dolby Vision) still comes from `AVPlayer.availableHDRModes`. The 26 SDKs deprecate it in favour of the eligibility Bool but ship no per-mode replacement. Dolby Vision support needs exactly that split (the AV1 Dolby Vision packaging is gated on it, for one). So the engine keeps the deprecated read until Apple removes it.

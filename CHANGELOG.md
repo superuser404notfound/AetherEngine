@@ -244,6 +244,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   With `retainsVideoPipelineWhenBackgrounded` the player came back to a port that refused every connection (`-1004`),
   because the check on return to the foreground only ran on iOS. The picture stood still until the stall recovery
   replaced the server. tvOS now runs the same check, so the port is bound again before the viewer presses play.
+- **A 48 fps film asks the TV for a mode an Apple TV has (reported by FunnyBoy on Discord).** The engine asked for
+  48 Hz. tvOS ignored the whole request, HDR included, so an HDR10 film stayed in SDR. The engine now asks for
+  59.94 or 60 Hz. Not yet checked on a TV. See [formats.md](docs/formats.md#when-an-hdr-master-is-served).
 
 ## [7.87.0] - 2026-12-26
 

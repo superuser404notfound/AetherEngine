@@ -1,8 +1,8 @@
 import Foundation
 
 /// Snap a raw frame rate from the demuxer (libavformat
-/// `avg_frame_rate` / `r_frame_rate`) to the nearest standard rate
-/// supported by tvOS' Match Frame Rate. Real-world sources rarely
+/// `avg_frame_rate` / `r_frame_rate`) to the nearest standard content
+/// rate. `displayRate(_:)` is the one to ask the TV for. Real-world sources rarely
 /// probe at exact rates (a 23.976 fps film commonly probes at
 /// 23.97-23.98 depending on container rounding), so a tolerance
 /// is necessary.
@@ -11,10 +11,9 @@ import Foundation
 /// caller should program the display criteria without a refresh-rate
 /// hint and let the panel keep its current rate.
 enum FrameRateSnap {
-    /// Standard rates Apple TV's HDMI handshake will switch to.
-    /// Source: AVDisplayManager documentation + empirical testing on
-    /// LG / Sony / Philips panels. Anything outside this set is either
-    /// VFR / weird capture rates or a probe failure.
+    /// Rates real titles come in. Anything outside this set is either
+    /// VFR / weird capture rates or a probe failure. An Apple TV switches
+    /// to all of them except 48, see `displayRate(_:)`.
     static let standard: [Double] = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60]
 
     /// How close a probe has to be to 24.000 to be programmed as 24 Hz:
@@ -51,5 +50,17 @@ enum FrameRateSnap {
             }
         }
         return best?.rate
+    }
+
+    /// The rate to put into the display criteria for `raw`.
+    ///
+    /// tvOS starts no mode switch at all for a 48 Hz request, so the HDR half
+    /// of it is lost too: a 47.952 fps HDR10 film stayed on 50 Hz SDR (Apple TV
+    /// 4K 3rd gen, tvOS 27.3.1). Apple lists 24, 25, 30, 50 and 60 for Match
+    /// Frame Rate (support.apple.com/102277). 59.94 and 60 show every frame, one
+    /// in four for two refreshes.
+    static func displayRate(_ raw: Double) -> Double? {
+        guard let rate = snap(raw), rate == 48 else { return snap(raw) }
+        return abs(raw - 48) <= exact24Tolerance * 2 ? 60 : 59.94
     }
 }

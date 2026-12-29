@@ -6937,7 +6937,7 @@ public final class AetherEngine: ObservableObject {
                 } == true,
             startPosition: startPosition, generation: gen)
         var presentationRate = Self.presentationFrameRate(source: detectedRate, inverseTelecine: inverseTelecine)
-        var snappedRate = FrameRateSnap.snap(presentationRate ?? 0)
+        var snappedRate = FrameRateSnap.displayRate(presentationRate ?? 0)
         lastRequestedDisplayRate = snappedRate
         EngineLog.emit("[AetherEngine] load url=\(url.absoluteString) source-format=\(detectedFormat) effective-format=\(effectiveFormat) rate=\(snappedRate.map { String(format: "%.3f", $0) } ?? "n/a")", category: .engine)
 
@@ -7124,7 +7124,7 @@ public final class AetherEngine: ObservableObject {
                 dolbyVisionHandling: sessionDVHandling, baseLayerPresentable: video.dvBaseLayerPresentable,
                 capabilities: sessionDisplayCaps)
             presentationRate = Self.presentationFrameRate(source: video.frameRate, inverseTelecine: false)
-            snappedRate = FrameRateSnap.snap(presentationRate ?? 0)
+            snappedRate = FrameRateSnap.displayRate(presentationRate ?? 0)
             lastRequestedDisplayRate = snappedRate
             sourceDVBLCompatID = video.dvBLCompatID
             sourceDolbyVisionBaseLayerPresentable = video.dvBaseLayerPresentable
