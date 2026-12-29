@@ -12,6 +12,14 @@ final class FrameCache {
         let height: CGFloat
     }
 
+    /// A cached picture and the time its own decode measured. Thumbnails are found by a one-second
+    /// bucket, so the request that hits an entry says nothing about when its picture is from.
+    struct Entry {
+        let image: CGImage
+        /// Source timestamp of the decoded frame, nil when it carried none.
+        let decodedSeconds: Double?
+    }
+
     private let thumbnailLimit: Int
     private let previewLimit: Int
     private let snapshotLimit: Int
@@ -23,9 +31,9 @@ final class FrameCache {
     private var thumbnailOrder: [Key] = []
     private var previewOrder: [Key] = []
     private var snapshotOrder: [Key] = []
-    private var thumbnailStore: [Key: CGImage] = [:]
-    private var previewStore: [Key: CGImage] = [:]
-    private var snapshotStore: [Key: CGImage] = [:]
+    private var thumbnailStore: [Key: Entry] = [:]
+    private var previewStore: [Key: Entry] = [:]
+    private var snapshotStore: [Key: Entry] = [:]
 
     init(thumbnailLimit: Int, snapshotLimit: Int, thumbnailBucketSeconds: Double, previewLimit: Int = 2) {
         precondition(previewLimit >= 0, "previewLimit must not be negative")
@@ -52,38 +60,39 @@ final class FrameCache {
         }
     }
 
-    func get(mode: FrameMode, seconds: Double, targetWidth: Int = 0, maxSize: CGSize? = nil) -> CGImage? {
+    func get(mode: FrameMode, seconds: Double, targetWidth: Int = 0, maxSize: CGSize? = nil) -> Entry? {
         let key = key(seconds: seconds, mode: mode, targetWidth: targetWidth, maxSize: maxSize)
         switch mode {
         case .thumbnail:
-            guard let img = thumbnailStore[key] else { return nil }
+            guard let entry = thumbnailStore[key] else { return nil }
             touch(&thumbnailOrder, key)
-            return img
+            return entry
         case .preview:
-            guard let img = previewStore[key] else { return nil }
+            guard let entry = previewStore[key] else { return nil }
             touch(&previewOrder, key)
-            return img
+            return entry
         case .snapshot:
-            guard let img = snapshotStore[key] else { return nil }
+            guard let entry = snapshotStore[key] else { return nil }
             touch(&snapshotOrder, key)
-            return img
+            return entry
         }
     }
 
     func set(_ image: CGImage, mode: FrameMode, seconds: Double,
-             targetWidth: Int = 0, maxSize: CGSize? = nil) {
+             targetWidth: Int = 0, maxSize: CGSize? = nil, decodedSeconds: Double? = nil) {
+        let entry = Entry(image: image, decodedSeconds: decodedSeconds)
         let key = key(seconds: seconds, mode: mode, targetWidth: targetWidth, maxSize: maxSize)
         switch mode {
         case .thumbnail:
-            thumbnailStore[key] = image
+            thumbnailStore[key] = entry
             touch(&thumbnailOrder, key)
             evict(&thumbnailOrder, &thumbnailStore, limit: thumbnailLimit)
         case .preview:
-            previewStore[key] = image
+            previewStore[key] = entry
             touch(&previewOrder, key)
             evict(&previewOrder, &previewStore, limit: previewLimit)
         case .snapshot:
-            snapshotStore[key] = image
+            snapshotStore[key] = entry
             touch(&snapshotOrder, key)
             evict(&snapshotOrder, &snapshotStore, limit: snapshotLimit)
         }
@@ -105,7 +114,7 @@ final class FrameCache {
         order.insert(key, at: 0)
     }
 
-    private func evict(_ order: inout [Key], _ store: inout [Key: CGImage], limit: Int) {
+    private func evict(_ order: inout [Key], _ store: inout [Key: Entry], limit: Int) {
         while store.count > limit, let lru = order.popLast() {
             store[lru] = nil
         }

@@ -16,6 +16,7 @@ final class CustomIOReaderBridge: AVIOProvider, @unchecked Sendable {
     private var isClosed = false
     private var isFullyClosed = false
     private(set) var isSeekable: Bool = true
+    var onReadFailed: (() -> Void)?
 
     var timeSeekableReader: TimeSeekableIOReader? {
         reader as? TimeSeekableIOReader
@@ -208,10 +209,11 @@ final class CustomIOReaderBridge: AVIOProvider, @unchecked Sendable {
     func performRead(into buf: UnsafeMutablePointer<UInt8>, size: Int32) -> Int32 {
         // -1 = forced abort (not EOF); mirrors AVIOReader.read so FFmpeg doesn't run EOS handling.
         guard !isClosed else { return -1 }
-        if isPastReadDeadline { readDeadlineFired = true; return -1 }
+        if isPastReadDeadline { readDeadlineFired = true; onReadFailed?(); return -1 }
         guard let allowed = readByteBudget.allowance(size) else { return -1 }
         let n = callingHost { reader.read(buf, size: allowed) }
         if n == 0 { return FFmpegErr.eof }  // IOReader uses 0 for EOF; avio expects AVERROR_EOF.
+        if n < 0, n != FFmpegErr.eof { onReadFailed?() }
         readByteBudget.consumed(n)
         return n
     }

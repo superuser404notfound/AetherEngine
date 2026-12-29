@@ -69,6 +69,14 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// See `X264BuildTag`. Read from the head at open.
     private var x264Build: Int?
     private(set) var isOpen = false
+    /// Whether a read of the source failed since `beginRequest()`, or the open failed because the source did
+    /// not answer. The decode can go on after a failed read and end in no picture or in a good one, so
+    /// neither says it.
+    private(set) var sourceReadFailed = false
+    /// Whether this open has given a picture with no failed read before it. libavformat reads some indexes
+    /// once, on the first seek, and keeps what it had when that read failed (Matroska's Cues), so until then
+    /// the open may stand on half an index.
+    private var isWhole = false
     /// Where the last frame-accurate decode left the decoder (AetherPlayer#21). A slow swipe asks for
     /// one frame after another; re-seeking to the keyframe for each step re-decoded the whole GOP every
     /// time. Nil whenever the decoder or the demuxer may have moved since.
@@ -262,6 +270,19 @@ final class FrameDecodeContext: @unchecked Sendable {
         }
     }
 
+    /// The start of one request over this context, from opening to the picture.
+    func beginRequest() { sourceReadFailed = false }
+
+    /// The end of it. An open whose index a failed read may have cut is closed, so the next request reads
+    /// the source from its start again. One that was whole before the failure lost nothing and stays open.
+    func endRequest() {
+        if sourceReadFailed, !isWhole { close() }
+    }
+
+    static func isReadFailure(_ error: any Error) -> Bool {
+        (error as? AVIOReaderError)?.isReadFailure ?? (error as? DASHSourceError)?.isReadFailure ?? false
+    }
+
     /// Open demuxer + decoder if not already open. Throws on failure, leaving the
     /// context fully closed (no partial state to leak). After a permanent failure
     /// (`isPermanentOpenFailure`) it throws that error again without touching the source.
@@ -276,6 +297,7 @@ final class FrameDecodeContext: @unchecked Sendable {
             isOpen = true
         } catch {
             close()
+            if Self.isReadFailure(error) { sourceReadFailed = true }
             if Self.isPermanentOpenFailure(error), let failure = error as? FrameDecodeError {
                 permanentOpenFailure = failure
                 // Logged once here; later requests rethrow it without a log line (see FrameExtractor).
@@ -310,12 +332,14 @@ final class FrameDecodeContext: @unchecked Sendable {
         isDolbyVisionNoBaseLayer = false
         hardwareDecoderName = nil
         isOpen = false
+        isWhole = false
     }
 
     private func openInternal(control: ProbeControl?) throws {
         let demuxer = Demuxer()
         let profile = DemuxerOpenProfile.stillExtraction.withDecryption(decryption)
         demuxer.probeControl = control
+        demuxer.onSourceReadFailed = { [weak self] in self?.sourceReadFailed = true }
         if let control {
             let source: IOReader
             if let reader {
@@ -775,6 +799,13 @@ final class FrameDecodeContext: @unchecked Sendable {
                     break                           // real error: try next packet
                 }
 
+                // #407: a frame the container stamped no presentation time on (AVI, VFW Matroska) gets the
+                // time playback gives it, before the target test and the reported time read it.
+                if let repaired = SoftwareVideoDecoder.repairedPTS(
+                    pts: f.pointee.pts, bestEffort: f.pointee.best_effort_timestamp) {
+                    f.pointee.pts = repaired
+                }
+
                 // AE#499: before the DV, tone-map and sws branches below read it, and before the
                 // hardware transfer copies its props onto the software frame.
                 ColorDescription.backfill(frame: f, container: containerColor)
@@ -793,6 +824,7 @@ final class FrameDecodeContext: @unchecked Sendable {
 
                 if isCancelled() { return nil }
                 let image = makeImage(f)
+                if image != nil, !sourceReadFailed { isWhole = true }
                 if let hardwareTransferFailure {
                     guard replaceHardwareDecoderWithSoftware(
                         reason: "frame transfer failed ret=\(hardwareTransferFailure)") else {

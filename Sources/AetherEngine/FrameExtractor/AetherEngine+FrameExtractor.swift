@@ -45,9 +45,10 @@ final class ExtractorYieldState: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// The native paths' tick: AVPlayer's forward buffer against the floor. nil (unknown) is unhealthy.
-    func setForwardBuffer(_ seconds: Double?) {
-        recordTick(healthy: (seconds ?? -1) >= FrameExtractor.yieldMinForwardBufferSeconds)
+    /// The native paths' tick: AVPlayer's forward buffer against the floor, or `reachesEnd`: it holds
+    /// everything up to the end of the title. nil (unknown) is unhealthy.
+    func setForwardBuffer(_ seconds: Double?, reachesEnd: Bool = false) {
+        recordTick(healthy: reachesEnd || (seconds ?? -1) >= FrameExtractor.yieldMinForwardBufferSeconds)
     }
 
     /// The reader runway a playing software session needs before stills may use the link: the decoded
@@ -62,23 +63,25 @@ final class ExtractorYieldState: @unchecked Sendable {
     }
 
     /// The software path has no forward buffer in seconds (the pump is renderer-back-pressured). A
-    /// paused pipeline cannot starve; after a paused seek it holds one frame and a zero cushion, and
-    /// gating on that cost every scrub preview until play. A playing one is healthy while its cushion
-    /// is not empty, its reader runway (when it has a reader) is deep enough, and it is not rebuffering.
+    /// paused or finished pipeline cannot starve; after a paused seek it holds one frame and a zero
+    /// cushion, and gating on that cost every scrub preview until play. A playing one is healthy while
+    /// its cushion is not empty, its reader runway (when it has a reader) is deep enough or reaches the
+    /// end of the file, and it is not rebuffering.
     /// A seek or a load gives no verdict: resetting the run there held every preview back for three
     /// seconds after each seek. Live is not held to the runway, because near the edge the reader only
     /// has what the origin sent so far, a few MB at most, and every DVR preview would stand back.
     static func softwareTickVerdict(state: PlaybackState, isLive: Bool, isRebuffering: Bool,
-                                    displayCushionSeconds: Double?, readerWindowAheadBytes: Int?) -> Bool? {
+                                    displayCushionSeconds: Double?, readerWindowAheadBytes: Int?,
+                                    readerReachesEnd: Bool) -> Bool? {
         guard !isRebuffering else { return false }
         switch state {
-        case .paused: return true
+        case .paused, .ended: return true
         case .seeking, .loading: return nil
         case .playing: break
         default: return false
         }
         guard (displayCushionSeconds ?? 0) > 0 else { return false }
-        if isLive { return true }
+        if isLive || readerReachesEnd { return true }
         return (readerWindowAheadBytes ?? Int.max) >= softwareMinimumReaderRunwayBytes
     }
 
@@ -133,6 +136,26 @@ extension AetherEngine {
                               yieldWhile: sessionYieldSignal())
     }
 
+    /// Session-coupled extractor over a reader the host opened for stills, or nil if nothing is loaded
+    /// (the reader then stays the caller's). A still reads one keyframe here and there, so a host that
+    /// serves its own bytes may want to fetch them differently than for playback;
+    /// `makeIndependentReader()` cannot say that, since subtitles and attachments open their readers
+    /// through it too. The extractor decrypts with the session's keys (`LoadOptions.decryption`) and
+    /// yields to playback like `makeFrameExtractor()`. It owns the reader and closes it when the
+    /// extractor itself is released, not on `shutdown()`.
+    ///
+    /// On a disc it opens the title playing when it is built, by its id, like `makeFrameExtractor()`.
+    ///
+    /// The reader must carry the loaded source's timestamps: the same file, or the video file of a
+    /// source that keeps its audio in another.
+    public func makeFrameExtractor(reader: IOReader, formatHint: String? = nil) -> FrameExtractor? {
+        guard loadedURL != nil else { return nil }
+        return FrameExtractor(reader: reader, formatHint: formatHint,
+                              selectTitleID: activeDiscTitleID,
+                              decryption: loadedOptions.decryption,
+                              yieldWhile: sessionYieldSignal())
+    }
+
     /// Session-coupled extractor over a HOST-chosen URL: stills often come from the original
     /// file even while playback runs a different representation (e.g. a transcode), so the
     /// extraction URL cannot be derived from the loaded one. The yield coupling is the same
@@ -144,6 +167,65 @@ extension AetherEngine {
     public func makeFrameExtractor(url: URL, httpHeaders: [String: String] = [:]) -> FrameExtractor {
         FrameExtractor(url: url, httpHeaders: httpHeaders, sessionByteStores: sessionByteStores,
                        yieldWhile: sessionYieldSignal())
+    }
+
+    /// The keyframe still for a position on the session's axis, the one `seek(to:)` takes and
+    /// `currentTime` publishes, with the time of the frame it shows on that same axis. `extractor` is
+    /// one of this session's (`makeFrameExtractor()` or `makeFrameExtractor(reader:formatHint:)`),
+    /// which by itself only knows the source's timestamps. On a source that does not start
+    /// at 0 the two can differ, by an amount that depends on the route.
+    ///
+    /// `.yielded` is worth asking again: playback needs the line, a newer request took over, the
+    /// caller cancelled, or the session is still loading or was rebuilt meanwhile. `.unavailable` is this request's answer: no
+    /// picture came out, or the session has no fixed relation to the source's timestamps (live, remote HLS
+    /// played by AVPlayer, a source that only reads front to back, audio only, nothing loaded). When the
+    /// bytes did not come, `sourceReadFailed` says so, and that one is worth asking again too.
+    public func timedStill(atSeconds seconds: Double, from extractor: FrameExtractor,
+                           maxWidth: Int = 320) async -> TimedStill {
+        guard seconds.isFinite, seconds >= 0 else { return TimedStill(outcome: .unavailable) }
+        let generation = loadGeneration
+        let axis = stillAxis
+        let origin: Double
+        switch axis {
+        case .origin(let settled): origin = settled
+        case .unsettled: return TimedStill(outcome: .yielded)
+        case .unrelated: return TimedStill(outcome: .unavailable)
+        }
+        let still = await extractor.timedThumbnail(
+            at: PresentationAxis.source(displayTime: seconds, origin: origin), maxWidth: maxWidth)
+        // A rebuild can change the route and the software clock can settle on another zero, and either
+        // moves the axis the caller is on. The caller can also cancel while the picture waits to get back here.
+        guard !Task.isCancelled, generation == loadGeneration, axis == stillAxis else { return TimedStill(outcome: .yielded) }
+        return TimedStill(outcome: still.outcome, actualSeconds: still.actualSeconds.map {
+            PresentationAxis.display(sourcePTS: $0, origin: origin)
+        }, sourceReadFailed: still.sourceReadFailed)
+    }
+
+    /// How the session's axis relates to the timestamps a second reader of the source decodes.
+    enum StillAxis: Equatable {
+        /// The source PTS shown at session second 0.
+        case origin(Double)
+        /// A load or an internal rebuild has not settled it yet.
+        case unsettled
+        /// There is no such single PTS.
+        case unrelated
+    }
+
+    var stillAxis: StillAxis {
+        // A source that only reads front to back may restart its timestamps at a seam. Playback folds
+        // them into one axis, which a second reader cannot repeat (#368).
+        guard !isLive, !isSequentialOrigin, isSourceSeekable != false else { return .unrelated }
+        switch videoRoute {
+        case .loopback:
+            // A disc title's origin arrives with the producer's first shift.
+            return latchedPresentationOrigin.map(StillAxis.origin) ?? .unsettled
+        case .software:
+            return softwareHost.map { .origin($0.sourceSeconds(forSession: 0)) } ?? .unsettled
+        case .none:
+            return state == .loading ? .unsettled : .unrelated
+        case .remoteBypass, .audio:
+            return .unrelated
+        }
     }
 
     /// Starvation signal for session-coupled extractors. Reads live state at call time (the

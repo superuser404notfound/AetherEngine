@@ -731,6 +731,12 @@ public final class Demuxer: @unchecked Sendable {
         (avioProvider as? AVIOReader)?.windowDiagnostics
     }
 
+    /// Whether this demuxer's network reader has nothing left to fetch ahead; false for providers
+    /// without a window.
+    var ioWindowReachesEnd: Bool {
+        (avioProvider as? AVIOReader)?.windowReachesEnd ?? false
+    }
+
     /// Forwarded to the playback `AVIOReader` so source stall/reconnect transitions reach the engine (#85).
     /// `didSet` re-forwards so it works whether set before or after `open()`. Set only on the playback
     /// demuxer; the subtitle side-demuxer leaves it nil so its stalls never move `playbackPhase`. Disc /
@@ -738,6 +744,10 @@ public final class Demuxer: @unchecked Sendable {
     var onNetworkPhaseChanged: (@Sendable (ReaderNetworkPhase) -> Void)? {
         didSet { (avioProvider as? AVIOReader)?.onNetworkPhaseChanged = onNetworkPhaseChanged }
     }
+
+    /// `AVIOProvider.onReadFailed` of whatever provider the next `open()` makes. A file libavformat opens
+    /// itself (`readsSourceDirectly`) has no provider and reports nothing here.
+    var onSourceReadFailed: (() -> Void)?
 
     /// Passed to the source reader so a held connection can tell a parked producer from a paused
     /// viewer. Same provider the segment producer reads. `didSet` re-forwards for the same reason
@@ -1373,6 +1383,7 @@ public final class Demuxer: @unchecked Sendable {
         if !closedBeforeConnect { avioProvider = provider }
         closeRequestLock.unlock()
         if closedBeforeConnect { throw DemuxerError.openFailed(code: -1) }
+        provider.onReadFailed = onSourceReadFailed
         do {
             try provider.open()
         } catch {

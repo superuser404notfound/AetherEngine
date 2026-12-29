@@ -195,6 +195,11 @@ final class SoftwarePlaybackHost {
         demuxer?.ioWindowDiagnostics
     }
 
+    /// Whether the pump demuxer's network reader has nothing left to fetch ahead.
+    var readerReachesEnd: Bool {
+        demuxer?.ioWindowReachesEnd ?? false
+    }
+
     /// #240: lifetime bytes this pump pulled from the source, so the memprobe can put it next to the
     /// subtitle side reader's own total and say which one took the link.
     var demuxerBytesFetched: Int64? {

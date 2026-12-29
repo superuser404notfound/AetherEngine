@@ -154,6 +154,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     }
     var position: Int64 = 0
     private var fileSize: Int64 = -1
+    var onReadFailed: (() -> Void)?
 
     /// Typed source-fetch network phase, pushed on every stall/reconnect/recovery transition (#85).
     /// Mirrors `HLSVideoEngine.onSeekStateChanged`. `@Sendable`: invoked from the demux thread, the
@@ -1223,6 +1224,15 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         return (window.count,
                 window.count - max(0, Int(position - winStart)),
                 connEndedByBackpressure)
+    }
+
+    /// The window holds everything from the read position to the end of the file, so a reader going forward
+    /// has nothing left to fetch. Live has no such end.
+    var windowReachesEnd: Bool {
+        winCond.lock()
+        defer { winCond.unlock() }
+        guard !isLive, fileSize > 0, position >= winStart else { return false }
+        return winStart + Int64(window.count) >= fileSize
     }
     // #93 restart latency diagnostics (winCond-guarded): bytes dropped by the stale-generation
     // guard, plus per-generation time-to-first-data tracking.
@@ -2948,7 +2958,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     func read(into buf: UnsafeMutablePointer<UInt8>, size: Int32) -> Int32 {
         guard !isClosed else { return -1 }
         if isReadInterrupted { return FFmpegErr.exit }
-        if readDeadlinePassedOrAborted { readDeadlineFired = true; return -1 }
+        if readDeadlinePassedOrAborted { readDeadlineFired = true; onReadFailed?(); return -1 }
         guard var allowed = readByteBudget.allowance(size) else { return -1 }
         if liveBodyTypeIsPending { allowed = min(allowed, 8) }
         if liveBodyIsMP4 {
@@ -2975,6 +2985,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
             sourceByteStore?.noteReadPosition(storeReaderID, offset: position)
             applyThrottle(deliveredBytes: Int(n))
         }
+        if n < 0, n != FFmpegErr.eof, n != FFmpegErr.exit { onReadFailed?() }
         readByteBudget.consumed(n)
         return n
     }
@@ -8012,6 +8023,16 @@ enum AVIOReaderError: Error, Equatable, CustomStringConvertible, LocalizedError 
     /// Shared source bytes: a side reader of a session whose origin takes one request by
     /// contract (`heldSourceConnection`, `sequentialOrigin`) needed bytes the store does not hold.
     case sideFetchForbidden
+
+    /// Whether the source's bytes did not come, as opposed to bytes this reader does not take.
+    var isReadFailure: Bool {
+        switch self {
+        case .noResponse, .requestTimeout, .httpStatus, .transportSecurityFailed, .originIgnoresFlowControl,
+             .sideFetchForbidden: true
+        case .allocationFailed, .hlsPlaylistOnRawLivePath, .hlsPlaylistOnVODPath, .dashManifest,
+             .discImageMediaType, .originIgnoresRange: false
+        }
+    }
 
     var description: String {
         switch self {

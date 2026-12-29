@@ -40,6 +40,15 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   Off by default. See [architecture-software.md](docs/architecture-software.md#live-sources-on-the-software-host).
 - **`setNowPlayingMetadata(_:)` stages the Now Playing card from a `MediaMetadata` (AE#1488, asked for by @jihongboo).** The
   cover is decoded off the main thread.
+- **A scrub still from a second reader now says when it is from.** `timedStill(atSeconds:from:maxWidth:)` takes a
+  position on the axis `seek(to:)` takes and returns the keyframe still with the decoded frame's own time on that axis.
+  An extractor only knows the source's timestamps, so on a file that starts at 60 s a host that passed `currentTime`
+  got the wrong picture and could not tell. The answer is a `TimedStill`, so a still that stood back for playback is
+  told from a request that gave no picture, and `sourceReadFailed` tells one whose bytes did not come from both. See
+  [api.md › Stills on the session's axis](docs/api.md#stills-on-the-sessions-axis).
+- **`makeFrameExtractor(reader:formatHint:)`** builds a session's extractor over a reader the host opened for stills, with
+  the session's decryption keys and its place behind playback. The public initializer takes no keys, and a host cannot
+  see when playback needs the line, so for a source the host reads itself only a clone of the playback reader had both.
 
 ### Changed
 
@@ -55,6 +64,16 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **Stills from AVI and VFW Matroska files know their time.** Such a file states no presentation times. Playback uses
+  the decoder's placement instead, but `FrameExtractor` did not: a frame-accurate still returned the first keyframe
+  after the seek, and `scrubPreviewFrame` on a local file labelled it with the requested time. A frame that
+  still carries no time now returns nil there; `scrubThumbnail` shows it as before.
+- **A failed read no longer leaves `FrameExtractor` with half an index.** libavformat reads a Matroska file's Cues once.
+  When that read failed or was cancelled, every later still searched the file for its cluster until the extractor closed.
+  An open that has not given a picture without a failed read is now closed, and the next still reads the file again.
+- **Stills no longer stand back for good near the end of a title.** They wait until playback holds 3 s ahead, which the
+  last 3 s never have, so a viewer who paused there and scrubbed back got no preview. A buffer that reaches the end
+  now counts as enough, and so does a session that ended. On the software path the reader has to hold the rest of the file.
 - **Playback no longer freezes minutes after a long source outage (AE#1494, reported and analysed by @samimt55).** With a
   deep buffer, the native path restarted its producer below the media it still held once the source was back. When it
   reached a segment it had to write again, nobody did, and the item failed about two minutes later. The engine now
