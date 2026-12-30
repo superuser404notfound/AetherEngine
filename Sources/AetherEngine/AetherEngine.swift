@@ -901,6 +901,13 @@ public final class AetherEngine: ObservableObject {
     /// The routing sent this session to software only because tvOS shows 8-bit HEVC under PQ without its chroma.
     var sourceSoftwareOnlyForEightBitPQ = false
 
+    /// The routing sent this session to software because this device's H.264 decoder starts only on an IDR and
+    /// the file has other keyframes. libavcodec then decodes, since the hwaccel asks the same decoder.
+    var sourceSoftwareForOpenEntryPoints = false
+
+    /// Answers `VideoRoutingPolicy.nativeNeedsIDREntry` in place of the device, for tests on a Mac.
+    var nativeNeedsIDREntryForTesting: Bool?
+
     /// Whether the loaded source's Dolby Vision has a base layer `LoadOptions.dolbyVisionHandling =
     /// .baseLayerOnly` can present (`VideoRoutingPolicy.dolbyVisionBaseLayerIsPresentable`), decided
     /// on the probe stream for the same reason as `sourceDVBLCompatID`: a correction that turns the
@@ -7683,6 +7690,34 @@ public final class AetherEngine: ObservableObject {
                 )
             }
         }
+        // The A10X starts H.264 only on an IDR, so every resume and skip in a file with open GOPs could leave
+        // the picture standing for seconds. The sample moves the read position, hence seekable VOD only.
+        if !useSoftwarePath, probeOpened, detectedCodecID == AV_CODEC_ID_H264, !options.isLive,
+           options.preferredDecodePath == .automatic, probe.isSourceSeekable, probe.videoStreamIndex >= 0,
+           nativeNeedsIDREntryForTesting
+               ?? VideoRoutingPolicy.nativeNeedsIDREntry(hardwareModel: HEVCConformanceCrop.hardwareModel()) {
+            let videoIdx = probe.videoStreamIndex
+            let (verdict, rewound) = await BlockingWork.detached(priority: .userInitiated) { [probe] in
+                let verdict = H264EntryPointProbe.run(demuxer: probe, streamIndex: videoIdx)
+                return (verdict, probe.seekBounded(to: 0, timeout: Self.probeRewindSeekTimeout))
+            }.value
+            if loadGeneration != gen {
+                probe.markClosed()
+                BlockingWork.detached { [probe] in probe.close() }
+                try checkLoadCurrent(gen)
+            }
+            if case .openEntry = verdict {
+                useSoftwarePath = true
+                sourceSoftwareForOpenEntryPoints = true
+            }
+            EngineLog.emit(
+                "[AetherEngine] H.264 entry points: \(verdict)\(rewound ? "" : ", source did not rewind"); "
+                + (useSoftwarePath
+                    ? "this device shows a picture only from an IDR on, routing to the software path"
+                    : "keeping the native path"),
+                category: .engine
+            )
+        }
         // Forward-only sources can't serve the native path's seeks (cue prewarm, segment seeks).
         // Covers custom readers AND URL sources whose AVIOReader resolved no size and degraded to
         // the forward-only streaming reader (#126: unknown-length HTTP MP4 produced zero segments).
@@ -9702,6 +9737,7 @@ public final class AetherEngine: ObservableObject {
         sourceVideoProcessingDisabled = nil
         sourceSoftwareOnlyForVideoProcessing = false
         sourceSoftwareOnlyForEightBitPQ = false
+        sourceSoftwareForOpenEntryPoints = false
         sourceVideoProcessingFrameRate = nil
         sourceDolbyVisionRPUProfile = nil
         sourceDolbyVisionRPUMissing = false

@@ -2878,7 +2878,8 @@ extension AetherEngine {
             option: loadedOptions.softwarePathHardwareDecode,
             softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale,
             softwareOnlyForVideoProcessing: sourceSoftwareOnlyForVideoProcessing,
-            softwareOnlyForEightBitPQ: sourceSoftwareOnlyForEightBitPQ)
+            softwareOnlyForEightBitPQ: sourceSoftwareOnlyForEightBitPQ,
+            hardwareNeedsIDREntry: sourceSoftwareForOpenEntryPoints)
         host.followsAbsentAudio = !(customReader is LiveIngestSourceInfo)
         host.onLiveAudioAnswer = { [weak self, weak host] answer in
             guard let self, let host, self.softwareHost === host else { return }

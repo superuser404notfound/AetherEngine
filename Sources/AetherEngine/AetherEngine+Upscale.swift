@@ -206,11 +206,13 @@ extension AetherEngine {
     /// 8-bit PQ rule on tvOS moved off the native path: natively VideoToolbox would have decoded it, so the
     /// hwaccel costs no extra hardware session there, and the CPU stays free for the stage. Measured on an A15 Apple TV with
     /// 1080p25 H.264 under Lanczos: 72% of a core on libavcodec, 17% through VideoToolbox.
+    /// `hardwareNeedsIDREntry` rules it out: that session left the native path because of this very decoder.
     nonisolated static func softwarePathPrefersVideoToolbox(
         option: Bool, softwareOnlyForUpscale: Bool, softwareOnlyForVideoProcessing: Bool,
-        softwareOnlyForEightBitPQ: Bool
+        softwareOnlyForEightBitPQ: Bool, hardwareNeedsIDREntry: Bool = false
     ) -> Bool {
-        option || softwareOnlyForUpscale || softwareOnlyForVideoProcessing || softwareOnlyForEightBitPQ
+        guard !hardwareNeedsIDREntry else { return false }
+        return option || softwareOnlyForUpscale || softwareOnlyForVideoProcessing || softwareOnlyForEightBitPQ
     }
 
     /// Runs the owed return once no load is in flight and the session is playing or paused; called again

@@ -1676,6 +1676,25 @@ Measured again on 2026-12-25 on the same Apple TV (tvOS 26.6.1), with a stand-al
 
 Current rule: [formats.md › High profiles without a hardware decoder](formats.md#high-profiles-without-a-hardware-decoder).
 
+### H.264 resumes without a picture on the A10X
+
+Read from a tester's log of 2026-12-29: Apple TV 4K (A10X, tvOS 26.6.1), Sodalite on engine 7.85.0, a 1080p H.264 High L4.1 film with DTS-HD in an MKV. Four native starts in the same few minutes of film:
+
+| First segment opens at | First picture (`isReadyForDisplay`) |
+| --- | --- |
+| 2904.57 s | 6.1 s after the sound, at the keyframe at 2912.58 s |
+| 2916.58 s | before the sound |
+| 2920.50 s | none in the 15 s until the viewer stopped |
+| 2936.52 s | 16.9 s after the sound, at the keyframe at 2956.54 s |
+
+AVPlayer reported `playing` throughout, and segments arrived in time. Five skips each landed within 0.4 s. The tester saw the picture stand for 5 to 10 s after a skip while the sound went on. The log does not show that part, because the layer stays ready.
+
+Inferred, not measured: the keyframes that brought a picture were IDRs and the others were not. The film itself was not at hand. A 30 s sample of another Blu-ray that froze on the same device has IDRs at 0, 12.6 and 25.1 s and an ordinary I picture about every second between them.
+
+The device can decode such films on the CPU. The same log holds two software sessions of 2026-12-19 with H.264 1080p24 on libavcodec, 30 and 78 minutes long. The whole app mostly took 18 to 30% CPU (`cpuprobe`), and the layer dropped 2 and 5 pictures. The new rule itself has not run on an A10X yet.
+
+Current rule: [formats.md › Open-GOP H.264](formats.md#open-gop-h264-on-the-apple-tv-4k-1st-generation).
+
 ### H.264 HDR on the media playlist on tvOS
 
 Measured: on an Apple TV 4K (A10X, tvOS 26.6.1) an H.264 Main PQ 2160p film whose HDR master was refused with `-11848` showed wrong colours on the media playlist, and the right colours on the software path. That decided that tvOS moves such a session to the software path.
