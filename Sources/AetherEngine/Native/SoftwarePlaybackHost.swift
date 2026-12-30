@@ -2349,8 +2349,12 @@ final class SoftwarePlaybackHost {
         // converts with it, and the demux loop only resolves the real zero when it first arms the clock
         // (a pre-play seek arms the clock itself, so the loop never would). Reported, so the engine's
         // chapter axis, harvest anchors and stills all read the same zero.
+        var coldStartAnchor = 0.0
         if !isLive {
-            let predictedZero = SWClockAnchorPolicy.resumeSessionZero(sourceOriginSeconds: dem.resolvedSourceStartOrigin)
+            let predictedZero: Double
+            (predictedZero, coldStartAnchor) = SWClockAnchorPolicy.loadZero(
+                sourceOriginSeconds: dem.resolvedSourceStartOrigin,
+                isReadByPlaylistTime: dem.timeSeekableReader != nil)
             if predictedZero != clockSessionZero {
                 clockSessionZero = predictedZero
                 onClockSessionZero?(predictedZero)
@@ -2384,6 +2388,9 @@ final class SoftwarePlaybackHost {
             initialClockTime = startTime
             currentTime = start
             sourceClockSeconds = sourceStart
+        } else if coldStartAnchor > 0 {
+            initialClockTime = CMTime(seconds: coldStartAnchor, preferredTimescale: 90000)
+            sourceClockSeconds = coldStartAnchor
         } else {
             initialClockTime = .zero
         }
@@ -3953,7 +3960,11 @@ final class SoftwarePlaybackHost {
         }
         // #107: the demux loop reports the resolved session-zero offset when it re-anchors
         // the clock at a first-sample PTS far past the anchor (mid-stream-joined source).
+        // On playlist time the zero is the playlist's own and stays: a first sample far past the origin is
+        // a hole at the head, and the position says so.
+        let zeroIsThePlaylists = !isLive && dem.timeSeekableReader != nil && clockSessionZero > 0
         let onClockAnchored: @Sendable (Double) -> Void = { [weak self] zero in
+            guard !zeroIsThePlaylists else { return }
             self?.clockSessionZero = zero
             self?.onClockSessionZero?(zero)
         }

@@ -61,6 +61,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **A growing HLS recording on the software path starts at once (by @playovahq).** Its MPEG-TS segments start at 1.4 s when
+  ffmpeg wrote them, and the clock started at zero: a still picture without sound for 1.4 s at every open, and every
+  position published 1.4 s late. The first segment is now zero, as the playlist says.
 - **Skipping in a Blu-ray film no longer freezes the picture on the Apple TV 4K (1st generation) (reported by DerPicknicker on
   Discord).** After a skip or a resume the sound went on and the picture stood still or stayed black, for up to 17 s.
   Most keyframes of such a film are not IDRs, and this device showed a picture only from certain later keyframes on.

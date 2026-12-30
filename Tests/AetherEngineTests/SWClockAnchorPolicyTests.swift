@@ -114,6 +114,25 @@ struct SWClockAnchorPolicyTests {
         }
     }
 
+    @Test("a source read by playlist time starts on its origin, however small")
+    func playlistTimeStartsAtItsOrigin() {
+        let load = SWClockAnchorPolicy.loadZero(sourceOriginSeconds: 1.44, isReadByPlaylistTime: true)
+        #expect(load.sessionZero == 1.44)
+        #expect(load.coldStartAnchor == 1.44)
+        // The first sample then keeps that anchor, so the zero of the load stands.
+        let armed = SWClockAnchorPolicy.resolve(initialSeconds: load.coldStartAnchor, firstSampleSeconds: 1.483)
+        #expect(armed == .init(anchorSeconds: 1.44, sessionZeroSeconds: 0))
+        #expect(SWClockAnchorPolicy.sourceSeconds(forSession: 0, sessionZeroSeconds: load.sessionZero) == 1.44)
+    }
+
+    @Test("a file keeps its lead-in, and one that starts at 600 s is still anchored by its first sample")
+    func fileKeepsItsLeadIn() {
+        let near = SWClockAnchorPolicy.loadZero(sourceOriginSeconds: 1.44, isReadByPlaylistTime: false)
+        #expect(near.sessionZero == 0 && near.coldStartAnchor == 0)
+        let far = SWClockAnchorPolicy.loadZero(sourceOriginSeconds: 600, isReadByPlaylistTime: false)
+        #expect(far.sessionZero == 600 && far.coldStartAnchor == 0)
+    }
+
     @Test("an unknown or negative origin is no session zero")
     func resumeOnUnknownOrigin() {
         for origin in [Double.nan, .infinity, -5] {
