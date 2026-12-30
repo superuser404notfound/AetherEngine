@@ -17,6 +17,7 @@ struct SoftwareSeekFlushTests {
     private final class ParkedFlushDecoder: VideoDecodingPipeline, @unchecked Sendable {
         private let lock = NSLock()
         private let gate = DispatchSemaphore(value: 0)
+        private let closed = DispatchSemaphore(value: 0)
         private var _flushesStarted = 0
         private var _flushesFinished = 0
         private var _flushedOnMain = false
@@ -49,7 +50,9 @@ struct SoftwareSeekFlushTests {
         }
         func close() {
             lock.withLock { if _flushesStarted != _flushesFinished { _closedDuringFlush = true } }
+            closed.signal()
         }
+        func waitForClose(upTo seconds: Double) { _ = closed.wait(timeout: .now() + seconds) }
     }
 
     private func loadedHost(_ decoder: ParkedFlushDecoder) async throws -> SoftwarePlaybackHost {
@@ -126,11 +129,15 @@ struct SoftwareSeekFlushTests {
 
         let seek = Task { await host.seek(to: 12) }
         try await waitFor { decoder.flushesStarted == 1 }
-        // Released from a thread of its own while `stop()` holds this one.
+        // Released from a thread of its own while `stop()` holds this one: as soon as the decoder is
+        // closed, which is the failure, or after a while in which `stop()` had the chance to close it.
+        let stopping = DispatchSemaphore(value: 0)
         Thread.detachNewThread {
-            Thread.sleep(forTimeInterval: 0.2)
+            stopping.wait()
+            decoder.waitForClose(upTo: 1)
             decoder.releaseFlushes(8)
         }
+        stopping.signal()
         host.stop()
         #expect(!decoder.closedDuringFlush)
         #expect(await seek.value == .superseded)
