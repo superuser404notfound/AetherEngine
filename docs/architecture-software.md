@@ -395,7 +395,7 @@ These all follow that holdback:
 - the live-edge tolerance,
 - a rebuffer's resume cushion (`newest source PTS - clock`, on top of the audio lead, since the pump caps that lead at `targetLeadSeconds`).
 
-A continuous source keeps the values above. A raw source that turns out to send in bursts gets the same holdback, sized from the longest recent gap the ring reader saw without new media (`LiveBurstCadenceMeter`, gaps under 2 s do not count). The reader runs ahead of playback whatever the transport does, so its gaps are the source's. A wait the engine puts on it (a DVR recovery or a seek window) closes no gap.
+A continuous source keeps the values above. A raw source that turns out to send in bursts gets the same holdback, sized from the longest recent gap the ring reader saw without new media (`LiveBurstCadenceMeter`, gaps under 2 s do not count). The reader runs ahead of playback whatever the transport does, so its gaps are the source's. The waits the engine puts on it (a DVR recovery, a seek window, or a ring-headroom hold before evicting unplayed media) close no gap.
 
 Before the first gap is measured, the unit comes from one of two places. An origin seen before brings its remembered unit (`LiveSourceCadenceMemory`, kept in the caches directory). A join on an unknown origin whose source no longer flows once the connect burst has landed assumes a 10 s unit (`SoftwareLiveHoldback.assumedBurstUnitSeconds`) and starts that holdback back. The check runs at the moment the join decides anyway, so it adds no time. A measured gap always replaces either, and 12 s of steady delivery drops an assumed unit and records the origin as continuous. See [formats.md › Raw MPEG-TS that arrives in bursts](formats.md#raw-live-mpeg-ts-and-the-live-join).
 
@@ -409,6 +409,19 @@ So the feeder watches a resume with the join's rule (`SoftwareLiveJoinPolicy`, m
 - Once the backlog has landed, the engine checks the span to the newest media. If it is past the band that the edge verdict already counts as the edge (`SoftwareLiveHoldback.resumeCatchUpSpanSeconds`), the engine moves the picture up to the join lead behind the newest media, through its own live seek (`SeekOrigin.liveRejoin`).
 - An ordinary resume on a segmented source, up to its cushion plus one unit behind, is inside that band and is never followed by a seek.
 - A source that skipped is left where it resumed.
+
+**Ring-headroom hold (`LiveReadPacer`).** Once the live join has placed the cursor and playback is running, the ring reader holds whenever advancing would push the cursor near the ring's own effective eviction bound:
+
+- its effective time window (minus up to 4 s of headroom), or
+- its effective byte cap (minus up to 2 chunks, 8 MB at the default 4 MB chunk target, excluding played chunks strictly behind the active GOP's keyframe chunk), once at least `AudioLookaheadPolicy.targetLeadSeconds` (4 s) of unplayed media stands ahead of the cursor (2 s on a strict-retention ring, matching `rebufferResumeLeadSeconds`, or half a shorter window) so a single oversized GOP cannot starve the audio pump to one packet or suppress underrun pauses.
+
+Because the hold tracks what the ring would actually evict rather than a fixed wall-clock lead, a large DVR ring holding a recording still in progress keeps reading at link speed, while short DVR rings, cushion-only rings, strict startup/playback-cushion rings, and byte-capped rings hold before evicting the active picture. A connect burst drains freely before join finishes, a paused session keeps advancing its live edge for timeshift, and `backgroundAudioOnly` disables the hold (shared with `ringAtHeadroom`) so the video gate does not stall audio when the display layer stops draining in the background.
+
+For a looping source delivered at download speed, `AVIOReader` stops at its 64 MB `liveWinHighWaterDefault` backstop and reconnects once drained. Three real-time channel edge cases also apply:
+
+- **Timeshift at the oldest end of a full ring:** a viewer playing at the oldest position of a full byte-capped or time-capped ring sits at the hold threshold, pausing the reader as chunks free. The first hold on a full ring can last up to 4 s plus one GOP (waiting for the active GOP's keyframe chunk to pass before chunks free), or up to 2 chunks (8 MB at the default 4 MB chunk target, well below the 64 MB HTTP window).
+- **Playback below 1x:** on a real-time source played slower than 1x, the cursor falls behind until the reader reaches the hold and stays there, so an HTTP source fills its 64 MB `liveWinHighWaterDefault` window and drops off/reconnects.
+- **Large connect burst under a tight strict cushion:** if a join settles after `maximumSettleSeconds` (1.5 s) while a long connect burst (for example 49 s) is still landing under a small strict cushion (for example 12 s), the remainder buffers in `AVIOReader`'s 64 MB window; reaching 64 MB ends the connection and reconnects once drained, losing media broadcast during the disconnect.
 
 Diagnose with `aetherctl play --audio-stats` (see [cli.md](cli.md)).
 

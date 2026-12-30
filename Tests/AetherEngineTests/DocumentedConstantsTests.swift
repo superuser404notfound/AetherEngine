@@ -1231,4 +1231,30 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(EAC3JOCObjectsProbe.decodedChannelCount, 8)
         assertDocumented("Both decodes write 8 channels (7.1)", try documentation())
     }
+
+    // MARK: - Ring-headroom hold (docs/architecture-software.md)
+
+    func testLiveReadPacerNumbersMatchDocumentation() throws {
+        XCTAssertEqual(LiveReadPacer.defaultTimeHeadroomSeconds, 4)
+        XCTAssertEqual(LiveReadPacer.defaultMaxByteHeadroom, 8 << 20)
+        XCTAssertEqual(PacketRingBuffer.defaultChunkTargetBytes, 4 << 20)
+        XCTAssertEqual(LiveReadPacer.byteHeadroom(forCap: 2 << 30,
+                                                  chunkTargetBytes: PacketRingBuffer.defaultChunkTargetBytes), 8 << 20)
+        XCTAssertEqual(AudioLookaheadPolicy.targetLeadSeconds, 4)
+        XCTAssertEqual(AudioLookaheadPolicy.rebufferResumeLeadSeconds, 2)
+        XCTAssertEqual(LiveReadPacer.byteHoldMinimumLeadSeconds(forWindow: 300, strictRetention: false),
+                       AudioLookaheadPolicy.targetLeadSeconds)
+        XCTAssertEqual(LiveReadPacer.byteHoldMinimumLeadSeconds(forWindow: 12, strictRetention: true),
+                       AudioLookaheadPolicy.rebufferResumeLeadSeconds)
+        XCTAssertEqual(AVIOReader.liveWinHighWaterDefault, 64 * 1024 * 1024)
+        XCTAssertEqual(SoftwareLiveJoinPolicy.maximumSettleSeconds, 1.5)
+        let archSoftware = try sourceFile("docs/architecture-software.md")
+        assertDocumented("minus up to 4 s of headroom", archSoftware)
+        assertDocumented("minus up to 2 chunks, 8 MB at the default 4 MB chunk target", archSoftware)
+        assertDocumented("once at least `AudioLookaheadPolicy.targetLeadSeconds` (4 s) of unplayed media stands ahead of the cursor (2 s on a strict-retention ring, matching `rebufferResumeLeadSeconds`", archSoftware)
+        assertDocumented("64 MB `liveWinHighWaterDefault` backstop", archSoftware)
+        assertDocumented("up to 4 s plus one GOP", archSoftware)
+        assertDocumented("64 MB `liveWinHighWaterDefault` window", archSoftware)
+        assertDocumented("`maximumSettleSeconds` (1.5 s)", archSoftware)
+    }
 }

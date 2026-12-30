@@ -36,6 +36,9 @@ final class PacketRingBuffer: @unchecked Sendable {
         case capacityExceeded
     }
 
+    /// Default size target for each spool chunk file on disk (4 MiB).
+    static let defaultChunkTargetBytes = 4 << 20
+
     /// The software live route plays FROM this ring, so it is a playback buffer before it is seek
     /// history: the quarter-of-free-space retention rule may read 0 on a nearly full volume, and a
     /// ring that small evicts packets before the feeder reaches them. A disk that is really full is
@@ -86,6 +89,8 @@ final class PacketRingBuffer: @unchecked Sendable {
     private struct ChunkRecord {
         let id: UInt32
         var bytes: Int
+        /// Monotonic cumulative disk bytes written before this chunk started.
+        let startDiskBytes: Int64
     }
 
     // MARK: - State
@@ -120,6 +125,7 @@ final class PacketRingBuffer: @unchecked Sendable {
     /// Oldest first; the last record is the chunk the writer appends to.
     private var chunks: [ChunkRecord] = []
     private var retainedDiskBytes = 0
+    private var totalWrittenDiskBytes: Int64 = 0
     private var residentBytes = 0
     private var awaitingKeyframe = false
     private var writesSuspended = false
@@ -140,7 +146,7 @@ final class PacketRingBuffer: @unchecked Sendable {
     // MARK: - Init / close
 
     init(windowSeconds: Double, scratch: URL, byteBudget: Int = .max,
-         retention: SoftwareDVRRetentionOptions? = nil, chunkTargetBytes: Int = 4 << 20,
+         retention: SoftwareDVRRetentionOptions? = nil, chunkTargetBytes: Int = defaultChunkTargetBytes,
          writeAll: WriteAll? = nil) throws {
         self.windowSeconds = windowSeconds
         self.scratch = scratch
@@ -149,11 +155,14 @@ final class PacketRingBuffer: @unchecked Sendable {
         self.startupMaximumBytes = max(1, min(retention?.startupMaximumBytes ?? .max, self.byteBudget))
         self.playbackCushionBytes = retention?.playbackCushionBytes ?? 0
         self.playbackCushionSeconds = retention?.playbackCushionSeconds ?? 0
-        // A strict lease needs chunks smaller than its smallest startup cap, including tiny test
-        // budgets. Callers without retention leases retain the normal 64 KiB minimum chunk size.
+        // A strict lease needs chunks smaller than its startup cap (including tiny test budgets)
+        // and bounded by its playback cushion, while keeping a 64 KiB floor on the cushion term so
+        // a zero or tiny cushion cannot collapse the spool to one file per packet (PERF-101).
+        // Callers without retention leases retain the normal 64 KiB floor.
+        let strictTarget = min(self.startupMaximumBytes / 16, max(64 << 10, self.playbackCushionBytes / 16))
         let target = retention == nil
             ? min(chunkTargetBytes, max(64 << 10, self.byteBudget / 16))
-            : min(chunkTargetBytes, max(1, self.startupMaximumBytes / 16))
+            : min(chunkTargetBytes, max(1, strictTarget))
         self.chunkTargetBytes = max(1, min(target, Int(UInt32.max / 2)))
         self.writeAll = writeAll ?? Self.pwriteAll
         self.markerFD = SessionDirectoryLiveness.acquire(sessionDir: scratch, logPrefix: "[PacketRingBuffer]")
@@ -178,6 +187,7 @@ final class PacketRingBuffer: @unchecked Sendable {
         edge = -.infinity
         chunks = []
         retainedDiskBytes = 0
+        totalWrittenDiskBytes = 0
         residentBytes = 0
         awaitingKeyframe = false
         readHandles = []
@@ -274,7 +284,9 @@ final class PacketRingBuffer: @unchecked Sendable {
         awaitingKeyframe = false
         if pts > edge { edge = pts }
         if let last = chunks.indices.last, chunks[last].id == placement.chunk {
-            retainedDiskBytes += tailOffset - chunks[last].bytes
+            let delta = tailOffset - chunks[last].bytes
+            retainedDiskBytes += delta
+            totalWrittenDiskBytes += Int64(delta)
             chunks[last].bytes = tailOffset
         }
         let doomed = evictLocked(window: limits?.windowSeconds ?? (strictRetention && limits != nil ? playbackCushionSeconds : windowSeconds),
@@ -302,6 +314,80 @@ final class PacketRingBuffer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return residentBytes
+    }
+
+    /// The time window eviction currently enforces, including `playbackCushionSeconds` when a
+    /// strict-retention lease denies or expires optional history. Distinct from
+    /// `retainedWindowSeconds`, which remains nil when no rewind history is authorized.
+    var effectiveWindowSeconds: Double {
+        let limits = strictRetention ? retentionPolicy.snapshot : nil
+        lock.lock()
+        defer { lock.unlock() }
+        return limits?.windowSeconds
+            ?? (strictRetention && limits != nil ? playbackCushionSeconds : windowSeconds)
+    }
+
+    /// Whether advancing the writer risks evicting the packet at `cursorSeq` under the ring's
+    /// current effective time window or byte cap (including strict startup, denied-lease, and
+    /// authorized-lease states, as well as deepened cushion windows and byte budgets).
+    /// Played chunks strictly behind the active GOP's keyframe chunk are excluded so history behind
+    /// playback evicts freely without stalling the reader.
+    func isNearEviction(cursorSeq: Int) -> Bool {
+        // Read the retention lease before `lock` to match `append()`'s lock order.
+        let limits = strictRetention ? retentionPolicy.snapshot : nil
+        let byteCap = strictRetention
+            ? min(byteBudget, limits.map { max(playbackCushionBytes, $0.retentionBytes) }
+                            ?? startupMaximumBytes)
+            : byteBudget
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard let cursorIdx = indexLocked(cursorSeq) else { return false }
+        let effectiveWindow = limits?.windowSeconds
+            ?? (strictRetention && limits != nil ? playbackCushionSeconds : windowSeconds)
+        let cursorEntry = entries[cursorIdx]
+        let aheadSeconds: Double? = (edge.isFinite && cursorEntry.pts.isFinite)
+            ? edge - cursorEntry.pts
+            : nil
+        let anchorIdx = activeGOPAnchorIndexLocked(forCursorSeq: cursorSeq)
+        let diskBytesFromCursor = diskBytesFromChunkLocked(entries[anchorIdx].chunk)
+        return LiveReadPacer.shouldHold(
+            aheadSeconds: aheadSeconds,
+            windowSeconds: effectiveWindow,
+            diskBytesFromCursor: diskBytesFromCursor,
+            byteCap: byteCap,
+            chunkTargetBytes: chunkTargetBytes,
+            strictRetention: strictRetention
+        )
+    }
+
+    /// Entry index of the active GOP's keyframe (the last retained keyframe at or before
+    /// `cursorSeq`), falling back to `head` when `cursorSeq` precedes every retained keyframe.
+    /// Eviction is keyframe-aligned, so chunks starting at this anchor cannot be unlinked without
+    /// evicting `cursorSeq`.
+    private func activeGOPAnchorIndexLocked(forCursorSeq cursorSeq: Int) -> Int {
+        var low = keyframeHead
+        var high = keyframeSeqs.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if keyframeSeqs[mid] <= cursorSeq { low = mid + 1 } else { high = mid }
+        }
+        if low > keyframeHead, let idx = indexLocked(keyframeSeqs[low - 1]) {
+            return idx
+        }
+        return head
+    }
+
+    private func diskBytesFromChunkLocked(_ chunkID: UInt32) -> Int {
+        var low = 0
+        var high = chunks.count
+        while low < high {
+            let mid = (low + high) / 2
+            if chunks[mid].id < chunkID { low = mid + 1 } else { high = mid }
+        }
+        guard low < chunks.count else { return 0 }
+        let span = totalWrittenDiskBytes - chunks[low].startDiskBytes
+        return span > 0 ? Int(min(span, Int64(Int.max))) : 0
     }
 
     var retainedWindowSeconds: Double? {
@@ -612,7 +698,7 @@ final class PacketRingBuffer: @unchecked Sendable {
             lock.unlock()
             throw Failure.closed
         }
-        chunks.append(ChunkRecord(id: id, bytes: 0))
+        chunks.append(ChunkRecord(id: id, bytes: 0, startDiskBytes: totalWrittenDiskBytes))
         // Readers of the newest packets share the writer's descriptor.
         insertReadHandleLocked(handle)
         let doomed = releaseUnreferencedChunksLocked(includingTail: false)

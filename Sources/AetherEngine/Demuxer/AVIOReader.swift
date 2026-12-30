@@ -679,7 +679,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     // streamHighWater, the forward bound the engine already accepts for the other reader
     // that cannot bound by range request.
     private static let winHighWaterDefault = 16 * 1024 * 1024
-    private static let liveWinHighWaterDefault = 64 * 1024 * 1024
+    static let liveWinHighWaterDefault = 64 * 1024 * 1024
     private static let winLowWater = 8 * 1024 * 1024
     // #220: how much the persistent reader asks for at a time. Bounds a single request's
     // exposure: `appendPersistentData` drops anything past the requested end and ends the

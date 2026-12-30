@@ -12,6 +12,11 @@ the public-API contract.
 
 ### Fixed
 
+- **Hold the software ring reader before evicting unplayed media.** A live source served faster than real time
+  (such as a looping clip delivered at download speed) could evict its own picture from the ring and rewrite the
+  spool without end. While playing once playback has joined (and not in background audio-only mode), the reader now
+  holds when the active cursor nears the ring's effective time window or byte cap, without limiting large DVR rings
+  such as recordings still in progress or paused timeshift recording.
 - **Bitstream passthrough goes silent instead of noisy when the output is on the wrong clock (AE#1302, reported by
   FunnyBoy on Discord with a Samsung HW-Q995GF).** The clock was only checked before the start, on a unit of its own.
   Remote IO now watches it while it plays and sends zeros until, and unless, the output runs on the HDMI clock. When Remote

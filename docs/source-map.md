@@ -524,6 +524,7 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 | `LiveAudioPresence.swift` | Which audio streams a software live session has read, program by program, and which one belongs at a place on the timeline. |
 | `SoftwareLiveJoinPolicy.swift` | Where a software live session starts playing once the connect burst has landed, and the holdback behind the edge. |
 | `LiveBurstCadenceMeter.swift` | How a raw live source on the software ring reader really delivers: the wall-clock gaps between moments its newest media moved forward. The longest recent gap of 2 s or more is the delivery unit the holdback is sized from. |
+| `LiveReadPacer.swift` | Holds the software ring reader before advancing would evict unplayed media ahead of the active playback cursor (time window or byte cap), without capping large DVR rings. |
 | `LiveSourceCadenceMemory.swift` | The burst rhythm each live origin (scheme, host, port) showed, kept for the process, so the next software join on that origin starts at the right depth without waiting to find out. |
 | `DirectLiveAudioReadAhead.swift` | Software live without a DVR feeder: a forward-only read-ahead on the one existing source connection. |
 | `LiveAlternateFolds.swift` | Finds a timestamp jump in each audio track that is not playing (the DVR reader's stored tracks, the backlog of the loop without a ring), so its kept packets stay on the session's timeline. |
