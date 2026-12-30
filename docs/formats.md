@@ -255,7 +255,7 @@ Native AVPlayer path, VideoToolbox:
 | Interlaced H.264 | AVPlayer does not deinterlace, so 1080i / 576i broadcast would show combing (#107). Routed on the declared field order, checked against decoded frames on VOD (#232) | libavcodec + `DeinterlaceFilter` |
 | H.264 High 4:2:2 / 4:4:4 / High 10, HEVC Rext, where VideoToolbox lacks the profile | The native path reaches `readyToPlay` and renders nothing (`VTCapabilityProbe.canHardwareDecode`, VOD) | libavcodec |
 | H.264 High 4:2:2 / 4:4:4 on tvOS, VOD, without the probe | The native path shows the first picture only after tens of seconds ([High profiles without a hardware decoder](#high-profiles-without-a-hardware-decoder)) | libavcodec |
-| H.264 whose keyframes are not all IDRs, VOD, on the Apple TV 4K (1st generation) | After a resume or a skip the sound plays and the picture waits for the next IDR ([Open-GOP H.264](#open-gop-h264-on-the-apple-tv-4k-1st-generation)) | libavcodec |
+| H.264 up to 1080p30 whose keyframes are not all IDRs, VOD, on the Apple TV 4K (1st generation) | After a resume or a skip the sound plays and the picture waits for the next IDR ([Open-GOP H.264](#open-gop-h264-on-the-apple-tv-4k-1st-generation)) | libavcodec |
 | 8-bit HEVC under PQ on tvOS, VOD, without the probe | The native path shows the picture green ([High profiles without a hardware decoder](#high-profiles-without-a-hardware-decoder)) | VideoToolbox |
 | H.264 with both MVC stereo views in one track | VideoToolbox is handed both views in one sample and renders nothing (#435) | libavcodec (base view) |
 | Dolby Vision Profile 7 FEL, opt-in | `preferDualLayerDolbyVision` with the `DualLayerDolbyVision` trait composes both layers here ([Profile 7](#profile-7)) | VideoToolbox, both layers, plus the Metal composer |
@@ -373,10 +373,10 @@ On this Apple TV (A10X) an on-demand H.264 file with open GOPs plays on the soft
 
 An IDR is a keyframe that clears everything before it, so any decoder can start there. Blu-ray films have only a few of them, about 12 s apart in the one sample we could count. Between them they use ordinary I pictures with a recovery point message, which containers also list as keyframes. Most Apple hardware starts on those. On the A10X the sound started and the picture stood still or stayed black until a later keyframe, for up to 17 s after a resume ([measurements](measurements.md#h264-resumes-without-a-picture-on-the-a10x)).
 
-- **The check.** At load the engine reads the first keyframes of the file, at most four, 12 MB or 2 s (`H264EntryPointProbe`). One that is no IDR sends the film to software. Only IDRs, or a sample that ended too early, keep the native path.
-- **Who is asked.** Only `AppleTV6,2`, only seekable VOD, and only when nothing else has already chosen the software path. No other device reads anything extra.
+- **The check.** At load the engine reads the first keyframes of the file, at most four, and stops after about 12 MB or 2 s (`H264EntryPointProbe`). One that is no IDR sends the film to software. Only IDRs, or a sample that ended too early, keep the native path.
+- **Who is asked.** Only `AppleTV6,2`, only seekable VOD up to 1080p and 30 fps, and only when nothing else has already chosen the software path. No other device reads anything extra.
 - **Decoding.** libavcodec on the CPU, even with `softwarePathHardwareDecode` on, because the hwaccel would ask the same decoder again.
-- **The limit.** A file that opens with four IDRs and has open GOPs later is not recognised and keeps the native path.
+- **The limits.** A file that opens with four IDRs and has open GOPs later is not recognised and keeps the native path. So does 1080p50, 1080p60 and 2160p, because nobody has measured whether the A10X decodes those on the CPU in time. Switching to another title of a disc opened through a custom reader does not check the new title.
 
 The log says `H.264 entry points: openEntry(atKeyframe: 2)` and names the route it took.
 

@@ -7694,6 +7694,9 @@ public final class AetherEngine: ObservableObject {
         // the picture standing for seconds. The sample moves the read position, hence seekable VOD only.
         if !useSoftwarePath, probeOpened, detectedCodecID == AV_CODEC_ID_H264, !options.isLive,
            options.preferredDecodePath == .automatic, probe.isSourceSeekable, probe.videoStreamIndex >= 0,
+           let codecpar = probe.stream(at: probe.videoStreamIndex)?.pointee.codecpar,
+           VideoRoutingPolicy.cpuKeepsUpWithOpenEntryH264(
+               width: codecpar.pointee.width, height: codecpar.pointee.height, frameRate: detectedRate),
            nativeNeedsIDREntryForTesting
                ?? VideoRoutingPolicy.nativeNeedsIDREntry(hardwareModel: HEVCConformanceCrop.hardwareModel()) {
             let videoIdx = probe.videoStreamIndex
@@ -7701,12 +7704,14 @@ public final class AetherEngine: ObservableObject {
                 let verdict = H264EntryPointProbe.run(demuxer: probe, streamIndex: videoIdx)
                 return (verdict, probe.seekBounded(to: 0, timeout: Self.probeRewindSeekTimeout))
             }.value
+            // The software host reads on from where the demuxer stands when it starts at the head, so after a
+            // rewind that stalled it would open on the second keyframe. The native path seeks by itself.
             if loadGeneration != gen {
                 probe.markClosed()
                 BlockingWork.detached { [probe] in probe.close() }
                 try checkLoadCurrent(gen)
             }
-            if case .openEntry = verdict {
+            if rewound, case .openEntry = verdict {
                 useSoftwarePath = true
                 sourceSoftwareForOpenEntryPoints = true
             }

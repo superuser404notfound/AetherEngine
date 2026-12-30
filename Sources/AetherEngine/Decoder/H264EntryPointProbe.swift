@@ -21,6 +21,7 @@ enum H264EntryPointProbe {
     static let keyframeTarget = 4
     /// Compressed bytes the sample may read, about four seconds of a Blu-ray.
     static let byteBudget = 12 * 1024 * 1024
+    /// Checked between packets, so one read that stalls can take longer.
     static let wallClockBudget: TimeInterval = 2.0
 
     /// Reads packets from the demuxer's position, so the caller has to reposition it afterwards.

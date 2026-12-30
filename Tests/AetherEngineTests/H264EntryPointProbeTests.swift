@@ -52,6 +52,14 @@ struct H264EntryPointProbeTests {
         }
     }
 
+    @Test("only what the A10X is known to decode on the CPU moves there")
+    func cpuLimit() {
+        #expect(VideoRoutingPolicy.cpuKeepsUpWithOpenEntryH264(width: 1920, height: 1080, frameRate: 23.976))
+        #expect(VideoRoutingPolicy.cpuKeepsUpWithOpenEntryH264(width: 1920, height: 1088, frameRate: nil))
+        #expect(!VideoRoutingPolicy.cpuKeepsUpWithOpenEntryH264(width: 1920, height: 1080, frameRate: 50))
+        #expect(!VideoRoutingPolicy.cpuKeepsUpWithOpenEntryH264(width: 3840, height: 2160, frameRate: 24))
+    }
+
     @Test("the hwaccel is not used where the same decoder is the reason for the software path")
     func staysOnTheCPU() {
         #expect(!AetherEngine.softwarePathPrefersVideoToolbox(
