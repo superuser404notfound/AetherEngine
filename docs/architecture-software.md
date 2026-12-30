@@ -256,6 +256,14 @@ The renderers never see those negative times. With a negative clock, a display l
 - `SoftwarePlaybackHost.seek()` passes `false`. The previous frame stays up until the keyframe after the seek decodes, instead of flashing black on slow sources like MPEG-2.
 - This matches the native path, which also holds the frame through a seek (#90).
 
+**A seek's flushes run off the main actor.** Emptying the decoders waits for the decode in progress, and emptying the audio renderer waits for the system's audio queue, about 50 ms on a Mac ([measured](measurements.md#main-actor-time-of-a-software-seek)). `SoftwarePlaybackHost.seek()` awaits both on the serial queue `engine.sw.seek-flush`, before it moves the demuxer (#254).
+
+- The target is published and the seek window is open before the wait, so the demux loop reads nothing until the seek is done.
+- A replaced seek returns after the wait. Its flush is skipped if it had not started, and never runs after the newer seek's.
+- `stop()` and the video recoveries wait for a flush that is still running before they touch the decoder.
+- A DVR rewind still flushes on the main actor, because the DVR feeder does not stop for the seek window.
+- The log line `[SWHost] seek: main actor held N ms, flushes took N ms off it` gives both times.
+
 ### Even frame times
 
 Matroska stores timestamps in whole milliseconds. A 23.976 fps film therefore steps 41 and 42 ms from frame to frame, and near a refresh boundary that rounding decides which refresh shows the frame. The native path solves this with its [frame grid](architecture-native.md#constant-rate-frame-grid). On this host `SoftwareFrameCadence` does it when the renderer builds the sample buffer (AE#1466).
@@ -572,7 +580,7 @@ See [dolby-vision-fel.md, 5.2 Routing](dolby-vision-fel.md#52-routing) and [5.2.
 - The decoder's frame handler encodes the frame's GPU work, commits it and returns. The frame goes to the renderer when its work has completed.
 - Frames leave in the order they were decoded. A frame that needs no GPU waits for the frames ahead of it. With nothing ahead, it goes out on the decoder's thread, as before.
 - The handler waits while two frames are undelivered. That is the back-pressure: the decoder never runs more than two frames ahead of the renderer.
-- After every decoder flush or drain (seek, error recovery, end of stream, a live seam) and in `stop()`, the host calls `settle()`. The frames still on the GPU reach the renderer before it flushes. `settle()` gives up after 0.5 s and logs `[FramePipeline] settle: ...`, because seek and stop call it on the main actor.
+- After every decoder flush or drain (seek, error recovery, end of stream, a live seam) and in `stop()`, the host calls `settle()`. The frames still on the GPU reach the renderer before it flushes. `settle()` gives up after 0.5 s and logs `[FramePipeline] settle: ...`, because stop calls it on the main actor.
 - Each frame carries the generation its packet was read under, taken when the decoder hands it over, and goes out only while that generation is live (the AE#491 check). At delivery the demux loop may already read packets of the new position, so a check made only then would let a frame from before the seek through. A frame stale at hand-over never reaches the GPU.
 - A frame whose GPU work failed goes out as decoded.
 - A stage can answer `.drop` (from `begin` or a `.later` step's `resume`) when it has no picture for the frame: the frame frees its slot and nothing is delivered for it.

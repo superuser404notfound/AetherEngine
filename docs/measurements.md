@@ -746,6 +746,20 @@ For subtitles that left the rebuilt session without a drain target: no cue was d
 
 The native host shell had the same split (Sodalite#149): checking `playbackBackend` alone threw away the `NativeAVPlayerHost` the teardown had kept, and the viewer came back from a tvOS screensaver to playing video with a dead system Now-Playing card.
 
+### Main-actor time of a software seek
+
+Current rule: [architecture-software.md › Clock and transport](architecture-software.md#clock-and-transport).
+
+**Mac (M5 Pro),** measured on 2026-12-30 in a Release build with `aetherctl play --sw`, 20 seeks per run, one second apart, while playing. The value is the longest time the main thread did not answer a ping from a second thread, per seek.
+
+| Source | Seeks per version | Flushes on the main actor (shortest / median / longest) | Flushes off it |
+| --- | --- | --- | --- |
+| AV1 10-bit, 3840x2160 at 60 fps, AAC | 80 | 39.5 / 52.6 / 59.4 ms | under 4 ms, every seek |
+| MPEG-2, 1920x1080 at 30 fps, AC-3 | 20 | 39.7 / 50.5 / 54.0 ms | under 4 ms, every seek |
+
+- Nearly all of it is `AVSampleBufferAudioRenderer.flush()`: 46 to 58 ms over eight AV1 seeks. The video decoder's flush took about 1 ms, once 9 ms.
+- Not measured on an Apple TV.
+
 ### Dual-layer in-place output metadata
 
 Measured on the Mac only: writing output metadata in place changes no pixel, so the dual-layer base-layer decoder does it (`allowsInPlaceOutputMetadata`).

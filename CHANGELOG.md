@@ -61,6 +61,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **A seek on the software path no longer stalls the app's interface (#254).** Every seek emptied the decoders and the
+  audio renderer on the main actor, and the audio renderer alone takes about 50 ms, so animations missed a few frames.
+  Both now run on a queue of their own. A rewind in a live DVR window still waits. See
+  [architecture-software.md](docs/architecture-software.md#clock-and-transport). Covered by `SoftwareSeekFlushTests`.
 - **Playback no longer freezes minutes after a long source outage (AE#1494, reported and analysed by @samimt55).** With a
   deep buffer, the native path restarted its producer below the media it still held once the source was back. When it
   reached a segment it had to write again, nobody did, and the item failed about two minutes later. The engine now
