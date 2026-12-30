@@ -328,6 +328,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
         startLock.withLock { _upstreamSegmentDurationSeconds }
     }
 
+    private var _announcedClockRestarts = 0
+    var announcedClockRestarts: Int { startLock.withLock { _announcedClockRestarts } }
+
     var joinBacklogSeconds: Double? {
         startLock.withLock { _joinBacklogSeconds }
     }
@@ -1144,6 +1147,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     ready[nextToCommit] = nil
                     nextToCommit += 1
                     if segment.discontinuityBefore {
+                        if !segment.isRejoin { startLock.withLock { _announcedClockRestarts += 1 } }
                         // Phase 1 decision (design spec): the seam is logged, the actual
                         // timestamp handling rides on the producer's PTS-leap rebase
                         // heuristic downstream; a deterministic force-cut hint is a P2 item.

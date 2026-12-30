@@ -21,6 +21,10 @@ protocol LiveIngestSourceInfo: AnyObject, Sendable {
     /// served TARGETDURATION and cost `3 x` itself in first-serve holdback.
     var upstreamTargetDuration: Double? { get }
 
+    /// How many clock restarts the playlist itself announced (EXT-X-DISCONTINUITY) in what was delivered so far.
+    /// The seam of a rejoin is not one: the reader marks that itself, and media may repeat behind it.
+    var announcedClockRestarts: Int { get }
+
     /// Longest CLOSED inter-arrival interval observed, nil until one has closed. Unlike
     /// `observedLiveCadenceSeconds` this excludes the currently-open gap, which inside the first-serve
     /// gate measures the engine's own wait rather than the source's cadence (AE#447).

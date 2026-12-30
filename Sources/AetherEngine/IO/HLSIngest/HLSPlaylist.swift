@@ -95,6 +95,8 @@ struct HLSMediaSegment: Equatable {
     let uri: String
     let duration: Double
     let discontinuityBefore: Bool
+    /// The tracker lost its place and joined again here, so what follows may have been delivered before.
+    var isRejoin = false
     let crypt: HLSSegmentCrypt?
     /// Wall time this segment starts at, from EXT-X-PROGRAM-DATE-TIME plus the durations since the last
     /// tag. Nil when the playlist carries none. This is the only reference two renditions of a program

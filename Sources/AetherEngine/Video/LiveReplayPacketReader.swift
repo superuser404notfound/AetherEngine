@@ -31,6 +31,15 @@ final class LiveReplayPacketReader: @unchecked Sendable {
     private let videoTimeBase: Double
     private let audioTimeBase: Double
     private var videoProgress = VideoPacketProgress()
+    /// A channel that airs one recording over and over repeats it to the byte, behind a restart its playlist
+    /// announces. Taken for a replay, whole rounds were held back and the picture stood still.
+    private let announcedClockRestarts: () -> Int
+    private var seenClockRestarts = 0
+    private var noticedClockRestarts = 0
+    private var noticedAtSeconds = 0.0
+    /// An announced restart whose clock goes on (an ad break) excuses no later step back. Longer than what the
+    /// reader can hold between the announcement and the packets behind it.
+    private static let announcementHoldsForSeconds = 60.0
 
     /// In front of the guard: what the source sends again from before a clock restart.
     private let programReplay: LiveProgramReplayFilter<UnsafeMutablePointer<AVPacket>>
@@ -40,11 +49,13 @@ final class LiveReplayPacketReader: @unchecked Sendable {
 
     /// `reconnectedAt` says when the source's connection was last replaced.
     init(videoIndex: Int32, audioIndex: Int32, videoTimeBase: Double, audioTimeBase: Double,
-         reconnectedAt: @escaping () -> Date? = { nil }, context: LiveReplayContext? = nil) {
+         reconnectedAt: @escaping () -> Date? = { nil }, context: LiveReplayContext? = nil,
+         announcedClockRestarts: @escaping () -> Int = { 0 }) {
         self.videoIndex = videoIndex
         self.audioIndex = audioIndex
         self.videoTimeBase = videoTimeBase
         self.audioTimeBase = audioTimeBase
+        self.announcedClockRestarts = announcedClockRestarts
         self.reconnectedAt = reconnectedAt
         self.context = context
         let main = videoIndex >= 0 ? videoIndex : audioIndex
@@ -151,6 +162,17 @@ final class LiveReplayPacketReader: @unchecked Sendable {
                 signature = .init(stream: stream, dts: packet.pointee.dts, pts: packet.pointee.pts,
                     payload: UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)))
             }
+            if signature != nil { noteAnnouncedRestarts(at: seconds) }
+            if let stream, let signature, !guardState.isDroppingReplay, isAnnouncedRestart(stream, dts: signature.dts, timeBase: timeBase) {
+                seenClockRestarts = announcedClockRestarts()
+                if !pending.isEmpty {
+                    pending.append(Pending(packet: packet, signature: signature, seconds: seconds, duplicate: false))
+                    try finish(verified: false)
+                    guardState.reset()
+                    continue
+                }
+                guardState.reset()
+            }
             let decision = signature.map {
                 guardState.inspect($0, sourceSeconds: seconds, timeBaseSeconds: timeBase,
                     videoFrontier: videoFrontier, audioFrontier: audioFrontier, hasAudio: audioIndex >= 0,
@@ -225,6 +247,22 @@ final class LiveReplayPacketReader: @unchecked Sendable {
             programReplay.guardedStream = audioIndex
             if let passed = programReplay.offer(read, reconnectedAt: replacedAt) { return passed }
         }
+    }
+
+    private func noteAnnouncedRestarts(at seconds: Double) {
+        let restarts = announcedClockRestarts()
+        if restarts != noticedClockRestarts {
+            noticedClockRestarts = restarts
+            noticedAtSeconds = seconds
+        } else if restarts != seenClockRestarts, seconds - noticedAtSeconds > Self.announcementHoldsForSeconds {
+            seenClockRestarts = restarts
+        }
+    }
+
+    private func isAnnouncedRestart(_ stream: LivePacketReplayGuard.Stream, dts: Int64, timeBase: Double) -> Bool {
+        let frontier = stream == .video ? videoFrontier : audioFrontier
+        guard frontier != Int64.min, announcedClockRestarts() != seenClockRestarts else { return false }
+        return (Double(frontier) - Double(dts)) * timeBase >= HLSSegmentProducer.discontinuityBackwardThresholdSeconds
     }
 
     private func admit(_ entry: Pending) {
