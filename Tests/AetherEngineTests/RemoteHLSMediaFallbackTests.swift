@@ -10,10 +10,15 @@ struct RemoteHLSMediaFallbackTests {
     @Test("only a display's refusal of the origin's own master falls back, and once")
     func whenItApplies() {
         let applies = RemoteHLSMediaFallback.applies
-        #expect(applies(-11868, false, false))
-        #expect(!applies(-11868, true, false))
-        #expect(!applies(-11868, false, true))
-        #expect(!applies(-1002, false, false), "a bad address is not a refusal")
+        #expect(applies(-11868, false, nil))
+        #expect(applies(-11848, false, nil))
+        #expect(applies(-11868, false, .resume), "a resume's stand-in serves the variant itself")
+        #expect(!applies(-11868, true, nil))
+        #expect(!applies(-11868, true, .resume))
+        #expect(!applies(-11868, false, .sidecars))
+        #expect(!applies(-11868, false, .relay))
+        #expect(!applies(-11868, false, [.sidecars, .relay]))
+        #expect(!applies(-1002, false, nil), "a bad address is not a refusal")
     }
 
     @Test("the refused master's subtitles leave the list, a track the host declared stays")
@@ -24,11 +29,14 @@ struct RemoteHLSMediaFallbackTests {
         let master = RemoteHLSMediaSelection.subtitleTrackInfos(from: [.init(
             displayName: "English", extendedLanguageTag: "en", isDefault: true, isForced: false,
             isSDH: false, playlistName: "English")])
-        engine.subtitleTracks = master
+        let declared = TrackInfo(
+            id: AetherEngine.externalSubtitleTrackIDBase, name: "Declared", codec: "subrip", language: "en",
+            channels: 0, isDefault: false, isExternal: true)
+        engine.subtitleTracks = master + [declared]
         engine.activeSubtitleTrackIndex = master[0].id
         engine.isSubtitleActive = true
         engine.dropMasterSubtitleTracks()
-        #expect(engine.subtitleTracks.isEmpty)
+        #expect(engine.subtitleTracks.map(\.id) == [declared.id])
         #expect(engine.activeSubtitleTrackIndex == nil)
         #expect(!engine.isSubtitleActive)
     }

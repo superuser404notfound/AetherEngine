@@ -7,8 +7,12 @@ enum RemoteHLSMediaFallback {
     static let budgetSeconds: TimeInterval = 5
     static let maximumPlaylistBytes = 2 * 1024 * 1024
 
-    static func applies(code: Int, alreadyFellBack: Bool, behindStandIn: Bool) -> Bool {
-        MasterFallbackDecision.isDisplayRejectionCode(code) && !alreadyFellBack && !behindStandIn
+    /// `standIn` is what the stand-in in front of the origin serves, nil without one. One that is there for a
+    /// resume alone (AE#1122) serves the very variant its master names, so that still works without the master.
+    /// Sidecars live in the master, and a relay's address for the variant is not read here.
+    static func applies(code: Int, alreadyFellBack: Bool, standIn: RemoteHLSStandIn.Purpose?) -> Bool {
+        MasterFallbackDecision.isDisplayRejectionCode(code) && !alreadyFellBack
+            && (standIn == nil || standIn == .resume)
     }
 
     /// The highest-bandwidth variant that carries its own sound, resolved against `base`. A variant whose

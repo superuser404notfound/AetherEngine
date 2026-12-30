@@ -951,14 +951,14 @@ extension AetherEngine {
     /// The bypass's answer to a refused master (#98): the variant the master names, mounted in the
     /// refused item's place. Without one that carries its own sound the refusal is published, since the
     /// host was told the engine deals with it and hears of it from nowhere else. Published too behind a
-    /// stand-in, whose sidecars live in the master, and for the -1002 the loopback route counts as a
+    /// stand-in that serves sidecars or a relay (`RemoteHLSMediaFallback.applies`), and for the -1002 the loopback route counts as a
     /// refusal: that URL is not the engine's own here, so the code can mean a bad address.
     @MainActor
     func fallBackToRemoteMediaPlaylist(_ rejection: DisplayRejection, expectedGeneration: UInt64) async {
         guard loadGeneration == expectedGeneration, let host = nativeHost else { return }
         var mediaURL: URL?
         if RemoteHLSMediaFallback.applies(
-            code: rejection.code, alreadyFellBack: masterFallbackUsed, behindStandIn: remoteHLSStandIn != nil),
+            code: rejection.code, alreadyFellBack: masterFallbackUsed, standIn: remoteHLSStandIn?.purpose),
            let masterURL = host.mountedURL {
             masterFallbackUsed = true
             mediaURL = await RemoteHLSMediaFallback.mediaPlaylistURL(
@@ -966,6 +966,7 @@ extension AetherEngine {
         }
         guard loadGeneration == expectedGeneration, nativeHost === host else { return }
         guard let mediaURL else {
+            host.cancelReadinessDeadline()
             publishError(PlaybackErrorInfo(
                 kind: .masterPlaylistRejected, message: rejection.message,
                 underlyingDomain: rejection.domain, underlyingCode: rejection.code))

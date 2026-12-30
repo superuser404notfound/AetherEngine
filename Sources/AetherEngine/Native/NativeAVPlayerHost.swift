@@ -3760,6 +3760,13 @@ final class NativeAVPlayerHost {
         playerItem?.tracks.filter { $0.assetTrack?.mediaType == .video }.count ?? 0
     }
 
+    /// For a refusal the engine has published itself: the deadline would replace it with its own later.
+    @MainActor
+    func cancelReadinessDeadline() {
+        readinessDeadlineTask?.cancel()
+        readinessDeadlineTask = nil
+    }
+
     /// #334: fail a bypass session that neither becomes ready nor fails. Runs from the mount rather than
     /// from readyToPlay for the obvious reason. Everything that resolves the session disarms it, so the
     /// budget is only ever spent by a session that was going to sit in `.loading` indefinitely.
