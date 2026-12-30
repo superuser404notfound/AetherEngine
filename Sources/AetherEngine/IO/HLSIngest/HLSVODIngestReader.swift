@@ -82,6 +82,10 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
     private var repositionWake = false
     private var parkedReads = 0
 
+    /// Tests that hold a request at a gated origin raise the idle request timeout through this task-local
+    /// so an oversubscribed runner cannot time out before the test releases the origin.
+    @TaskLocal static var requestTimeoutForTesting: TimeInterval?
+
     var consecutiveRefreshFailures: Int { condition.withLock { refreshFailures } }
     var parkedReadsForTesting: Int { condition.withLock { parkedReads } }
 
@@ -103,7 +107,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             let configuration = URLSessionConfiguration.ephemeral
             // The request timeout is the idle one, the longest wait for the next byte. No resource
             // ceiling: a large segment from a slow origin that keeps arriving is never cut off (#732).
-            configuration.timeoutIntervalForRequest = 15
+            configuration.timeoutIntervalForRequest = Self.requestTimeoutForTesting ?? 15
             configuration.timeoutIntervalForResource = .greatestFiniteMagnitude
             configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
             configuration.urlCache = nil

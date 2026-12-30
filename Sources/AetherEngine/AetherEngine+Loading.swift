@@ -1040,12 +1040,17 @@ extension AetherEngine {
     /// bypass. The loopback path applies criteria before item load from its libav probe; this path has no
     /// probe, so it applies late, once AVPlayer's parsed video-track format resolves the range. Without the
     /// panel switch a bare AVPlayerLayer presents no HDR video (audio-only, black; the reporter's symptom).
-    /// SDR needs no switch, and criteria owned by AVKit or the host are left untouched (AE#842). No-op off
-    /// tvOS (apply() returns .applied there) and where Match Content is off (apply() skips the write).
+    /// SDR clears any stale mode the previous session left applied (didApply-gated no-op on cold SDR loads),
+    /// and criteria owned by AVKit or the host are left untouched (AE#842). No-op off tvOS (apply() returns
+    /// .applied there) and where Match Content is off (apply() skips the write).
     @MainActor
-    private func applyRemoteHLSDisplayCriteria(format: VideoFormat, options: LoadOptions) {
+    func applyRemoteHLSDisplayCriteria(format: VideoFormat, options: LoadOptions) {
+        guard options.engineWritesDisplayCriteria, !options.audioOnly else { return }
         guard RemoteHLSFormatDetection.shouldApplyDisplayCriteria(
-            format: format, engineWritesCriteria: options.engineWritesDisplayCriteria) else { return }
+            format: format, engineWritesCriteria: true) else {
+            resetDisplayCriteriaRespectingOthers()
+            return
+        }
         _ = displayCriteria.apply(
             format: format,
             frameRate: nativeHost?.detectedVideoFrameRate.map { FrameRateSnap.displayRate($0) ?? $0 },
@@ -2405,7 +2410,7 @@ extension AetherEngine {
         let sessionAudioPick = nativeVideoSession.map(\.activeAudioSourceStreamIndex).flatMap { $0 >= 0 ? Int($0) : nil }
         let audioPick = sessionAudioPick ?? audioSourceStreamIndex.flatMap { Int(exactly: $0) } ?? activeAudioTrackIndex
         let pickTracks = nativeVideoSession.map(\.companionAudioTracks).flatMap { $0.isEmpty ? nil : $0 } ?? audioTracks
-        SharedOutputCoordinator.shared.noteSourceChannels(
+        sharedOutputCoordinator.noteSourceChannels(
             audioPick.flatMap { index in pickTracks.first { $0.id == index }?.channels }
                 .flatMap { $0 > 0 ? $0 : nil },
             for: ObjectIdentifier(self))
@@ -2521,12 +2526,12 @@ extension AetherEngine {
         // Also for a title that never sent bursts: one loaded over a bitstream title gets no teardown, and
         // would decode into the rate that title or its Atmos clip left. Not under another engine that may
         // still send bursts at it; the last one to leave hands it back.
-        if !SharedOutputCoordinator.shared.othersHoldChannelPreference(besides: ObjectIdentifier(self)) {
+        if !sharedOutputCoordinator.othersHoldChannelPreference(besides: ObjectIdentifier(self)) {
             await performRendererAudioSessionActivation { BitstreamOutput.restoreSampleRate() }
         }
         let sourceChannels = ownSourceChannels(audioSourceStreamIndex: audioSourceStreamIndex)
-        SharedOutputCoordinator.shared.noteSourceChannels(sourceChannels, for: ObjectIdentifier(self))
-        let preferred = SharedOutputCoordinator.shared.preferredSourceChannels ?? sourceChannels
+        sharedOutputCoordinator.noteSourceChannels(sourceChannels, for: ObjectIdentifier(self))
+        let preferred = sharedOutputCoordinator.preferredSourceChannels ?? sourceChannels
         holdRendererChannelPreference()
         await performRendererAudioSessionActivation {
             AetherEngine.applyRendererAudioSession(sourceChannels: preferred)

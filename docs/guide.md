@@ -443,7 +443,7 @@ Details in [api.md › forceDolbyVisionOnNonDVDisplay](api.md#forcedolbyvisionon
 
 If your app calls `stop()` between items, use `stop(resetDisplayCriteria: false)` for the same result ([#128](https://github.com/superuser404notfound/AetherEngine/pull/128)). The plain `stop()` returns the TV to its default mode, which is right when leaving playback for the app UI.
 
-Audio-only sessions and hosts that turned the engine's criteria off clear leftover criteria automatically.
+Audio-only sessions and hosts that turned the engine's criteria off clear leftover criteria automatically, including on remote HLS. On an engine-owned remote HLS session there is no probe up front, so the engine acts once AVPlayer reports the format: HDR writes criteria, and SDR clears what the previous title left behind.
 
 ### Who owns the audio session
 
