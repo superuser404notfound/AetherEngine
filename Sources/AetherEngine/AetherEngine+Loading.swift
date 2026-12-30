@@ -712,6 +712,18 @@ extension AetherEngine {
                 }
             }
             .store(in: &nativeCancellables)
+        // #98 on this route: the display refuses the origin's master with the same codes it refuses the
+        // loopback's, and the host hands that over instead of failing. dropFirst, because a kept host
+        // still holds the outgoing item's refusal until `host.load` clears it.
+        host.$pendingDisplayRejection
+            .dropFirst()
+            .compactMap { $0 }
+            .sink { [weak self] rejection in
+                self?.hop(for: bypassGeneration) { [weak self] in
+                    await self?.fallBackToRemoteMediaPlaylist(rejection, expectedGeneration: bypassGeneration)
+                }
+            }
+            .store(in: &nativeCancellables)
         // AE#990: the AE#561 rung on this route too. A finite playlist AVPlayer refuses on its media
         // is rebuilt with `.software`, which the TS ingest serves. Assigned on every mount, because a
         // host kept from a loopback session still carries that session's closure and budget, and
@@ -934,6 +946,52 @@ extension AetherEngine {
         remoteHLSCueClock = nil
         remoteHLSItemOffset = 0
         clock.sourceTimeFollowsPicture = true
+    }
+
+    /// The bypass's answer to a refused master (#98): the variant the master names, mounted in the
+    /// refused item's place. Without one that carries its own sound the refusal is published, since the
+    /// host was told the engine deals with it and hears of it from nowhere else. Published too behind a
+    /// stand-in, whose sidecars live in the master, and for the -1002 the loopback route counts as a
+    /// refusal: that URL is not the engine's own here, so the code can mean a bad address.
+    @MainActor
+    func fallBackToRemoteMediaPlaylist(_ rejection: DisplayRejection, expectedGeneration: UInt64) async {
+        guard loadGeneration == expectedGeneration, let host = nativeHost else { return }
+        var mediaURL: URL?
+        if RemoteHLSMediaFallback.applies(
+            code: rejection.code, alreadyFellBack: masterFallbackUsed, behindStandIn: remoteHLSStandIn != nil),
+           let masterURL = host.mountedURL {
+            masterFallbackUsed = true
+            mediaURL = await RemoteHLSMediaFallback.mediaPlaylistURL(
+                behind: masterURL, httpHeaders: loadedOptions.httpHeaders)
+        }
+        guard loadGeneration == expectedGeneration, nativeHost === host else { return }
+        guard let mediaURL else {
+            publishError(PlaybackErrorInfo(
+                kind: .masterPlaylistRejected, message: rejection.message,
+                underlyingDomain: rejection.domain, underlyingCode: rejection.code))
+            return
+        }
+        let position = isLive ? nil : host.mountedStartPosition
+        EngineLog.emit(
+            "[AetherEngine] AVPlayer rejected the remote master (code=\(rejection.code)); falling back to "
+            + "its media playlist (no subtitle renditions) at "
+            + (position.map { "\(String(format: "%.2f", $0))s" } ?? "the item's own start"),
+            category: .session)
+        dropMasterSubtitleTracks()
+        host.swapItem(url: mediaURL, startPosition: position, skipInitialSeek: position == nil)
+        if host.playsAfterSwap { host.play() }
+    }
+
+    /// The renditions went with the refused master: a track left in the list could be picked and show nothing.
+    @MainActor
+    func dropMasterSubtitleTracks() {
+        remoteHLSSubtitleDiscoveryTask?.cancel()
+        remoteHLSSubtitleDiscoveryTask = nil
+        subtitleTracks.removeAll { RemoteHLSMediaSelection.ordinal(forTrackID: $0.id) != nil }
+        guard let active = activeSubtitleTrackIndex,
+              RemoteHLSMediaSelection.ordinal(forTrackID: active) != nil else { return }
+        activeSubtitleTrackIndex = nil
+        isSubtitleActive = false
     }
 
     /// Stand a loopback origin in front of the remote master and return the URL AVPlayer should open.
