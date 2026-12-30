@@ -244,8 +244,9 @@ extension AetherEngine {
     }
 
     /// The interruption is over: by the system's ENDED, or because the HDMI output whose loss began it is
-    /// back (`noteHDMIOutput`). Plays when that is owed.
-    func endAudioInterruption(shouldResume: Bool, by ending: String) async {
+    /// back (`noteHDMIOutput`). Plays when that is owed. `sessionIsActive`: the caller has activated the
+    /// session already.
+    func endAudioInterruption(shouldResume: Bool, by ending: String, sessionIsActive: Bool = false) async {
         #if os(iOS)
         let backgroundSafe = Self.interruptionResumeIsBackgroundSafe(
             isBackgrounded: isBackgrounded,
@@ -280,7 +281,9 @@ extension AetherEngine {
             // synchronizer timebase every software and audio-only session reads as its
             // master clock: the field log resumed on paper (`autoResume=true`) and stood
             // still for two minutes. Awaited, so the session is active before play() runs.
-            if softwareHost != nil || audioHost != nil {
+            if sessionIsActive {
+                // Nothing to hand back.
+            } else if softwareHost != nil || audioHost != nil {
                 EngineLog.emit("[AetherEngine] AE#549: reactivating the renderer audio session before the resume",
                                category: .engine)
                 await activateRendererAudioSession()

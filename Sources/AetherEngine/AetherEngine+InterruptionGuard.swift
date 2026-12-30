@@ -66,8 +66,11 @@ extension AetherEngine {
 
     func noteAudioInterruptionBegan() {
         // A second BEGAN while one is active is someone else's (a call, another app's sound), so the
-        // output's return must not start playback under it.
-        interruptionFromLostHDMI = hdmiOutputLost && !audioInterruptionActive
+        // output's return must not start playback under it. Unless the output dropped again since: then it
+        // belongs to that drop.
+        interruptionFromLostHDMI = hdmiOutputLost
+            && (!audioInterruptionActive || (interruptionFromLostHDMI && interruptionHDMILoss != hdmiLossCount))
+        interruptionHDMILoss = hdmiLossCount
         audioInterruptionActive = true
         nativeHost?.noteSystemStop()
         endFailureHold()

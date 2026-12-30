@@ -1697,6 +1697,10 @@ public final class AetherEngine: ObservableObject {
     var audioInterruptionActive = false
     /// The HDMI output went away and nothing took its place yet (tvOS). See `noteHDMIOutput`.
     var hdmiOutputLost = false
+    /// How often the HDMI output went away, so an answer about one loss is not taken for the next.
+    var hdmiLossCount = 0
+    /// `hdmiLossCount` when the active interruption last began.
+    var interruptionHDMILoss = 0
     /// The active interruption began because the HDMI output went away, so the output's return ends it.
     var interruptionFromLostHDMI = false
     /// The player stands still because its item failed, and the engine is still deciding whether that

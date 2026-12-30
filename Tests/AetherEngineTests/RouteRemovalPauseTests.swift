@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 #if os(iOS) || os(tvOS)
 import AVFoundation
@@ -112,21 +113,63 @@ struct RouteRemovalPauseTests {
         return engine
     }
 
-    @Test("decision: HDMI is lost with the route it was in, and back when the route has it again")
-    func hdmiChangeDecision() {
-        let removed = AetherEngine.routeChangeReasonOldDeviceUnavailableRaw
-        func change(_ reason: UInt?, from previous: [String], to current: [String], lost: Bool)
-            -> AetherEngine.HDMIOutputChange? {
-            AetherEngine.hdmiOutputChange(
-                reasonRaw: reason, previousOutputPortTypes: previous, isLost: lost,
-                currentOutputPortTypes: { current })
+    private static let removed = AetherEngine.routeChangeReasonOldDeviceUnavailableRaw
+
+    @Test("decision: HDMI is lost with the route it was in")
+    func hdmiLossDecision() {
+        #expect(AetherEngine.isHDMIOutputLoss(reasonRaw: Self.removed, previousOutputPortTypes: ["HDMIOutput"]))
+        #expect(!AetherEngine.isHDMIOutputLoss(reasonRaw: Self.removed, previousOutputPortTypes: ["BluetoothA2DPOutput"]))
+        #expect(!AetherEngine.isHDMIOutputLoss(reasonRaw: 1, previousOutputPortTypes: ["HDMIOutput"]))
+    }
+
+    @Test("the output is back when the route has it again, whatever the reason; headphones are not its return",
+          arguments: [UInt(1), 3])
+    func hdmiReturnIsReadFromTheRoute(reason: UInt) async throws {
+        let engine = try await afterHDMILoss()
+        defer { engine.stop() }
+        await engine.noteRouteChangeForHDMI(reasonRaw: reason, previousOutputPortTypes: []) { ["BluetoothA2DPOutput"] }
+        #expect(engine.hdmiOutputLost && engine.audioInterruptionActive)
+        await engine.noteRouteChangeForHDMI(reasonRaw: reason, previousOutputPortTypes: []) { ["HDMIOutput"] }
+        #expect(!engine.hdmiOutputLost && !engine.audioInterruptionActive)
+        #expect(engine.state == .playing)
+    }
+
+    @Test("the route is read off the main thread, and only while the output is lost")
+    func routeIsReadOffMain() async throws {
+        let engine = try engine()
+        defer { engine.stop() }
+        let reads = Mutex<[Bool]>([])
+        let read: @Sendable () -> [String] = {
+            reads.withLock { $0.append(Thread.isMainThread) }
+            return ["HDMIOutput"]
         }
-        #expect(change(removed, from: ["HDMIOutput"], to: [], lost: false) == .lost)
-        #expect(change(removed, from: ["BluetoothA2DPOutput"], to: ["HDMIOutput"], lost: false) == nil)
-        #expect(change(1, from: [], to: ["HDMIOutput"], lost: true) == .returned)
-        #expect(change(3, from: [], to: ["HDMIOutput"], lost: true) == .returned)
-        #expect(change(1, from: [], to: ["BluetoothA2DPOutput"], lost: true) == nil, "headphones are not its return")
-        #expect(change(1, from: ["HDMIOutput"], to: ["HDMIOutput"], lost: false) == nil)
+        await engine.noteRouteChangeForHDMI(reasonRaw: 1, previousOutputPortTypes: [], readPorts: read)
+        #expect(reads.withLock { $0 }.isEmpty)
+        await engine.noteHDMIOutput(.lost)
+        await engine.noteRouteChangeForHDMI(reasonRaw: 1, previousOutputPortTypes: [], readPorts: read)
+        #expect(reads.withLock { $0 } == [false])
+    }
+
+    @Test("a second drop while the route is read keeps the output lost, and its own return resumes")
+    func secondDropDuringTheRead() async throws {
+        let engine = try await afterHDMILoss()
+        defer { engine.stop() }
+        let gate = DispatchSemaphore(value: 0)
+        let answer = Task { @MainActor in
+            await engine.noteRouteChangeForHDMI(reasonRaw: 1, previousOutputPortTypes: []) {
+                gate.wait()
+                return ["HDMIOutput"]
+            }
+        }
+        await Task.yield()
+        await engine.noteRouteChangeForHDMI(reasonRaw: Self.removed, previousOutputPortTypes: ["HDMIOutput"]) { [] }
+        engine.noteAudioInterruptionBegan()
+        gate.signal()
+        await answer.value
+        #expect(engine.hdmiOutputLost && engine.audioInterruptionActive, "the answer was about the first drop")
+        await engine.noteHDMIOutput(.returned)
+        #expect(!engine.audioInterruptionActive)
+        #expect(engine.state == .playing)
     }
 
     #if os(iOS) || os(tvOS)
@@ -152,8 +195,11 @@ struct RouteRemovalPauseTests {
     @Test("a session the viewer paused stays paused when the output returns")
     func hdmiReturnLeavesAPauseAlone() async throws {
         let paused = try await afterHDMILoss(state: .paused)
+        var activations = 0
+        paused.rendererAudioActivationForTesting = { activations += 1 }
         await paused.noteHDMIOutput(.returned)
         #expect(paused.state == .paused)
+        #expect(activations == 1, "the next play() is not held and does not activate the session itself")
         #expect(!paused.audioInterruptionActive, "the interruption is over, so the next play() is not held")
         paused.stop()
 
