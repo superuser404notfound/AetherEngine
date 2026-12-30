@@ -1192,6 +1192,7 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(LiveTimelineFold.thresholdSeconds, 10)
         XCTAssertEqual(LiveTimelineFold.shortForwardSeconds, 2)
         XCTAssertEqual(LiveTimelineFold.lossEvidenceSeconds, 1)
+        XCTAssertEqual(LiveTimelineFold.alignedLossEvidenceSeconds, 2)
         XCTAssertEqual(LiveTimelineFold.denseIntervalSeconds, 1)
         XCTAssertEqual(LiveTimelineFold.sharedClockSeconds, 3)
         XCTAssertEqual(LiveTimelineFold.shortBackwardSeconds, 1.5)
@@ -1202,6 +1203,9 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("a damaged video packet was read within 1 s before it", docs)
         assertDocumented("On a live source a forward jump of 2 s or more folds too", docs)
         assertDocumented("plays on for 1 s past the point the jump left from", docs)
+        assertDocumented("(2 s when the two clocks started apart", docs)
+        assertDocumented("lies 10 s or more outside the first stream's raw range since its last seam", docs)
+        assertDocumented("within 10 s of that range", docs)
         assertDocumented("A short jump that returns within 10 s", docs)
         assertDocumented("A stream whose packets lie 1 s or more apart", docs)
     }

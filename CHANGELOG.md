@@ -12,6 +12,8 @@ the public-API contract.
 
 ### Fixed
 
+- **Play live sources whose audio and video clocks start far apart.** Streams stamped minutes apart, or on
+  either side of a 33-bit wrap, now start together instead of rebuffering every second.
 - **Bitstream passthrough goes silent instead of noisy when the output is on the wrong clock (AE#1302, reported by
   FunnyBoy on Discord with a Samsung HW-Q995GF).** The clock was only checked before the start, on a unit of its own.
   Remote IO now watches it while it plays and sends zeros until, and unless, the output runs on the HDMI clock. When Remote
