@@ -578,8 +578,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
         /// still wins where a test sets it.
         var slotWait: TimeInterval = HLSLiveIngestReader.budgetSlotWaitSeconds
         /// Playlist refreshes in a row without a new segment before the ingest ends as stalled. At
-        /// most 6 s apart, so this is a clock too. Behind a segment shorter than the longest listed one it
-        /// takes more of them (`HLSPlaylistTracker.stallIsTerminal`).
+        /// most 6 s apart, so this is a clock too. Behind a segment shorter than the longest listed one, or on
+        /// an upstream that lists several at a time, it takes more of them (`HLSPlaylistTracker.stallIsTerminal`).
         var stalledRefreshes: Int = 6
 
         static let shipped = Deadlines()
@@ -844,7 +844,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 if HLSPlaylistTracker.stallIsTerminal(
                     stallCount: tracker.stallCount, limit: transport.deadlines.stalledRefreshes,
                     refreshInterval: refreshInterval, segmentDurations: media.segments.map(\.duration),
-                    targetDuration: media.targetDuration
+                    targetDuration: media.targetDuration, growthSeconds: tracker.listedAtATime
                 ) { throw HLSIngestError.ingestStalled }
                 if pacer != nil, !fresh.isEmpty, tracker.lastBatchRejoinedAtEdge {
                     pacer = nil
