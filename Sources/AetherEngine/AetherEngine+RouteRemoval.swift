@@ -17,6 +17,35 @@ extension AetherEngine {
     /// decision compiles and is tested on every platform.
     nonisolated static let routeChangeReasonOldDeviceUnavailableRaw: UInt = 2
 
+    /// What an audio route change means for the HDMI output of an Apple TV.
+    enum HDMIOutputChange: Equatable { case lost, returned }
+
+    /// Pure decision: HDMI is lost when it was in the route an old-device-unavailable change left, and is
+    /// back when a later change, whatever its reason, has it in the route again. Headphones that connect
+    /// while it is away are not its return. Only tvOS asks: with no built-in output, nothing takes its
+    /// place. The current route is read only while the output is lost, because it is an audio-server call.
+    nonisolated static func hdmiOutputChange(
+        reasonRaw: UInt?, previousOutputPortTypes: [String], isLost: Bool,
+        currentOutputPortTypes: () -> [String]
+    ) -> HDMIOutputChange? {
+        if reasonRaw == routeChangeReasonOldDeviceUnavailableRaw, previousOutputPortTypes.contains("HDMIOutput") {
+            return .lost
+        }
+        return isLost && currentOutputPortTypes().contains("HDMIOutput") ? .returned : nil
+    }
+
+    /// An Apple TV whose HDMI output drops for a moment (a receiver or a television that changes its mode
+    /// or takes another input) gets an interruption BEGAN right behind the route change, and no ENDED when
+    /// the output is back a second later. The picture and the clock stood still for good, although the
+    /// viewer had touched nothing. The output's return therefore ends the interruption that its loss began,
+    /// and playback goes on if it was playing. An interruption that began for another reason is left to
+    /// its own ENDED.
+    func noteHDMIOutput(_ change: HDMIOutputChange) async {
+        hdmiOutputLost = change == .lost
+        guard change == .returned, audioInterruptionActive, interruptionFromLostHDMI else { return }
+        await endAudioInterruption(shouldResume: true, by: "over, the HDMI output is back:")
+    }
+
     /// The outputs whose removal pauses, as `AVAudioSession.Port` raw values (spelled out so the
     /// decision is testable where there is no session): headphones, Bluetooth (A2DP, LE, HFP),
     /// AirPlay and USB, the outputs a viewer takes away and AVPlayer's documented auto-pause covers.
@@ -66,6 +95,16 @@ extension AetherEngine {
             let reasonRaw = info[AVAudioSessionRouteChangeReasonKey] as? UInt
             let previous = info[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
             let portTypes = previous?.outputs.map(\.portType.rawValue) ?? []
+            #if os(tvOS)
+            Task { @MainActor in
+                guard let self, let change = Self.hdmiOutputChange(
+                    reasonRaw: reasonRaw, previousOutputPortTypes: portTypes, isLost: self.hdmiOutputLost,
+                    currentOutputPortTypes: {
+                        AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
+                    }) else { return }
+                await self.noteHDMIOutput(change)
+            }
+            #endif
             guard Self.routeRemovalShouldPause(reasonRaw: reasonRaw, previousOutputPortTypes: portTypes) else { return }
             Task { @MainActor in self?.noteOutputRouteRemoved() }
         }

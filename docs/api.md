@@ -2678,6 +2678,7 @@ The engine finds a dead listener by connecting to its own port (AE#1373). It ask
 - With `backgroundPlaybackEnabled` off, the end of an interruption never restarts a video in the background.
 - On tvOS a video session is released at background entry, interruption or not.
 - Removing headphones, AirPods or another private output during the interruption cancels the resume, so the film does not come back on the speaker.
+- On tvOS an HDMI output that goes away also begins an interruption, and the system sends no end for it. The engine ends it when the output is back: a session that was playing resumes, one the viewer paused stays paused. If a call or another app interrupts meanwhile, the engine waits for the end of that interruption.
 
 #### Letting the engine restore the video
 

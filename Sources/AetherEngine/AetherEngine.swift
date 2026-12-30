@@ -1695,6 +1695,10 @@ public final class AetherEngine: ObservableObject {
     var resumeAfterInterruption = false
     /// True between an audio-session interruption's BEGAN and ENDED. See `AetherEngine+InterruptionGuard.swift`.
     var audioInterruptionActive = false
+    /// The HDMI output went away and nothing took its place yet (tvOS). See `noteHDMIOutput`.
+    var hdmiOutputLost = false
+    /// The active interruption began because the HDMI output went away, so the output's return ends it.
+    var interruptionFromLostHDMI = false
     /// The player stands still because its item failed, and the engine is still deciding whether that
     /// failure is real. See `AetherEngine+FailureHold.swift`.
     var failureHoldsPlay = false
@@ -11738,6 +11742,7 @@ public final class AetherEngine: ObservableObject {
         resumeAfterInterruption = false
         playDeferredByInterruption = false
         audioInterruptionActive = false
+        interruptionFromLostHDMI = false
         failureHoldsPlay = false
         #if os(iOS) || os(tvOS)
         // A deactivation still queued from a previous teardown must not land on this session (#215).
