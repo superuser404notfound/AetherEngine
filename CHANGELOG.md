@@ -61,7 +61,7 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
-- **A live HLS feed that lists several segments at a time no longer ends between two batches (by @playovahq).** A packager
+- **A live HLS feed that lists several segments at a time no longer ends between two batches (#1529, by @playovahq).** A packager
   that cuts 6 s segments into 2 s ones lists three together, then nothing for 6 s. The feed was given up after six reads a
   second apart, just as the next three were due (`ingestStalled`), and the channel opened again. The limit now follows how
   much the playlist lists at a time.

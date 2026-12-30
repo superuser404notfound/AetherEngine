@@ -300,9 +300,16 @@ struct HLSPlaylistTracker {
         if fresh.isEmpty {
             stallCount += 1
         } else {
+            let added = fresh.reduce(0) { $0 + $1.duration }
+            if stallCount == 0, let last = recentGrowth.last {
+                // The reader refreshes at once after a batch, so a batch that is listed piece by piece shows up
+                // as growths with no empty refresh between them. They are one.
+                recentGrowth[recentGrowth.count - 1] = last + added
+            } else {
+                recentGrowth = (recentGrowth + [added]).suffix(Self.growthsRemembered)
+            }
             stallCount = 0
             nextSequence = windowEnd
-            recentGrowth = (recentGrowth + [fresh.reduce(0) { $0 + $1.duration }]).suffix(Self.growthsRemembered)
         }
         return fresh
     }
