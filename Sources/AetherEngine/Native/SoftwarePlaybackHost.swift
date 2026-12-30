@@ -3960,11 +3960,11 @@ final class SoftwarePlaybackHost {
         }
         // #107: the demux loop reports the resolved session-zero offset when it re-anchors
         // the clock at a first-sample PTS far past the anchor (mid-stream-joined source).
-        // On playlist time the zero is the playlist's own and stays: a first sample far past the origin is
-        // a hole at the head, and the position says so.
-        let zeroIsThePlaylists = !isLive && dem.timeSeekableReader != nil && clockSessionZero > 0
-        let onClockAnchored: @Sendable (Double) -> Void = { [weak self] zero in
-            guard !zeroIsThePlaylists else { return }
+        let zeroOfTheLoad = clockSessionZero
+        let isReadByPlaylistTime = !isLive && dem.timeSeekableReader != nil
+        let onClockAnchored: @Sendable (Double) -> Void = { [weak self] resolved in
+            let zero = SWClockAnchorPolicy.zeroAfterAnchoring(
+                loadZero: zeroOfTheLoad, resolvedZero: resolved, isReadByPlaylistTime: isReadByPlaylistTime)
             self?.clockSessionZero = zero
             self?.onClockSessionZero?(zero)
         }

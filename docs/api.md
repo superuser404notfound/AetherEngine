@@ -651,6 +651,8 @@ The `nativeRemoteHLS` exception (AE#990): a finite, unencrypted playlist of MPEG
 
 A recording that is still being written counts too (AE#1249). That is an MPEG-TS playlist with `#EXT-X-PLAYLIST-TYPE:EVENT` and no `EXT-X-ENDLIST` yet, loaded with `isLive: false`. The ingest re-reads it until `EXT-X-ENDLIST`, `duration` grows with every read, and a seek reaches what is already recorded. Without the EVENT tag a playlist without `EXT-X-ENDLIST` keeps the bypass.
 
+Positions on that ingest are playlist time. The first segment is zero whatever its timestamps say, also when its MPEG-TS starts at ffmpeg's 1.4 s.
+
 If a read drops or changes a known segment, or five reads in a row fail, the ingest stops following the recording. The session keeps what was listed, plays it to the end and ends there. A slid window is never joined onto the recording. A changed query string on a known segment counts as the same segment, since origins re-sign their links.
 
 A mid-play correction follows the same rule: where HEVC decodes in hardware, Profile 8.1 and a regular Profile 5 move to the software host and keep their Dolby Vision.

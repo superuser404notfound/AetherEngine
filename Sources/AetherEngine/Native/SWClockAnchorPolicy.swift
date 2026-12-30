@@ -76,6 +76,14 @@ enum SWClockAnchorPolicy {
         return (zero, isReadByPlaylistTime ? zero : 0)
     }
 
+    /// The session zero that stands once the demux loop has anchored the clock on the first sample.
+    ///
+    /// On playlist time the zero of the load is the playlist's own and stays: a first sample far past the
+    /// origin is a hole at the head, and the position says so. Everywhere else the resolved zero counts.
+    static func zeroAfterAnchoring(loadZero: Double, resolvedZero: Double, isReadByPlaylistTime: Bool) -> Double {
+        isReadByPlaylistTime && loadZero > 0 ? loadZero : resolvedZero
+    }
+
     /// Converts a session-axis position into the source axis.
     ///
     /// The host publishes positions session-relative (`raw - sessionZero`), but the
