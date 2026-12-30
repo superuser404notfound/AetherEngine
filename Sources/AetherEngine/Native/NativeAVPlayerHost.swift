@@ -488,6 +488,8 @@ final class NativeAVPlayerHost {
     /// remote-HLS route publishes its buffer frontier from it (AE#935).
     @Published private(set) var loadedVideoRanges: [(Double, Double)] = []
     private var loadedVideoObservation: NSKeyValueObservation?
+    private var itemTracksObservation: NSKeyValueObservation?
+    private var saidNoAudioTrackRead = false
     private var videoHealthSummaryAt: Double?
     /// Whether the loopback source has pictures between the shown ones, given by item time (AE#1346).
     var sourceHasMorePictures: (_ shown: [Double]) -> Bool = { _ in false }
@@ -1019,6 +1021,13 @@ final class NativeAVPlayerHost {
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 self.noteLoadedRanges(ranges, arrivedAt: arrivedAt)
+            }
+        }
+
+        itemTracksObservation = item.observe(\.tracks, options: []) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self, self.sessionID == sid else { return }
+                await self.readTracksListedAfterReady()
             }
         }
 
@@ -3477,6 +3486,8 @@ final class NativeAVPlayerHost {
         liveOffsetFloorObservation = nil
         loadedVideoObservation?.invalidate()
         loadedVideoObservation = nil
+        itemTracksObservation?.invalidate()
+        itemTracksObservation = nil
         loadedVideoRanges = []
         videoHealthSummaryAt = nil
         if !inPlaceSwap {
@@ -3518,6 +3529,7 @@ final class NativeAVPlayerHost {
         detectedVideoCodecName = nil
         detectedVideoDescription = nil
         detectedAudioTracks = []
+        saidNoAudioTrackRead = false
         // #168 follow-up: the carriage verdict belongs to the outgoing item.
         carriageWatchdogTask?.cancel()
         carriageWatchdogTask = nil
@@ -3929,7 +3941,25 @@ final class NativeAVPlayerHost {
             }
         }
         guard sessionID == sid, playerItem === item else { return }
+        // Reads can overlap, and one that began before the list was complete must not empty it again.
+        if readings.isEmpty {
+            guard detectedAudioTracks.isEmpty, !saidNoAudioTrackRead else { return }
+            saidNoAudioTrackRead = true
+            let kinds = item.tracks.map { $0.assetTrack?.mediaType.rawValue ?? "?" }.joined(separator: ",")
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(sid) no audio track read back (item.tracks=[\(kinds)])",
+                category: .engine)
+        }
         if detectedAudioTracks != readings { detectedAudioTracks = readings }
+    }
+
+    /// AVPlayer can list an HLS item's tracks, or only some of them, after the reads at readyToPlay and
+    /// behind the first `.playing`. Whatever half is still missing is read again when the list changes.
+    @MainActor
+    private func readTracksListedAfterReady() async {
+        guard let item = playerItem, item.status == .readyToPlay, !item.tracks.isEmpty else { return }
+        if detectedVideoFormat == nil { await publishDetectedVideoFormat(from: item) }
+        if detectedAudioTracks.isEmpty { await publishDetectedAudioTracks(from: item) }
     }
 
     /// Compact video track summary: dimensions + color attachments (primaries/transfer/matrix). Mismatch vs source-side codecpar signals DV/HDR signaling didn't survive the muxer.
