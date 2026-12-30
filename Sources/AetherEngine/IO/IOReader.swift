@@ -8,6 +8,9 @@ public protocol IOReader: AnyObject, Sendable {
     /// Reposition the source. `whence`: `SEEK_SET`/`SEEK_CUR`/`SEEK_END` or `AVSEEK_SIZE` (65536, return total size without moving). Return new absolute position or negative on error/unsupported direction. Forward-only sources (AVIO live streams) are supported on the software path only.
     func seek(offset: Int64, whence: Int32) -> Int64
 
+    /// Release the source. It can arrive on any thread: on a background thread when a `load()` replaces a software
+    /// or audio-only session, on the main thread when `stop()` ends one, when the source was still opening, and
+    /// always on the native route. Either way the next load opens its source only after it returned.
     func close()
 
     /// Unblock a pending `read` so teardown does not hang. Network readers cancel the in-flight request; memory/file readers can leave this as the default no-op. For readers the engine may reload: unblock only, do not invalidate.

@@ -93,6 +93,7 @@ Which file owns what, folder by folder. Paths are relative to `Sources/AetherEng
 | `SharedOutputRole.swift` | `SharedOutputRole`: `.primary` or `.secondary` (a multiview tile), which shared outputs a load may drive. |
 | `ClockHoldEvent.swift` | `ClockHoldEvent` / `ClockHoldRelease`: the software path's clock hold after a start, seek or resume (#800), so a host does not read it as a stall. |
 | `BlockingWork.swift` | `BlockingWork` and `BlockingExecutor`: where engine work that blocks its thread runs, off the cooperative pool. See [Blocking work and the cooperative pool](architecture.md#blocking-work-and-the-cooperative-pool). |
+| `SourceCloseGate.swift` | `SourceCloseGate`: the old sources still closing in the background, and the next open's wait for them. See [Closing the old source before the next open](architecture.md#closing-the-old-source-before-the-next-open). |
 | `LanguageTagMatching.swift` | `LanguageTag` parsing and the audio / subtitle preference match, script mismatches included (#590). |
 | `MediaDurationCeiling.swift` | One week: the longest program the engine parses, plans or serves (audit NET-101, HLS-102). |
 | `VideoScan.swift` | `VideoScan`, `VideoFieldOrder`, `VideoDeinterlace` (AE#983): how the source picture is scanned and deinterlaced. |
@@ -546,6 +547,7 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 | `HLSLocalServer.swift` | Native path: local HTTP server for playlist and segments (all interfaces for AirPlay, every path behind a per-session token, loopback URLs handed to the local player). See note. |
 | `URLRequest+ContentSniffing.swift` | `URLRequest(engineURL:)`, the one way the engine builds an origin request. It turns off CFNetwork's content sniffing, which otherwise holds back a `text/plain` or untyped response, refusals included, until 512 body bytes or the end of the connection (AE#986). |
 | `EngineTLS.swift` | Host trust policy (`serverTrustEvaluator`) and redirect filtering for engine sessions. `EngineTLS.TaskDelegate` shares trust, redirect and diagnostic handling across requests. `OneShotOutcomeHandoff` delivers a result exactly once even when the request finishes before its handler is installed. |
+| `OpenRequests.swift` | `OpenRequests`: the network requests of one source that have not ended yet, so a source counts as closed only once it is disconnected. |
 | `EngineNetwork.swift` | AE#1196: public host proxy list (`proxyConfigurations`) put on every engine session, which hosts it covers, which URLs are kept from AVPlayer (`keepsFromAVPlayer`), and the holder that rebuilds a process-wide session when a setting changes. AE#1352: the `networkServiceType` put on the same sessions. |
 | `HLSOriginRelay.swift` | AE#495: fetches a remote HLS origin for AVPlayer through the local server, so the host's TLS policy applies. |
 | `TransportSecurityFailure.swift` | AE#495: tells a refused TLS handshake apart from an unreadable source. |

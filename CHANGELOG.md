@@ -58,6 +58,17 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   `https://github.com/superuser404notfound/FFmpegBuild-SPM` and its `package:` name in the same step.** With both in the
   graph SwiftPM refuses to resolve. Apps that only list AetherEngine have nothing to do. See
   [installation.md › The FFmpeg package](docs/installation.md#the-ffmpeg-package).
+- **A channel change on the software route no longer holds the main actor while the old channel closes (#1192).**
+  Closing the old source and stopping its audio took about 78 ms on an Apple TV, and the UI stood still for it. Now it
+  is about 8 ms. Both run in the background, with the sound muted at once. A load still opens its source only after
+  the old session's main source is closed, for tuners and IPTV plans with one connection. It now does so on the native
+  route as well, waits until the old connection has really ended, and covers a rebuild that was still opening its URL
+  and a load or rebuild that failed, so a retry does not meet its own old connection.
+  A `stop()` on the software route closes the session it ends before it returns, as before. **A custom `IOReader` that
+  another `load()` replaces on the software or audio-only route now gets its `close()` on a background thread,** not on
+  main.
+  See [architecture.md › Closing the old source before the next
+  open](docs/architecture.md#closing-the-old-source-before-the-next-open).
 
 ### Fixed
 

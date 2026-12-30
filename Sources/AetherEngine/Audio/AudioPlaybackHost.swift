@@ -480,7 +480,8 @@ final class AudioPlaybackHost {
         held?.close()
     }
 
-    func stopDetachingDemuxer() -> Demuxer? {
+    /// See `SoftwarePlaybackHost.stopDetachingDemuxer(retiresAudioInBackground:)`.
+    func stopDetachingDemuxer(retiresAudioInBackground: Bool = false) -> Demuxer? {
         demuxer?.markClosed()
         stopRequested = true
         // AE#1288: the host owns every next item it was handed, so they close with it. A demuxer the
@@ -495,7 +496,11 @@ final class AudioPlaybackHost {
         timeTimer?.cancel()
         timeTimer = nil
 
-        audioOutput?.stop()
+        if retiresAudioInBackground {
+            audioOutput?.retireInBackground()
+        } else {
+            audioOutput?.stop()
+        }
         audioOutput = nil
         audioDecoder?.close()
         audioDecoder = nil

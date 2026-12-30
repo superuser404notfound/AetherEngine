@@ -1205,6 +1205,13 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("waits up to 10 s for it, on either software live route", docs)
     }
 
+    // MARK: - Closing the old source before the next open (docs/architecture.md)
+
+    func testSourceCloseWaitMatchesDocumentation() throws {
+        XCTAssertEqual(SourceCloseGate.closeWaitSeconds, 5)
+        assertDocumented("is waited for at most 5 s, counted from its start", try documentation())
+    }
+
     // MARK: - Seek before a late audio track (docs/api.md)
 
     func testLateAudioStartGapMatchesDocumentation() throws {
