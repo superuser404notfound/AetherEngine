@@ -213,9 +213,9 @@ extension AetherEngine {
         }
         if !loadDecided.isEmpty {
             EngineLog.emit(
-                "[AetherEngine] #460: \(loadDecided.joined(separator: ", ")) not applied to this session: the "
-                + "load decided it together with the display rate it asked for, and a rebuild keeps that "
-                + "decision (#853). It takes effect at the next load",
+                "[AetherEngine] #460: \(loadDecided.joined(separator: ", ")) not applied to this session: "
+                + "only a fresh load decides it (a rebuild keeps the session's display rate and position, "
+                + "#853). It takes effect at the next load",
                 category: .engine
             )
         }
@@ -245,6 +245,9 @@ extension AetherEngine {
             // #853: a load-decided field is not applied to this session, but the loads the engine makes
             // from `loadedOptions` later (a title switch, the ingest reroute) must see the correction.
             if loadDecided.contains("inverseTelecine") { setLoadedInverseTelecine(proposed.inverseTelecine) }
+            if loadDecided.contains("resumeSnapBackSeconds") {
+                setLoadedResumeSnapBackSeconds(proposed.resumeSnapBackSeconds)
+            }
             return SessionOptionCorrectionOutcome(
                 applied: applied, sessionOwned: sessionOwned + loadDecided, rebuilt: false)
         }
@@ -429,10 +432,10 @@ enum SessionOptionCorrection {
     /// which is the half that a host actually reads while its correction is happening.
     static let sessionOwnedFields: [String] = ["autoplay"]
 
-    /// #853: fields the LOAD decides together with the display rate it asks for. Every rebuild keeps the
-    /// session's decision (a session-preserving reload must not move the panel's refresh rate), so a
-    /// correction of one is reported and takes effect at the next load, with or without a transport.
-    static let loadDecidedFields: [String] = ["inverseTelecine"]
+    /// #853: fields only a fresh load decides. Every rebuild keeps the session's decision (display rate
+    /// for `inverseTelecine`, exact position for `resumeSnapBackSeconds`), so a correction is reported
+    /// and stored for later loads without tearing down the session.
+    static let loadDecidedFields: [String] = ["inverseTelecine", "resumeSnapBackSeconds"]
 
     /// Split what the correction changed into what the reload applies, what the session decides, and
     /// what only the next load decides.
@@ -691,7 +694,7 @@ enum SessionOptionCorrection {
         "nativeSubtitlePreferredLanguages", "sequentialOrigin", "maxConcurrentSourceRequests", "heldSourceConnection",
         "sharesSourceBytes", "sourceByteStoreMemoryBytes",
         "declaredDurationSeconds", "probesize", "maxAnalyzeDuration", "skipsContainerAttachments", "readsContainerAttachmentsAtOpen", "readsContainerAttachmentsAtFirstFrame", "preferredAudioLanguages",
-        "preferredSubtitleLanguages", "externalSubtitles", "initialSubtitleTrackID", "forwardBufferSegments", "vodSegmentDuration", "vodStartsPromptly", "sessionCacheByteBudget", "sessionCacheHardLimitBytes", "sessionCacheFreeReserveBytes", "softwarePacketCacheStorage", "retainsSessionCacheAfterStop", "progressiveSegmentDelivery", "autoplay",
+        "preferredSubtitleLanguages", "externalSubtitles", "initialSubtitleTrackID", "forwardBufferSegments", "vodSegmentDuration", "vodStartsPromptly", "resumeSnapBackSeconds", "sessionCacheByteBudget", "sessionCacheHardLimitBytes", "sessionCacheFreeReserveBytes", "softwarePacketCacheStorage", "retainsSessionCacheAfterStop", "progressiveSegmentDelivery", "autoplay",
         "audioDelaySeconds", "audioShaping", "normalizationGainDB", "teletextPage", "embeddedClosedCaptionPreference", "deinterlaceMode", "deinterlaceFieldRate", "deinterlaceDecomb", "inverseTelecine", "softwarePathHardwareDecode", "preferredDecodePath", "transcodesVideoForAirPlayReceiver",
         "escalatesToSoftwarePath", "sharedOutputRole", "isLiveRejoin", "subtitleSessionCarryover", "hlsPlaylistProvenByBody",
         "inverseTelecineCarryover",

@@ -14,6 +14,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Added
 
+- **Optionally resume a film on the keyframe before the position.** `LoadOptions.resumeSnapBackSeconds` starts
+  a keyframe-indexed native VOD resume (and its clock) on the covering segment's keyframe when that keyframe is
+  at most that far before `startPosition`. Off by default; seeks and rebuilds keep the exact position.
 - **`setVarispeed(_:)` plays faster or slower with the pitch following, like a turntable (AE#1461).** `setRate` keeps the
   pitch and silences the renderer for 30 to 100 ms at every change, so a speed that follows a finger was mostly silence.
   Varispeed multiplies with it and can change many times a second without a gap. `supportsVarispeed` says whether the

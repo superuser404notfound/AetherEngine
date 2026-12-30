@@ -500,6 +500,11 @@ The result is `@discardableResult`, so a host that only needs the refusals can i
 - With a session up, it costs no teardown (`rebuilt` false).
 - After a background teardown (#357) the call is the restore itself, so it still rebuilds (`rebuilt` true) and keeps the session's old decision.
 
+**`resumeSnapBackSeconds` also belongs to the load, not to the session.** A rebuild keeps the exact current position and never snaps.
+
+- A correction of `resumeSnapBackSeconds` comes back in `sessionOwned`, is stored for later loads, and costs no rebuild while a session is up (`rebuilt` false).
+- After a background teardown (#357) the call is the restore itself, so it still rebuilds (`rebuilt` true) without snapping.
+
 #### Refusals
 
 Both refusals are thrown BEFORE any teardown, so a refused correction leaves the session playing. Both are all-or-nothing: if one field is refused, none of the correction is installed.
@@ -3488,6 +3493,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `forwardBufferSegments` | nil (10, about 40 s) | How far the producer may run ahead, and how much the cache keeps resident. Clamped to 4...2700. Ignored on `nativeRemoteHLS`. See notes 1 and 5. |
 | `vodSegmentDuration` | nil (4 s) | How long the native loopback cuts a VOD segment. Clamped to 1...4 s. VOD only; ignored on live, `nativeRemoteHLS` and the software path. See note 5. |
 | `vodStartsPromptly` | false | Start, and continue after a seek, as soon as the buffer is deep enough and fills faster than it plays, instead of waiting for AVPlayer's own estimate. Loopback VOD only. See note 6. |
+| `resumeSnapBackSeconds` | nil | Start a native VOD resume on the covering segment's keyframe when that keyframe lies at most this many seconds before `startPosition`, so the first picture does not wait to decode intermediate frames. `nil` resumes at the exact `startPosition`. See note 7. |
 | `sessionCacheByteBudget` | nil | Optional byte request for the temporary VOD cache. See [Session cache budget and status](#session-cache-budget-and-status). |
 | `sessionCacheHardLimitBytes` | nil | Opt-in per-session disk cap for resident plus staging bytes on VOD loopback. See [Whole-session segment storage admission](#whole-session-segment-storage-admission). |
 | `sessionCacheFreeReserveBytes` | 0 | Opt-in free-volume reserve checked before segment writes; independent of the hard cap and also available to live sessions. See [Whole-session segment storage admission](#whole-session-segment-storage-admission). |
@@ -3524,6 +3530,10 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
    - `liveJoinStartsImmediately` is the live counterpart.
 
    Measured numbers for both are in [measurements.md](measurements.md#play-vod-start-and-seek-levers).
+7. **`resumeSnapBackSeconds`.** A resume snaps back only on native VOD loads whose segment plan is cut on the container's keyframe index.
+   - `resumeSnapBackSeconds` has no effect when the segment plan is not cut on the container's keyframe index (for example, a uniform grid or source-declared boundaries), on `nativeRemoteHLS`, on video transcodes, on sequential origins, on live streams, or on the software path.
+   - Playback and `currentTime` start earlier than `startPosition` by up to `resumeSnapBackSeconds`; hosts that save progress or compare the clock against the requested resume point will observe that earlier start.
+   - Seeks and rebuilds (`reloadAtCurrentPosition`) keep the exact position and never snap.
 
 ### Live
 
