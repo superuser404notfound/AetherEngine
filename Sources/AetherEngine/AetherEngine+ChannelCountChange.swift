@@ -110,7 +110,8 @@ extension AetherEngine {
         guard ownsChannelPreference || isOwed else { return }
         // Bitstream passthrough keeps "no preference" (`BitstreamOutput`); the MAT detour's own route
         // changes land here too.
-        guard !bitstreamPassthroughCandidate() else { return }
+        // A session that still sends keeps it too: another count puts the output on the time-sync clock.
+        guard !sessionSendsBitstream, !bitstreamPassthroughCandidate() else { return }
         holdRendererChannelPreference()
         // Same source the activation path resolves: the engines' coordinated maximum, else this
         // engine's own track, so a stereo title is never presented to the route as 8 channels.

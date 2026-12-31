@@ -319,13 +319,16 @@ final class AudioOutput: @unchecked Sendable {
             burstOutput.setSilenced(requestedVolume == 0 || stretched)
             return
         }
+        if burstOutputFailed {
+            renderer.volume = 0
+            return
+        }
         #endif
         renderer.volume = requestedVolume == 0 || stretched ? 0 : 1
     }
 
-    /// Told when the bursts land on the renderer after all: Remote IO did not start or went away. The
-    /// renderer is only the stopgap. It plays bursts without the MAT detour that settles a stereo link,
-    /// and receivers have turned that into noise (AE#1302), so the engine rebuilds at the playhead.
+    /// Told when Remote IO did not start or went away. The renderer gets the bursts back to keep its queue, but
+    /// muted: receivers have turned bursts from it into noise (AE#1302). The engine rebuilds at the playhead.
     var onBurstOutputFailed: (@Sendable (BurstOutputFailure) -> Void)? {
         get { lock.lock(); defer { lock.unlock() }; return _onBurstOutputFailed }
         set { lock.lock(); _onBurstOutputFailed = newValue; lock.unlock() }
@@ -352,6 +355,8 @@ final class AudioOutput: @unchecked Sendable {
     private var burstOutputBuilding = false
     private var burstOutputPending: [CMSampleBuffer] = []
     private var burstOutputRetired = false
+    /// Remote IO did not start or went away. Never cleared: the rebuild gets an output of its own.
+    private var burstOutputFailed = false
 
     /// `BitstreamPassthroughPolicy.namesMediaClock`, set before the first burst.
     func setNamesBurstMediaClock(_ value: Bool) {
@@ -425,14 +430,16 @@ final class AudioOutput: @unchecked Sendable {
             let failed = built == nil && !burstOutputRetired
             if failed {
                 // What arrived during the build went to Remote IO alone; the renderer takes it after all,
-                // until the engine rebuilds (`onBurstOutputFailed`).
+                // muted, until the engine rebuilds (`onBurstOutputFailed`).
+                burstOutputFailed = true
+                applyVolumeLocked()
                 endRendererBypassLocked(refill: pending)
             }
             let report = _onBurstOutputFailed
             lock.unlock()
             built?.stop()
             if failed {
-                EngineLog.emit("[AudioOutput] AE#1302 Remote IO did not start; the bursts stay on the renderer",
+                EngineLog.emit("[AudioOutput] AE#1302 Remote IO did not start; silent until the engine rebuilds",
                                category: .swPlayback)
                 report?(BurstOutputFailure(kind: .didNotStart))
             }
@@ -445,13 +452,14 @@ final class AudioOutput: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Remote IO went away under the session: the renderer plays the bursts again, unmuted.
+    /// Remote IO went away under the session: the renderer takes the bursts again, muted.
     private func dropBurstOutput(_ kind: BurstOutputFailure.Kind) {
         lock.lock()
         // A loss queued before `stop()` retired this output belongs to a session that is gone.
         guard let dropped = burstOutput, !burstOutputRetired else { lock.unlock(); return }
         burstOutput = nil
         burstOutputRetired = true
+        burstOutputFailed = true
         // Only the ring held what was delivered ahead of the clock. The part not yet due goes to the
         // renderer, so the gap is the cut lead, not the whole feeder lead.
         let due = CMTimeAdd(synchronizer.currentTime(), CMTime(seconds: Self.burstCutLead, preferredTimescale: 48_000))

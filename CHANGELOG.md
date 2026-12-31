@@ -12,6 +12,14 @@ the public-API contract.
 
 ### Fixed
 
+- **Bitstream passthrough goes silent instead of noisy when the output is on the wrong clock (AE#1302, reported by
+  FunnyBoy on Discord with a Samsung HW-Q995GF).** The clock was only checked before the start, on a unit of its own.
+  Remote IO now watches it while it plays and sends zeros until, and unless, the output runs on the HDMI clock. When Remote
+  IO fails, the muted renderer no longer plays the bursts either. Not confirmed on a receiver yet. See
+  [formats.md](docs/formats.md).
+- **A title after decoded Atmos goes to the receiver again instead of playing as PCM (AE#1302, reported by FunnyBoy on
+  Discord).** tvOS can hold Dolby MAT for seconds after such a title, and the engine took that for Continuous Audio
+  Connection after asking once. It now lets go of the previous player and asks for up to 3.5 s.
 - **A dead live channel on a server that answers slowly is given up on too (AE#1520, reported by @cmcpherson274).** 8.0.0 only
   looked for more than ten connections within a second, and a server far away never gets there. More than ten answers in a row that
   begin with the same bytes, hold 512 KB or less and arrive within 10 s now count as well.

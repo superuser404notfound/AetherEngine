@@ -295,6 +295,9 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     private var clockKnown = false
     private var silenced = false
     private var stats = Stats()
+    /// nil where the media clock property names the clock, and off tvOS.
+    private var clockGuard: BurstClockGuard?
+    private var clockGuardReported = false
 
     /// AE#1302 diagnostics: what the render cycles did, for the line the clock timer writes.
     private struct Stats {
@@ -303,12 +306,13 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         var idleRate = 0
         var idleSilenced = 0
         var idleNoData = 0
+        var idleWrongClock = 0
         var lastDue: Int64?
     }
 
     /// Called once, off any lock, when Remote IO stops for good under the session (an interruption, a
-    /// media services reset). The owner then hands the bursts back to the renderer. The argument says
-    /// what took it.
+    /// media services reset, the wrong output clock). The owner then stays silent until the engine rebuilds.
+    /// The argument says what took it.
     func setOnLost(_ handler: @escaping @Sendable (BurstOutputFailure.Kind) -> Void) {
         os_unfair_lock_lock(lock)
         onLost = handler
@@ -408,6 +412,9 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         lock = .allocate(capacity: 1)
         lock.initialize(to: os_unfair_lock())
         latencySeconds = outputLatency - Self.extraOffsetSeconds
+        #if os(tvOS)
+        clockGuard = namesMediaClock ? nil : BurstClockGuard()
+        #endif
         if Self.switchesToDefaultMode {
             expectsDefaultMode = DefaultModeHold.acquire()
             holdsDefaultMode = true
@@ -465,7 +472,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         os_unfair_lock_unlock(lock)
         guard let handler else { return }
         if let explanation { EngineLog.emit(explanation, category: .swPlayback) }
-        EngineLog.emit("[RemoteIOBurst] lost (\(reason)); the bursts go back to the renderer", category: .swPlayback)
+        EngineLog.emit("[RemoteIOBurst] lost (\(reason)); silent until the engine rebuilds", category: .swPlayback)
         let kind: BurstOutputFailure.Kind = reason == AVAudioSession.interruptionNotification.rawValue ? .interrupted
             : reason == AVAudioSession.mediaServicesWereResetNotification.rawValue ? .servicesReset : .lost
         DispatchQueue.global(qos: .userInitiated).async { handler(kind) }
@@ -554,7 +561,16 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
             clockKnown = true
         }
         let snapshot = snapshotLocked()
+        let wrongClock = clockGuard?.state == .failed && !clockGuardReported
+        if wrongClock { clockGuardReported = true }
+        let hadOpened = clockGuard?.opened ?? false
         os_unfair_lock_unlock(lock)
+        if wrongClock {
+            lost(reason: "wrong output clock",
+                 explanation: "[Passthrough] the output "
+                    + (hadOpened ? "left the HDMI clock while bursts played" : "never ran on the HDMI clock")
+                    + ": silent instead of noise (AE#1302)")
+        }
         ticks += 1
         if ticks % Self.sessionCheckTicks == 0 {
             os_unfair_lock_lock(lock)
@@ -591,17 +607,23 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         let ringRange = s.range.map { "[\(seconds($0.from)), \(seconds($0.to)))" } ?? "empty"
         return "cycles=\(s.stats.cycles) played=\(s.played) missing=\(s.missing) aligned=\(s.aligned) "
             + "resyncs=\(s.resyncs) | idle cycles: noClock=\(s.stats.idleNoClock) rate=\(s.stats.idleRate) "
-            + "silenced=\(s.stats.idleSilenced) noData=\(s.stats.idleNoData) | "
+            + "silenced=\(s.stats.idleSilenced) noData=\(s.stats.idleNoData) wrongClock=\(s.stats.idleWrongClock) | "
             + "due=\(s.stats.lastDue.map(seconds) ?? "-") ring=\(ringRange) clockRate=\(String(format: "%.4f", s.clockRate))"
     }
 
     // MARK: - Render
 
-    private func render(frames: Int, hostTime: UInt64, into buffer: UnsafeMutableRawPointer) {
+    private func render(frames: Int, hostTime: UInt64, rateScalar: Double?, into buffer: UnsafeMutableRawPointer) {
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
         // The relative rate carries the audio device's drift against host time, so 1 is never exact.
         stats.cycles += 1
+        if clockGuard?.cycle(rateScalar: rateScalar, seconds: Double(frames) / sampleRate) == false {
+            stats.idleWrongClock += 1
+            ring.writeIdle(frames: frames, into: buffer)
+            ring.forgetPosition()
+            return
+        }
         guard clockKnown, abs(clockRate - 1) < 0.01, !silenced, ring.hasData else {
             if !clockKnown { stats.idleNoClock += 1 }
             else if abs(clockRate - 1) >= 0.01 { stats.idleRate += 1 }
@@ -636,7 +658,9 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         var callback = AURenderCallbackStruct(inputProc: { refCon, _, timeStamp, _, frames, ioData in
             let output = Unmanaged<RemoteIOBurstOutput>.fromOpaque(refCon).takeUnretainedValue()
             guard let ioData, let data = UnsafeMutableAudioBufferListPointer(ioData).first?.mData else { return noErr }
-            output.render(frames: Int(frames), hostTime: timeStamp.pointee.mHostTime, into: data)
+            let stamp = timeStamp.pointee
+            output.render(frames: Int(frames), hostTime: stamp.mHostTime,
+                          rateScalar: stamp.mFlags.contains(.rateScalarValid) ? stamp.mRateScalar : nil, into: data)
             return noErr
         }, inputProcRefCon: Unmanaged.passUnretained(self).toOpaque())
         let size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
@@ -666,7 +690,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         let matches = Int(hardware.mChannelsPerFrame) == channels && hardware.mSampleRate == sampleRate
         EngineLog.emit("[RemoteIOBurst] AE#1302 \(status == noErr ? "started" : "FAILED (\(status))"): "
                        + "\(channels) ch \(Int(sampleRate)) Hz Int16 in, hardware \(hardware.mChannelsPerFrame) ch "
-                       + "\(Int(hardware.mSampleRate)) Hz\(matches ? "" : " (MISMATCH, the bursts stay on the renderer)"), "
+                       + "\(Int(hardware.mSampleRate)) Hz\(matches ? "" : " (MISMATCH, no bursts)"), "
                        + "latency \(String(format: "%.0f", latencySeconds * 1000)) ms", category: .swPlayback)
         guard status == noErr, matches else {
             AudioOutputUnitStop(unit)

@@ -107,27 +107,53 @@ enum BitstreamOutput {
     /// living room, a load right after one decoded for that reason.
     ///
     /// So 32 alone is not the answer: this asks for two channels and reads again. A held MAT link gives
-    /// way, Continuous Audio does not. The preference goes back to what it was. Runs on the session
-    /// transition queue, never during the MAT detour, which holds a MAT link of its own.
-    nonisolated static func continuousAudioIsOn() -> Bool {
+    /// way, Continuous Audio does not. The link can take seconds to go: asked once, titles played soon after a
+    /// decoded TrueHD film all came out as PCM (FunnyBoy, HW-Q995GF). So a load asks up to `tries` times. With
+    /// the setting on, that wait is part of every start. The preference goes back to what it was. Runs on the
+    /// session transition queue, never during the MAT detour, which holds a MAT link of its own.
+    nonisolated static func continuousAudioIsOn(
+        tries: Int = 1, stillCurrent: @escaping @MainActor @Sendable () -> Bool = { true }
+    ) async -> Bool {
         #if os(tvOS)
         let session = AVAudioSession.sharedInstance()
         let reported = session.outputNumberOfChannels
         guard reported > 8 else { return false }
         let previous = session.preferredOutputNumberOfChannels
         ChannelPreferenceLedger.shared.noteBeforeWrite(preferredNow: previous)
+        let started = Date()
         try? session.setPreferredOutputNumberOfChannels(2)
-        let asked = session.outputNumberOfChannels
+        let asked = await channelsOnceMATLeaves(tries: tries, pause: .milliseconds(500), stillCurrent: stillCurrent) {
+            AVAudioSession.sharedInstance().outputNumberOfChannels
+        }
         ChannelPreferenceLedger.shared.noteBeforeWrite(preferredNow: session.preferredOutputNumberOfChannels)
         try? session.setPreferredOutputNumberOfChannels(previous)
         let on = asked > 8
-        EngineLog.emit("[Passthrough] the session reports \(reported) channels; asked for 2 it reports \(asked): "
+        EngineLog.emit("[Passthrough] the session reports \(reported) channels; asked for 2 it reports \(asked) "
+                       + "after \(Int(Date().timeIntervalSince(started) * 1000))ms: "
                        + (on ? "Continuous Audio Connection is on" : "a MAT link still held from earlier audio"),
                        category: .engine)
         return on
         #else
         return false
         #endif
+    }
+
+    /// How often a load asks, half a second apart. As long as `leavesMAT` waits.
+    static let matLeaveTries = 8
+
+    /// Reads the channel count until it is one a PCM link can have, at most `tries` times. A replaced load
+    /// stops waiting.
+    nonisolated static func channelsOnceMATLeaves(
+        tries: Int, pause: Duration, stillCurrent: @MainActor @Sendable () -> Bool, read: @Sendable () -> Int
+    ) async -> Int {
+        var channels = read()
+        var left = tries - 1
+        while channels > 8, left > 0, await stillCurrent() {
+            do { try await Task.sleep(for: pause) } catch { return channels }
+            channels = read()
+            left -= 1
+        }
+        return channels
     }
 
     /// The raw reading, for when `continuousAudioIsOn` has not run on this load.
@@ -351,7 +377,6 @@ enum BitstreamOutput {
 
     private static let clockClipMaxSeconds: Double = 2
     private static let landMaxSeconds: Double = 2
-    private static let matLeaveTries = 8
     private static let clockExitRate = 192_000
     private static let clipRate: Double = 48_000
     private nonisolated static let rateHandedBackAt = OSAllocatedUnfairLock<Date?>(initialState: nil)

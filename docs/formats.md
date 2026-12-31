@@ -1776,6 +1776,8 @@ Remote IO is built off the output's lock, on the first burst. The bursts that ar
 
 **Stereo: the engine gets the clock itself.** Before the first burst it runs a silent Remote IO for a moment and reads `mRateScalar` (`HDMIClockCheck`). On the HDMI clock it goes on. On the time-sync clock it plays 0.3 s of the silent Atmos clip through `AVPlayer`, waits until the output is back in stereo and checks again. If the clock is still wrong, it tries once more with 1 s of the clip and a 2 s pause. After that the track decodes instead of going out as noise. The log says `[Passthrough] output clock after 0.3 s of silent Atmos: hdmi`.
 
+**Bursts stay silent on the wrong clock.** The check above runs on a unit of its own, and tvOS can pick again after it. So the Remote IO that plays the bursts reads `mRateScalar` in every cycle too (`BurstClockGuard`). It plays zeros until it has seen the HDMI clock, and again as soon as the clock is gone for about 0.15 s. After 2 s without the clock, or after a loss, the session rebuilds at the playhead. The second time the source decodes. The log says `never ran on the HDMI clock` or `left the HDMI clock while bursts played`. The guard only sees the clock. MAT runs on the HDMI clock too, so bursts sent into a MAT link would pass it. No receiver test of the guard yet.
+
 Three details matter around the clip:
 
 - The clip plays at 48 kHz. At a 192 kHz preference E-AC-3 ended in "No audio".
@@ -1912,13 +1914,13 @@ The eight channels are labelled as discrete, in order (`kAudioChannelLayoutTag_D
 
 **Volume.** On the passthrough route the renderer stays at full volume, because any gain scales the burst words and the receiver plays noise. A host's `volume` of 0 still mutes; any other value has no effect there. At a speed other than 1 the route is silent until the rebuild that decodes it. The receiver's own volume is the one that works.
 
-With the bursts on Remote IO the renderer is muted throughout and Remote IO plays at full scale. A `volume` of 0 and a speed other than 1 make Remote IO play its idle frames instead (zeros).
+With the bursts on Remote IO the renderer is muted throughout, also when Remote IO does not start or goes away, and Remote IO plays at full scale. A session that cannot rebuild then stays silent. A `volume` of 0 and a speed other than 1 make Remote IO play its idle frames instead (zeros).
 
 **Shaping wins.** A load that asks for audio shaping (night mode, dialogue boost, a speaker downmix) decodes as without the option, since a burst cannot be shaped. Shaping changed during playback rebuilds the session at the playhead (`setAudioShaping`), and the rebuild follows the same rule: on, the track decodes; off again, it goes back to the receiver, about a second later through Remote IO (6 s with the renderer's MAT detour).
 
 **What the user has to set.** Continuous Audio Connection off (Settings > Video and Audio > Audio Format). With it on, tvOS wraps every output in Dolby MAT and no burst reaches the receiver. The setting itself is not readable, but with it on the session reports 32 output channels whatever the channel preference, and with it off at most 8.
 
-One exception made the count alone wrong. For a few seconds after Atmos played (a trailer, a backdrop video), tvOS holds that MAT link and reports 32 with the setting off too. A load in the living room right after a trailer decoded for that reason. So when the session reports more than 8, the engine asks for two channels and reads again (`BitstreamOutput.continuousAudioIsOn`). A held MAT link gives way, Continuous Audio does not. Only then does it decode as before. The preference goes back to what it was, and the check never runs during the MAT detour, which holds a link of its own. A session that sends bursts checks again on every route change, so turning the setting on mid-title rebuilds and decodes.
+One exception made the count alone wrong. For a few seconds after Atmos played (a trailer, a backdrop video), tvOS holds that MAT link and reports 32 with the setting off too. A load in the living room right after a trailer decoded for that reason. So when the session reports more than 8, the engine asks for two channels and reads again (`BitstreamOutput.continuousAudioIsOn`). A held MAT link gives way, Continuous Audio does not. The link can take seconds to go, so a load asks up to eight times, half a second apart, before it decodes. With the setting on, each start therefore takes about 3.5 s longer. A native player kept from the title before holds the link for as long as it exists, so the load lets go of it first. The preference goes back to what it was, and the check never runs during the MAT detour, which holds a link of its own. A session that sends bursts checks again on every route change, so turning the setting on mid-title rebuilds and decodes.
 
 **What the session has to do.** Measured on an Apple TV 4K (tvOS 27.3) into a Sonos Beam and a Sonos Arc, both behind a TV on eARC:
 

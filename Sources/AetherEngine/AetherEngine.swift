@@ -3527,6 +3527,7 @@ public final class AetherEngine: ObservableObject {
     /// This load's ruling on Continuous Audio Connection, nil until made (`resolveBitstreamContinuousAudio`).
     var bitstreamContinuousAudio: Bool?
     var bitstreamContinuousAudioCheckRunning = false
+    var bitstreamContinuousAudioCheckGeneration: UInt64 = 0
     var bitstreamContinuousAudioCheckedAt: Date?
     #if DEBUG
     /// Stands in for `BitstreamOutput.routeIsHDMI` in `bitstreamPolicy`, so a test on a Mac gets the

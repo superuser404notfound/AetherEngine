@@ -108,8 +108,7 @@ extension AetherEngine {
         return true
     }
 
-    /// Remote IO did not start or went away, so the renderer plays the bursts: the stopgap receivers have
-    /// turned into noise. The first time a source sees it, the session rebuilds at the playhead and the
+    /// Remote IO did not start, went away or lost the HDMI clock, and the session is silent. The first time a source sees it, the session rebuilds at the playhead and the
     /// bursts get a fresh Remote IO. The second time, the source decodes. An interruption counts as
     /// neither: its end rebuilds (`bitstreamRemoteIORetryOwed`). A media services reset, or a
     /// failure while the services are down, rebuilds without counting. Reports from a host that is no longer

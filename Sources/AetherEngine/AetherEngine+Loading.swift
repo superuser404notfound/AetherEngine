@@ -2669,9 +2669,11 @@ extension AetherEngine {
         let generation = loadGeneration
         // A title stopped during its Atmos clip leaves the output in MAT and its prepare unwinding. Without
         // the wait this load would skip the question below, read the 32 channels as the setting and decode.
+        // The same for a replaced load that is still asking, which gives up within half a second.
         let deadline = Date().addingTimeInterval(3)
-        while loadedOptions.sendsAnyBitstream, bitstreamPrepareInFlight,
-              bitstreamPrepareGeneration != generation, Date() < deadline {
+        while loadedOptions.sendsAnyBitstream, Date() < deadline,
+              (bitstreamPrepareInFlight && bitstreamPrepareGeneration != generation)
+                || (bitstreamContinuousAudioCheckRunning && bitstreamContinuousAudioCheckGeneration != generation) {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         guard loadedOptions.sendsAnyBitstream, !loadedOptions.isLive else { return }
@@ -2681,16 +2683,37 @@ extension AetherEngine {
         guard loadGeneration == generation, !bitstreamPrepareInFlight, !bitstreamContinuousAudioCheckRunning,
               BitstreamOutput.lastKnownRouteIsHDMI else { return }
         bitstreamContinuousAudioCheckRunning = true
+        bitstreamContinuousAudioCheckGeneration = generation
         defer {
             bitstreamContinuousAudioCheckRunning = false
             bitstreamContinuousAudioCheckedAt = Date()
         }
+        // Bursts already on their way are lost in MAT, whatever holds it, so a playing session asks once.
+        let tries = sessionSendsBitstream ? 1 : BitstreamOutput.matLeaveTries
+        if tries > 1 { releaseEmptiedPlayerHoldingMAT() }
         let result = OSAllocatedUnfairLock(initialState: false)
         await performRendererAudioSessionActivation {
-            let on = BitstreamOutput.continuousAudioIsOn()
+            let on = await BitstreamOutput.continuousAudioIsOn(tries: tries) { [weak self] in
+                self?.loadGeneration == generation
+            }
             result.withLock { $0 = on }
         }
+        guard loadGeneration == generation else { return }
         bitstreamContinuousAudio = result.withLock { $0 }
+    }
+
+    /// A title loaded straight over another keeps the native player for AVKit, emptied. One that played Atmos
+    /// holds tvOS in MAT for as long as it exists (AE#1081), and the load would read that as the setting,
+    /// decode, and keep the same player for the title after it. Only while the output reports MAT, so every
+    /// other switch keeps its player.
+    private func releaseEmptiedPlayerHoldingMAT() {
+        guard let host = nativeHost, host.avPlayer.currentItem == nil, !pendingInPlaceItemHandover,
+              BitstreamOutput.reportsMoreThanEightChannels else { return }
+        EngineLog.emit("[Passthrough] releasing the previous title's player, the output is still in Dolby MAT",
+                       category: .engine)
+        host.tearDown()
+        nativeHost = nil
+        currentAVPlayer = nil
     }
 
     /// Asks tvOS once per load whether it grants a multichannel transport (TrueHD's eight channels), before
