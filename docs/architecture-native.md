@@ -1272,6 +1272,8 @@ Disk retention is shared the same way, through `RetentionClaims`. Host contract:
 
 After the session is built, a play gate (`waitForSwitch`) holds the start until a switch settles, on the native and the software path alike. When the engine wrote the criteria itself, elapsed load time since that write is credited against Stage 1's brief (200 ms) start grace while still running an immediate entry poll. `isAwaitingDisplaySwitch` is raised around that gate (AE#1000). `playbackPhase` reads `.loading` throughout, so this flag is how a host tells a panel wait from a source wait. Details: [api.md, Display criteria](api.md#display-criteria).
 
+**The panel's rate before the write.** The write for an SDR title asks for a refresh rate and nothing else, and tvOS does not always announce the end of such a switch. So the gate may also open once a display link reads the requested rate. That only counts when the panel did not have to switch to get there, because the link reads the new rate long before the TV shows a picture again (AE#950). The engine therefore reads the panel's rate before it writes. On a fast source the write can come before the display link's first tick, and then it waits for that tick, for at most 50 ms (AE#1522).
+
 The software path decodes during that gate and holds the result until it is over (AE#800), see [Decoding during the play gate](architecture-software.md#decoding-during-the-play-gate-ae800).
 
 Once a switch is known to have started, the gate ends on tvOS's mode-switch end notification, a rise in EDR headroom, or the system's in-progress flag clearing, whichever comes first, and otherwise at a cap. Before a start is seen, the flag alone does not end the wait, because it is unreliable right after a write.

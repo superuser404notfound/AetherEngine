@@ -114,6 +114,17 @@ final class DisplayCriteriaController {
         let hasExtensions: Bool
     }
 
+    /// What `apply()` writes for these inputs. The codec FourCC drives the HDMI mode: 'hvc1' gives HDR10/HLG,
+    /// 'dvh1' Dolby Vision. An HEVC tag for a DV source kept DrHurt's Philips panel in HDR10 (P8 MKV).
+    /// ref: Jellyfin #16179, KSPlayer #633.
+    nonisolated static func criteriaSignature(format: VideoFormat, frameRate: Double?, codecTag: FourCharCode?,
+                                              omitColorExtensions: Bool) -> AppliedCriteria {
+        let dvh1: FourCharCode = 0x64766831
+        return AppliedCriteria(isHDR: format != .sdr, effectiveRate: Float(frameRate ?? 24.0),
+                               codecType: codecTag ?? (format == .dolbyVision ? dvh1 : kCMVideoCodecType_HEVC),
+                               hasExtensions: format != .sdr && !omitColorExtensions)
+    }
+
     enum ApplyResult {
         /// HDR/DV criteria written; a dynamic-range switch is expected (caller should pre-flight waitForSwitch).
         case willSwitch
@@ -693,7 +704,8 @@ final class DisplayCriteriaController {
     /// ~2.5 s, and half the starts flashed pink noise over the black in between. A reading reached by
     /// switching says only that the switch began, so that write waits for the end, the in-progress flag or
     /// the cap, as an HDR write does. The #449 panel read the requested rate before the write, which keeps
-    /// its fast exit; a missing pre-write reading changes nothing.
+    /// its fast exit; a missing pre-write reading changes nothing, which is why the write waits a moment for
+    /// one (`preWriteReadingWaitMs`, AE#1522).
     nonisolated static func rateOnlySwitchIsSettled(attribution: CriteriaAttribution,
                                                     relation: PanelRateRelation,
                                                     heldForMs: Int,
@@ -788,6 +800,27 @@ final class DisplayCriteriaController {
     /// frame intervals at the slowest mode tvOS switches to (23.976 Hz), so a panel that is merely running
     /// slowly is not mistaken for one that has stopped presenting.
     nonisolated static let panelCadenceFreshnessMs = 125
+
+    /// AE#1522: how long a rate-only write may wait for the display link's first tick.
+    ///
+    /// A probe that beats the first tick (a fast server on the LAN: 33 ms from the load to the write, median)
+    /// left the write without a reading, and the gate then took the new rate for the old one and opened
+    /// 0.4 s into a 2.9 s switch. The reading was there in the loads that took 56 ms (median) to the write, so
+    /// 50 ms on top of the load's own time covers the fast ones. A panel that delivers no tick in that time
+    /// (blanked by a switch that is still running) is written to without a reading, as before.
+    nonisolated static let preWriteReadingWaitMs = 50
+
+    /// Poll until `hasReading` answers true, for at most `budgetMs`. False when the budget ran out, or when
+    /// the load behind the wait is gone (`gateTick`). The first look costs nothing, so a load whose link has
+    /// ticked already does not wait at all.
+    static func awaitReading(budgetMs: Int, isCurrent: () -> Bool, hasReading: () -> Bool) async -> Bool {
+        let entry = DispatchTime.now()
+        while !hasReading() {
+            guard !isBudgetSpent(elapsedMs: elapsedMs(since: entry), budgetMs: budgetMs),
+                  await gateTick(milliseconds: 5, isCurrent: isCurrent) else { return false }
+        }
+        return true
+    }
 
     /// Whether a recorded switch belongs to the load whose gate is asking (#339).
     ///
@@ -943,18 +976,16 @@ final class DisplayCriteriaController {
         }
 
         // HDR sources attach BT.2020 + transfer + matrix extensions; SDR carries only codec + rate so Match Frame Rate can engage without Match Dynamic Range (DrHurt #4: previously early-returned for SDR and Match Frame Rate never fired).
-        let isHDR = (format != .sdr)
-        // Codec FourCC drives the HDMI mode: 'hvc1' -> HDR10/HLG, 'dvh1' -> Dolby Vision. Using HEVC for a DV source kept DrHurt's Philips panel in HDR10 instead of DV (P8 MKV). ref: Jellyfin #16179, KSPlayer #633.
-        let dvh1: FourCharCode = 0x64766831
-        let codecType: CMVideoCodecType = codecTag ?? (format == .dolbyVision ? dvh1 : kCMVideoCodecType_HEVC)
-        let effectiveRate = Float(frameRate ?? 24.0)
-        let hasExtensions = isHDR && !omitColorExtensions
+        let target = Self.criteriaSignature(format: format, frameRate: frameRate, codecTag: codecTag,
+                                            omitColorExtensions: omitColorExtensions)
+        let isHDR = target.isHDR
+        let codecType = target.codecType
+        let effectiveRate = target.effectiveRate
+        let hasExtensions = target.hasExtensions
 
         // #133: skip the panel write when these criteria are already active. Re-writing identical criteria
         // triggers a redundant mode switch that, on unobservable-DV panels, sticks isDisplayModeSwitchInProgress
         // true and makes the following waitForSwitch burn its full ~3s cap on every same-format zap.
-        let target = AppliedCriteria(isHDR: isHDR, effectiveRate: effectiveRate,
-                                     codecType: codecType, hasExtensions: hasExtensions)
         // #133 follow-up diag: the unchanged-skip only fires for ~1/3-1/2 of eligible same-format zaps. When we have
         // a prior applied signature and still don't skip, log the exact field that diverged (rate/codec/HDR/ext or
         // didApply cleared) so the retest pinpoints why last != target instead of guessing.
@@ -1089,6 +1120,32 @@ final class DisplayCriteriaController {
         }
         #endif
         return preWriteCadenceToken
+    }
+
+    /// AE#1522: give the pre-write reading its first tick before a rate-only write, for at most
+    /// `preWriteReadingWaitMs`. Without a running reading (off tvOS, no window, criteria the engine does not
+    /// write), with Match Content off, or when `apply()` will find the criteria unchanged there is nothing to
+    /// wait for. Only a rate-only write needs it: the gate judges an HDR write by the switch's end, never by
+    /// the rate.
+    func awaitPreWriteReading(format: VideoFormat, frameRate: Double?, codecTag: FourCharCode?,
+                              isCurrent: () -> Bool) async {
+        #if os(tvOS)
+        guard format == .sdr, let sampler = preWriteCadence,
+              let displayManager = resolveWindow()?.avDisplayManager,
+              displayManager.isDisplayCriteriaMatchingEnabled else { return }
+        let target = Self.criteriaSignature(format: format, frameRate: frameRate, codecTag: codecTag,
+                                            omitColorExtensions: false)
+        if case .unchanged = Self.applyOutcome(
+            didApply: didApply, last: lastApplied, target: target,
+            managerHoldsCriteria: displayManager.preferredDisplayCriteria != nil) { return }
+        let hasReading = { sampler.nominalRateNow(freshWithinMs: Self.panelCadenceFreshnessMs) != nil }
+        guard !hasReading() else { return }
+        let entry = DispatchTime.now()
+        let arrived = await Self.awaitReading(budgetMs: Self.preWriteReadingWaitMs,
+                                              isCurrent: isCurrent, hasReading: hasReading)
+        EngineLog.emit("[DisplayCriteria] #1522: the write waited \(Self.elapsedMs(since: entry))ms for the panel's "
+                       + "cadence, \(arrived ? "read" : "none read")", category: .engine)
+        #endif
     }
 
     /// Stop the pre-write reading. Idempotent. A load calls it with its token on every exit, so one that

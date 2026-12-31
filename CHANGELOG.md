@@ -10,7 +10,13 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **An SDR film from a fast server no longer starts into a running refresh-rate switch (AE#1522).** The play gate
+  waits for the end of the switch when it knows the TV ran at another rate before. On a fast source the engine asked
+  for the new rate before the display link had ticked once, so it did not know, and the gate opened about 0.4 s into
+  a switch of 2.9 s. The software path then played into the dark screen. The write now waits for that first tick, for
+  at most 50 ms. Without a tick by then it goes out as before.
 
 ## [8.1.0] - 2027-01-01
 
