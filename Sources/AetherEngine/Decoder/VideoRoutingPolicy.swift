@@ -222,13 +222,14 @@ enum VideoRoutingPolicy {
         nativeRenders444H264: Bool = VideoRoutingPolicy.nativeRenders444H264,
         eightBitPQ: Bool = false,
         nativeRendersEightBitPQ: Bool = VideoRoutingPolicy.nativeRendersEightBitPQ,
+        h264Level: Int32 = AV_LEVEL_UNKNOWN,
         width: Int32 = 0,
         height: Int32 = 0,
         canHardwareDecode: () -> Bool
     ) -> Bool {
         switch codecID {
         case AV_CODEC_ID_H264 where everyDeviceDecodesH264(
-            profile: h264Profile, pixelFormat: pixelFormat, width: width, height: height):
+            profile: h264Profile, level: h264Level, pixelFormat: pixelFormat, width: width, height: height):
             return false
         case AV_CODEC_ID_HEVC where hevcDolbyVisionHasIPTBase(dvProfile):
             return false
@@ -245,17 +246,19 @@ enum VideoRoutingPolicy {
         }
     }
 
-    /// 8-bit 4:2:0 H.264 up to High and 1080p, which every device the engine runs on decodes in hardware. A
-    /// refused session says that the decoder is busy or not answering, nothing about the format, and it
-    /// would put the whole title on the CPU. A CI Mac refused three such files within a few minutes
-    /// (2026-12-31). Larger ones ask the probe, since the oldest devices stop at 1080p. So does everything on
+    /// 8-bit 4:2:0 H.264 up to High, 1080p and level 4.2 (1080p60), which every device the engine runs on
+    /// decodes in hardware. A refused session then means that the decoder is busy or not answering, and it
+    /// would put the whole title on the CPU. Load tests on a slow CI Mac went to software that way
+    /// (2026-12-31). Anything above asks the probe, since the oldest devices stop there. So does everything on
     /// a Simulator, which has no hardware decoder.
-    static func everyDeviceDecodesH264(profile: Int32, pixelFormat: Int32, width: Int32, height: Int32) -> Bool {
+    static func everyDeviceDecodesH264(
+        profile: Int32, level: Int32, pixelFormat: Int32, width: Int32, height: Int32
+    ) -> Bool {
         #if targetEnvironment(simulator)
         return false
         #else
         // Baseline, Main and High. The bit above them is the constrained flag (578).
-        guard [66, 77, 100].contains(profile & ~0x200),
+        guard [66, 77, 100].contains(profile & ~0x200), (1...42).contains(level),
               pixelFormat == AV_PIX_FMT_YUV420P.rawValue || pixelFormat == AV_PIX_FMT_YUVJ420P.rawValue,
               width > 0, height > 0 else { return false }
         return max(width, height) <= 1920 && min(width, height) <= 1088

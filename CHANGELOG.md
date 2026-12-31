@@ -56,8 +56,8 @@ the public-API contract.
 - **The package builds in Release with Xcode 26.6 too (AE#1507, PR #1538 by @jstvn).** 8.0.0 fixed the Debug build. A Release
   build then stopped at a second place in `PerFrameBenchmark.swift`, where the compiler saw a possible data race.
 - **Ordinary H.264 no longer plays on the CPU because the hardware decoder was busy at load.** The engine asks VideoToolbox for
-  a session before it picks the path, and a refusal sent the title to the software path. 8-bit 4:2:0 up to High and 1080p is
-  not asked any more. See [formats.md](docs/formats.md#high-profiles-without-a-hardware-decoder).
+  a session before it picks the path, and a refusal sent the title to the software path. 8-bit 4:2:0 up to High,
+  1080p and level 4.2 is not asked any more. See [formats.md](docs/formats.md#high-profiles-without-a-hardware-decoder).
 
 ## [8.0.0] - 2026-12-31
 

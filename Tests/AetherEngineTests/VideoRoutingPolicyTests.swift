@@ -204,10 +204,11 @@ struct VideoRoutingPolicyTests {
     #if !targetEnvironment(simulator)
     @Test("a refused session does not send H.264 every device decodes to software")
     func ordinaryH264IgnoresAPassingRefusal() {
-        func software(_ profile: Int32, _ format: AVPixelFormat, _ width: Int32, _ height: Int32) -> Bool {
+        func software(_ profile: Int32, _ format: AVPixelFormat, _ width: Int32, _ height: Int32,
+                      level: Int32 = 42) -> Bool {
             VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
                 codecID: AV_CODEC_ID_H264, dvProfile: nil, h264Profile: profile, pixelFormat: format.rawValue,
-                width: width, height: height, canHardwareDecode: { false })
+                h264Level: level, width: width, height: height, canHardwareDecode: { false })
         }
         for profile: Int32 in [66, 578, 77, 100] {
             #expect(!software(profile, AV_PIX_FMT_YUV420P, 1920, 1088))
@@ -215,6 +216,8 @@ struct VideoRoutingPolicyTests {
         }
         #expect(software(100, AV_PIX_FMT_YUV420P, 3840, 2160))
         #expect(software(100, AV_PIX_FMT_YUV420P, 0, 0))
+        #expect(software(100, AV_PIX_FMT_YUV420P, 1920, 1080, level: 52))
+        #expect(software(100, AV_PIX_FMT_YUV420P, 1920, 1080, level: AV_LEVEL_UNKNOWN))
         #expect(software(110, AV_PIX_FMT_YUV420P10LE, 1920, 1080))
         #expect(software(122, AV_PIX_FMT_YUV422P, 1920, 1080))
         #expect(software(88, AV_PIX_FMT_YUV420P, 720, 576))
