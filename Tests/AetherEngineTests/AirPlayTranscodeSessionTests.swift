@@ -325,9 +325,10 @@ struct VideoTranscoderTests {
         return try #require(buffer)
     }
 
-    @Test("an encoder the system invalidated is rebuilt and goes on from a keyframe",
-          .enabled(if: hardwareEncodes(.hevc), "needs a hardware HEVC encoder"))
-    func survivesInvalidation() throws {
+    @Test("an encoder the system invalidated is rebuilt and goes on from a keyframe, also when the first replacements are dead",
+          .enabled(if: hardwareEncodes(.hevc), "needs a hardware HEVC encoder"),
+          .timeLimit(.minutes(3)), arguments: [0, 2])
+    func survivesInvalidation(deadReplacements: Int) throws {
         let transcoder = try VideoTranscoder(configuration: .init(
             codec: .hevc, width: 1280, height: 720, isTenBit: false, frameRate: 24,
             colorPrimaries: AVCOL_PRI_BT709, colorTransfer: AVCOL_TRC_BT709, colorMatrix: AVCOL_SPC_BT709,
@@ -343,7 +344,7 @@ struct VideoTranscoderTests {
         transcoder.completeFrames()
         #expect(try transcoder.takeOutput(run: run).map(\.isKeyframe) == [true, false, false, false])
 
-        transcoder.invalidateSessionForTesting()
+        transcoder.invalidateSessionForTesting(deadReplacements: deadReplacements)
         for tick in 4..<8 {
             try transcoder.encode(picture, ptsTicks: Int64(tick), durationTicks: 1, timeBase: timeBase,
                                   forceKeyframe: false, run: run, isCancelled: { false })

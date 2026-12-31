@@ -216,7 +216,7 @@ struct HDR10PlusMetadataScanTests {
         #expect(scan(Self.annexB(Self.sei(wrongVersion))))
     }
 
-    @Test("The complete ST2094 body must be present without extra bytes or nonzero padding")
+    @Test("The complete ST2094 body must be present without extra bytes, and its padding bits do not matter")
     func bodyLengthAndPadding() {
         for payload in [Self.t35(), Self.t35(windows: 3, grids: true, toneMapping: true)] {
             for cut in 0..<payload.count {
@@ -226,7 +226,14 @@ struct HDR10PlusMetadataScanTests {
         }
         var padding = Self.t35()
         padding[padding.count - 1] |= 1
-        #expect(!scan(Self.annexB(Self.sei(padding))))
+        #expect(scan(Self.annexB(Self.sei(padding))))
+        // The first message of a Profile A film whose five padding bits are 10000 (AE#1537).
+        let film: [UInt8] = [
+            0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04, 0x01, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x23, 0x64, 0x08, 0x00, 0x00, 0x28, 0x07, 0x9C, 0x50, 0x01, 0x90, 0xC8, 0x01, 0x95, 0x90, 0x01,
+            0xFA, 0x58, 0x02, 0x9A, 0xD0, 0x03, 0xF2, 0xF8, 0x05, 0x77, 0x18, 0x07, 0x90, 0x00, 0x10,
+        ]
+        #expect(scan(Self.annexB(Self.sei(film))))
         var noWindows = Self.t35()
         noWindows[7] &= 0x3F
         #expect(!scan(Self.annexB(Self.sei(noWindows))))

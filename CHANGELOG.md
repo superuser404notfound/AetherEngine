@@ -25,6 +25,12 @@ the public-API contract.
   begin with the same bytes, hold 512 KB or less and arrive within 10 s now count as well.
 - **`playbackPhase` no longer reads `.playing` after a live source could not be reopened (AE#1520, reported by
   @cmcpherson274).** Once the reopens are used up it reads `.stalled(reconnecting: false)` until a source delivers again.
+- **HDR10+ is found in two kinds of files it was missed in (AE#1537, reported by @maaaaaaanel).** In one the TrueHD starts
+  most of a second before the picture, and the checks at load stopped before they reached a picture. That affected
+  `convertsHDR10PlusToDolbyVision`, `preferHDR10PlusOverForcedDolbyVision` and the check of a wrong Dolby Vision record. In
+  the other the unused bits after the metadata are not zero, so the file was not recognised as HDR10+ at all.
+- **AirPlay transcoding survives an encoder the system takes away twice in a row (AE#1325).** The replacement can be dead
+  too while the system is still resetting. It is now made up to three times instead of once.
 
 ## [8.0.0] - 2026-12-31
 

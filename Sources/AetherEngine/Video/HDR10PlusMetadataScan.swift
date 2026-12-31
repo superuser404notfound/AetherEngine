@@ -293,10 +293,9 @@ enum HDR10PlusMetadataScan {
         let body = bytes + t35Header.count
         let bodySize = size - t35Header.count
         guard av_dynamic_hdr_plus_from_t35(metadata, body, bodySize) >= 0,
-              let bitCount = validatedBitCount(metadata.pointee),
-              (bitCount + 7) / 8 == bodySize else { return false }
-        let padding = bodySize * 8 - bitCount
-        return body[bodySize - 1] & UInt8((1 << padding) - 1) == 0
+              let bitCount = validatedBitCount(metadata.pointee) else { return false }
+        // The bits after the last field are not checked: one film pads them with 10000 (AE#1537).
+        return (bitCount + 7) / 8 == bodySize
     }
 
     /// One picture's HDR10+ values for the Dolby Vision conversion (`HDR10PlusDolbyVisionInjector`): its

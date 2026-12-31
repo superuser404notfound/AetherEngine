@@ -391,10 +391,14 @@ public enum DolbyVisionRecordAudit {
     /// neither ceiling can see the bytes go by.
     static let foreignPacketFuseMultiplier = 16
     static let walkByteBudget = 64 * 1024 * 1024
+    /// The least packets of any stream a head walk reads. TrueHD has 1200 packets a second, so sound that
+    /// starts 0.84 s before the picture puts 1000 of them ahead of the first video packet (AE#1537). This is
+    /// about seven seconds of it, and the byte budget still ends a walk through a file without pictures.
+    static let foreignPacketFloor = 8192
 
     static func walkExhausted(packetsRead: Int, bytesRead: Int, packetBudget: Int) -> Bool {
         let (fuse, overflow) = packetBudget.multipliedReportingOverflow(by: foreignPacketFuseMultiplier)
-        return packetsRead >= (overflow ? Int.max : fuse) || bytesRead >= walkByteBudget
+        return packetsRead >= (overflow ? Int.max : max(fuse, foreignPacketFloor)) || bytesRead >= walkByteBudget
     }
 
     /// The verdict for a source in one call, gate included: opens it, reads the record and the VUI, and

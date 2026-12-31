@@ -296,8 +296,10 @@ struct DolbyVisionRecordAuditTests {
 
     @Test("the RPU walk ends on foreign packets and bytes, not only on video packets")
     func walkIsBoundedByEveryPacket() {
-        #expect(!DolbyVisionRecordAudit.walkExhausted(packetsRead: 63, bytesRead: 0, packetBudget: 4))
-        #expect(DolbyVisionRecordAudit.walkExhausted(packetsRead: 64, bytesRead: 0, packetBudget: 4))
+        let floor = DolbyVisionRecordAudit.foreignPacketFloor
+        #expect(!DolbyVisionRecordAudit.walkExhausted(packetsRead: floor - 1, bytesRead: 0, packetBudget: 4))
+        #expect(DolbyVisionRecordAudit.walkExhausted(packetsRead: floor, bytesRead: 0, packetBudget: 4))
+        #expect(!DolbyVisionRecordAudit.walkExhausted(packetsRead: floor, bytesRead: 0, packetBudget: floor))
         #expect(DolbyVisionRecordAudit.walkExhausted(
             packetsRead: 1, bytesRead: DolbyVisionRecordAudit.walkByteBudget, packetBudget: 4))
         #expect(!DolbyVisionRecordAudit.walkExhausted(packetsRead: 1, bytesRead: 0, packetBudget: Int.max))

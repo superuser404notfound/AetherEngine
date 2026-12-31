@@ -215,8 +215,24 @@ enum HDR10PlusDolbyVisionPolicy {
 
     /// Video packets to look at. HDR10+ is per picture, so a carrying source answers on the first one.
     static let headVideoPacketBudget = 8
-    /// Packets of any stream, for a file whose head is all audio and subtitles.
-    static let headPacketFuse = 512
+    /// Packets of any stream, for a file whose sound starts before its picture (AE#1537).
+    static let headPacketFuse = DolbyVisionRecordAudit.foreignPacketFloor
+    /// Bytes of those packets. A peek holds what it looked at in memory until playback takes it.
+    static let headByteBudget = 32 * 1024 * 1024
+
+    /// Shows `inspect` the first video packets, up to `headVideoPacketBudget` of them, until it returns true.
+    private static func peekVideoHead(
+        _ demuxer: Demuxer, streamIndex: Int32, _ inspect: (UnsafeMutablePointer<AVPacket>) -> Bool
+    ) {
+        var videoPackets = 0
+        var bytes = 0
+        try? demuxer.peekPackets(maxPackets: headPacketFuse) { packet in
+            bytes += Int(max(packet.pointee.size, 0))
+            guard packet.pointee.stream_index == streamIndex else { return bytes >= headByteBudget }
+            videoPackets += 1
+            return inspect(packet) || videoPackets >= headVideoPacketBudget || bytes >= headByteBudget
+        }
+    }
 
     /// Whether the first video packets of the session's own probe demuxer carry HDR10+ this conversion can
     /// serve. Peeks, so playback gets the same packets next and nothing seeks. Blocking; call off the main
@@ -236,13 +252,10 @@ enum HDR10PlusDolbyVisionPolicy {
         }
         var found = false
         var carriesDolbyVision = false
-        var videoPackets = 0
-        try? demuxer.peekPackets(maxPackets: headPacketFuse) { packet in
-            guard packet.pointee.stream_index == videoStreamIndex else { return false }
-            videoPackets += 1
+        peekVideoHead(demuxer, streamIndex: videoStreamIndex) { packet in
             if carriesDolbyVisionUnits(packet, framing: framing) { carriesDolbyVision = true }
             found = found || HDR10PlusMetadataScan.packetCarriesHDR10Plus(packet, codecParameters: codecpar)
-            return carriesDolbyVision || found || videoPackets >= headVideoPacketBudget
+            return carriesDolbyVision || found
         }
         guard found, !carriesDolbyVision else { return false }
         let statics = staticMetadata(demuxer: demuxer, videoStreamIndex: videoStreamIndex, codecpar: codecpar)
@@ -276,15 +289,12 @@ enum HDR10PlusDolbyVisionPolicy {
         if !values.isComplete {
             let framing = A53SEIParser.nalFraming(
                 codec: .hevc, extradata: codecpar.pointee.extradata, size: Int(codecpar.pointee.extradata_size))
-            var videoPackets = 0
-            try? demuxer.peekPackets(maxPackets: headPacketFuse) { packet in
-                guard packet.pointee.stream_index == videoStreamIndex else { return false }
-                videoPackets += 1
+            peekVideoHead(demuxer, streamIndex: videoStreamIndex) { packet in
                 if let data = packet.pointee.data, packet.pointee.size > 0 {
                     values = values.filling(from: HDR10StaticMetadataSEI.scan(
                         data, size: Int(packet.pointee.size), codec: .hevc, framing: framing))
                 }
-                return values.isComplete || videoPackets >= headVideoPacketBudget
+                return values.isComplete
             }
         }
         var result = conversion(from: values)

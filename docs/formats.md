@@ -940,7 +940,7 @@ See [whole-probe limits and cancellation](api.md#whole-probe-limits-and-cancella
 
 `LoadOptions.convertsHDR10PlusToDolbyVision` plays an HDR10+ film as Dolby Vision. It is for a TV that has Dolby Vision and no HDR10+ (LG, Sony, most projectors). Such a TV ignores the HDR10+ and shows the film as plain HDR10, with one static grade from start to end. Off by default. Built by @stoleneggplant.
 
-**On a TV.** On an Apple TV 4K (A19, tvOS 27.3.1) with 4K SDR as its format and Match Dynamic Range on, a Philips 65OLED810/12 switches to Dolby Vision for an HDR10+ title. The picture looks right, also across scene changes, and by eye no different from the same title played as HDR10+ by the AIOStreams app for Android TV on the TV itself. This TV supports HDR10+ too; one without it has not been tried. The generated metadata is checked against dovi_tool.
+**On a TV.** On an Apple TV 4K (A19, tvOS 27.3.1) with 4K SDR as its format and Match Dynamic Range on, a Philips 65OLED810/12 switches to Dolby Vision for an HDR10+ title. The picture looks right, also across scene changes, and by eye no different from the same title played as HDR10+ by the AIOStreams app for Android TV on the TV itself. This TV supports HDR10+ too. An LG C3, which has Dolby Vision and no HDR10+, switches to Dolby Vision as well ([AE#1537](https://github.com/superuser404notfound/AetherEngine/issues/1537), reported by @maaaaaaanel). The generated metadata is checked against dovi_tool.
 
 **What the engine sends.** Dolby Vision Profile 8.1, on the same route as a film that has it on disc (`hvc1`, `dvvC`, `SUPPLEMENTAL-CODECS="dvh1.08.LL/db1p"`, Dolby Vision display criteria).
 
@@ -967,7 +967,7 @@ Level 1 is clamped for CM v4.0 as dovi_tool clamps it.
 
 - The display presents Dolby Vision.
 - The source is HEVC with PQ and has no Dolby Vision of its own, neither in the container nor in the first pictures.
-- One of the first eight video packets carries HDR10+. They are read on the load's own connection and then played.
+- One of the first eight video packets carries HDR10+. They are read on the load's own connection and then played. Sound that starts before the picture is read past, up to 8192 packets or 32 MB (about seven seconds of TrueHD).
 - The session is VOD on the native path.
 - `dolbyVisionHandling` is not `.baseLayerOnly` and `hdr10PlusHandling` is not `.strip`.
 

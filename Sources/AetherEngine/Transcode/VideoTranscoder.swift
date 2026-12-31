@@ -117,6 +117,8 @@ final class VideoTranscoder: @unchecked Sendable {
     // All guarded by `lock`.
     private var session: VTCompressionSession
     private var sessionRebuilds = 0
+    /// TEST-ONLY: how many of the next replacement sessions are invalidated as soon as they exist.
+    private var deadReplacementsForTesting = 0
     private var run: UInt64 = 0
     private var output: [EncodedFrame] = []
     private var framesInFlight = 0
@@ -199,7 +201,7 @@ final class VideoTranscoder: @unchecked Sendable {
         sessionReportedInvalid = false
         lock.unlock()
         if reportedInvalid {
-            guard let rebuilt = rebuildSession(replacing: session) else {
+            guard let rebuilt = rebuildSession(replacing: session, isCancelled: isCancelled) else {
                 lock.lock()
                 framesInFlight -= 1
                 failure = kVTInvalidSessionErr
@@ -240,9 +242,13 @@ final class VideoTranscoder: @unchecked Sendable {
             return refusedInline.end() ? kVTInvalidSessionErr : status
         }
         var status = submit(to: session, keyframe: keyframe)
-        if status == kVTInvalidSessionErr, let rebuilt = rebuildSession(replacing: session) {
+        var resubmits = 0
+        while status == kVTInvalidSessionErr, resubmits < Self.maxRebuildAttempts,
+              let rebuilt = rebuildSession(replacing: session, isCancelled: isCancelled) {
             // The frames the dead session held are gone, so this one starts the stream again.
+            session = rebuilt
             status = submit(to: rebuilt, keyframe: true)
+            resubmits += 1
         }
         if status != noErr {
             // The handler does not run for a frame the encoder never took.
@@ -259,7 +265,11 @@ final class VideoTranscoder: @unchecked Sendable {
     /// it resets. The route outlives that: a new session with the same configuration, accepted only
     /// when it produces the record `init.mp4` already carries. nil when it cannot be rebuilt, when it
     /// produces another record, or after `invalidate()`.
-    private func rebuildSession(replacing dead: VTCompressionSession) -> VTCompressionSession? {
+    ///
+    /// A replacement can be dead as well while the system is still resetting, so a failed one is made
+    /// again after a short wait.
+    private func rebuildSession(replacing dead: VTCompressionSession,
+                                isCancelled: () -> Bool) -> VTCompressionSession? {
         lock.lock()
         if invalidated { lock.unlock(); return nil }
         if session !== dead {
@@ -269,9 +279,19 @@ final class VideoTranscoder: @unchecked Sendable {
             return current
         }
         lock.unlock()
-        guard let fresh = try? Self.makeSession(configuration) else { return nil }
-        guard let freshRecord = try? Self.primedConfigurationRecord(session: fresh, configuration: configuration),
-              freshRecord == record else {
+        var made: (session: VTCompressionSession, record: [UInt8])?
+        for attempt in 1...Self.maxRebuildAttempts {
+            if attempt > 1, !waitBeforeRebuild(isCancelled: isCancelled) { return nil }
+            do {
+                made = try makeReplacement()
+                break
+            } catch {
+                EngineLog.emit("[Transcode] a replacement encoder failed (attempt \(attempt) of "
+                               + "\(Self.maxRebuildAttempts)): \(error)", category: .session)
+            }
+        }
+        guard let (fresh, freshRecord) = made else { return nil }
+        guard freshRecord == record else {
             VTCompressionSessionInvalidate(fresh)
             EngineLog.emit("[Transcode] the encoder was invalidated and its replacement writes another "
                            + "configuration record; the session cannot go on", category: .session)
@@ -294,13 +314,46 @@ final class VideoTranscoder: @unchecked Sendable {
         return fresh
     }
 
+    private static let maxRebuildAttempts = 3
+    private static let rebuildRetryDelay: TimeInterval = 0.25
+
+    /// False once the transcoder was invalidated or the caller cancelled.
+    private func waitBeforeRebuild(isCancelled: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(Self.rebuildRetryDelay)
+        lock.lock()
+        defer { lock.unlock() }
+        while !invalidated, Date() < deadline {
+            if isCancelled() { return false }
+            lock.wait(until: min(deadline, Date().addingTimeInterval(0.05)))
+        }
+        return !invalidated
+    }
+
+    private func makeReplacement() throws -> (session: VTCompressionSession, record: [UInt8]) {
+        let fresh = try Self.makeSession(configuration)
+        lock.lock()
+        let deadOnArrival = deadReplacementsForTesting > 0
+        if deadOnArrival { deadReplacementsForTesting -= 1 }
+        lock.unlock()
+        if deadOnArrival { VTCompressionSessionInvalidate(fresh) }
+        do {
+            return (fresh, try Self.primedConfigurationRecord(session: fresh, configuration: configuration))
+        } catch {
+            VTCompressionSessionInvalidate(fresh)
+            throw error
+        }
+    }
+
     private var currentSession: VTCompressionSession {
         lock.lock(); defer { lock.unlock() }
         return session
     }
 
     /// TEST-ONLY: what the system does to a session under a suspended app.
-    func invalidateSessionForTesting() {
+    func invalidateSessionForTesting(deadReplacements: Int = 0) {
+        lock.lock()
+        deadReplacementsForTesting = deadReplacements
+        lock.unlock()
         VTCompressionSessionInvalidate(currentSession)
     }
 
