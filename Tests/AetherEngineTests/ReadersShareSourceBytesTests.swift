@@ -287,7 +287,7 @@ struct ReadersShareSourceBytesTests {
     }
 
     @Test("a restart inside delivered bytes fetches none of them")
-    func restartInsideDeliveredBytesFetchesNothing() throws {
+    func restartInsideDeliveredBytesFetchesNothing() async throws {
         let size = 32 * Self.mb
         let data = Self.blob(size)
         let origin = try #require(KeepAliveRangeOrigin(data: data))
@@ -298,6 +298,8 @@ struct ReadersShareSourceBytesTests {
         defer { pump.markClosed(); pump.close() }
         try pump.open()
         #expect(Self.read(pump, at: 0, count: 14 * Self.mb) == data.prefix(14 * Self.mb))
+        // The origin counts a chunk after sending it, so the reader can have the last one before the count does (AE#1325).
+        try await waitFor { origin.servedBytes(in: 0..<(14 * Self.mb)) >= 14 * Self.mb }
         let servedBefore = origin.servedBytes(in: 0..<(14 * Self.mb))
         // Back to a "keyframe" well below the window, as a producer restart re-anchors.
         #expect(Self.read(pump, at: Int64(3 * Self.mb), count: 11 * Self.mb) == data.subdata(in: (3 * Self.mb)..<(14 * Self.mb)))
