@@ -723,6 +723,10 @@ extension HLSVideoEngine {
                 "[HLSVideoEngine] AE#1126 revive before the first frame keeps the load's start position "
                 + "\(String(format: "%.2f", start))s (rendered position \(String(format: "%.2f", frozen))s)",
                 category: .session)
+            // `honouredStartSeconds` lives on the served `#EXTINF` axis that `start()` anchored on,
+            // so map it on the same axis rather than raw `Segment.startSeconds` (which drifts ahead
+            // of `#EXTINF` on 23.976 / 29.97 fps plans).
+            return (anchor, servedSegmentIndexForPlaylistTime(start))
         }
         return (anchor, segmentIndexForPlaylistTime(anchor))
     }
@@ -742,7 +746,7 @@ extension HLSVideoEngine {
     /// start position, a live session, or a sequential origin that can only be read from byte 0).
     var honouredStartSeconds: Double? {
         guard !isLiveSession, !sequentialOriginPinsProducerToZero,
-              let start = initialStartSeconds, start > 0 else { return nil }
+              let start = resolvedInitialStartSeconds ?? initialStartSeconds, start > 0 else { return nil }
         return start
     }
 

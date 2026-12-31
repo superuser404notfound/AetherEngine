@@ -1745,6 +1745,9 @@ extension AetherEngine {
         // #93 residual: hand the resume position to the session so the FIRST producer anchors at
         // the matching segment instead of producing seg0 into an immediate teardown.
         session.initialStartSeconds = startPosition
+        // A rebuild (an audio switch, a recovery) continues what is on screen and never moves it.
+        session.resumeSnapBackSeconds = loadedOptions.isLive || sessionPreservingReloadInFlight
+            ? nil : loadedOptions.resumeSnapBackSeconds
         if keepsMediaPlaylistRoute {
             session.keepsMediaPlaylistRoute = true
             EngineLog.emit(
@@ -1799,6 +1802,8 @@ extension AetherEngine {
         // kept so its subtitle renditions survive the trip (#227). Reverts on the reload when AirPlay ends.
         let served = airPlayAdjustedPlayback(url: playbackURL, session: session)
         playbackURL = served.url
+        // A resume the session snapped back to its segment keyframe mounts there.
+        let mountStartPosition = session.resolvedInitialStartSeconds ?? startPosition
         // Superseded while starting: stop and unwind before touching shared state.
         if loadGeneration != generation {
             session.stop(reason: .sourceChanged)
@@ -1869,8 +1874,8 @@ extension AetherEngine {
                     // playhead 304s, every .vtt served empty).
                     let readEOF = !loadedOptions.isLive
                     startNativeSubtitleReaders(url: url, stores: stores,
-                                               readToEOF: readEOF, startAtSeconds: startPosition ?? 0)
-                    EngineLog.emit("[AetherEngine] native subtitle eager readers started: stores=\(stores.count) readToEOF=\(readEOF) startAt=\(String(format: "%.1f", startPosition ?? 0))", category: .engine)
+                                               readToEOF: readEOF, startAtSeconds: mountStartPosition ?? 0)
+                    EngineLog.emit("[AetherEngine] native subtitle eager readers started: stores=\(stores.count) readToEOF=\(readEOF) startAt=\(String(format: "%.1f", mountStartPosition ?? 0))", category: .engine)
                 } else if tapArmed {
                     EngineLog.emit("[AetherEngine] pump tap active; eager readers skipped (lazy reader covers the select burst)", category: .engine)
                 }
@@ -2443,9 +2448,13 @@ extension AetherEngine {
         // their host's load the session is ready before the return and this checkpoint would arrive
         // behind one it must precede. The generation guard is what keeps a superseded loader from
         // writing into its successor's sequence.
-        if loadGeneration == generation { recordStartupCheckpoint(.sessionConstructed) }
+        if loadGeneration == generation {
+            recordStartupCheckpoint(.sessionConstructed)
+            // Keep rebuilds anchored to the snapped mount start instead of the raw request.
+            positionUnderReconstruction = mountStartPosition ?? 0
+        }
         host.load(url: playbackURL,
-                  startPosition: startPosition,
+                  startPosition: mountStartPosition,
                   perFrameHDR: true,
                   skipInitialSeek: LiveReloadPolicy.skipInitialSeek(isLive: isLive, isRejoin: liveRejoin),
                   defersLiveMountSeek: defersLiveMountSeek,

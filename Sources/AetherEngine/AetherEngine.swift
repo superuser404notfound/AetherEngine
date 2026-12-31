@@ -3542,6 +3542,9 @@ public final class AetherEngine: ObservableObject {
     /// the loads the engine later builds from these options (a title switch, the ingest reroute) take this.
     func setLoadedInverseTelecine(_ mode: InverseTelecineMode) { loadedOptions.inverseTelecine = mode }
 
+    /// Load-only option: keep a correction in `loadedOptions` for later loads without rebuilding.
+    func setLoadedResumeSnapBackSeconds(_ seconds: Double?) { loadedOptions.resumeSnapBackSeconds = seconds }
+
     /// AE#1157: the narrow write for a handling correction that keeps the session's route.
     func setLoadedDolbyVisionHandling(_ handling: DolbyVisionHandling) {
         setLive(\.dolbyVisionHandling, handling)
@@ -8077,6 +8080,7 @@ public final class AetherEngine: ObservableObject {
             throw HLSIngestError.demuxedAudioNotSupported
         }
 
+        var mountedStart = startPosition
         do {
             if useSoftwarePath {
                 // Side-audio merge is native-only; when the variant also carries muxed audio and
@@ -8285,6 +8289,8 @@ public final class AetherEngine: ObservableObject {
                         engineWritesHDRCriteria: options.engineWritesDisplayCriteria && effectiveFormat != .sdr,
                         panelRefusedHDRMaster: Self.panelRefusedHDRMaster)
                 )
+                // A resume the session snapped back to its segment keyframe starts, retries, and watches there.
+                mountedStart = nativeVideoSession?.resolvedInitialStartSeconds ?? startPosition
                 playbackBackend = .native
                 // Preserve source evidence for a later native-to-software recovery.
                 lastRequiresDeinterlaceWarmup = requiresDeinterlaceWarmup
@@ -8347,7 +8353,7 @@ public final class AetherEngine: ObservableObject {
                     if didSwitchPanel || airPlayServedMasterToReceiver, let session = nativeVideoSession,
                        session.servingMasterPlaylist, !options.isLive {
                         try await runStartupReadinessGate(
-                            session: session, position: startPosition ?? 0, gen: gen)
+                            session: session, position: mountedStart ?? 0, gen: gen)
                     } else {
                         nativeHost?.play()
                     }
@@ -8357,7 +8363,7 @@ public final class AetherEngine: ObservableObject {
                 // reports a rejection, so the gate above cannot see it. Watch the clock instead.
                 // Both also for a paused mount: the media watch (AE#1356) and the transcode watch
                 // (AE#1217 review) wait for play.
-                armAirPlayProgressWatchdog(gen: gen, position: startPosition ?? 0)
+                armAirPlayProgressWatchdog(gen: gen, position: mountedStart ?? 0)
                 armAirPlayTranscodeWatchdog(gen: gen)
                 // The receiver answer can change while a load runs (the host learns that this output
                 // is audio-only), and the recheck only acts on a settled session: ask again now, so a
@@ -8424,7 +8430,9 @@ public final class AetherEngine: ObservableObject {
         // Honor a saved subtitle-language preference on the first frame (#73). Runs only on the successful
         // video path (the audio-only branch returns earlier and renders no subtitles); a no-op when the
         // preference list is empty, no track matches, or the host already activated one.
-        applyPreferredSubtitleSelection(startAnchor: startPosition, sourceDuration: sourceProbe?.durationSeconds)
+        applyPreferredSubtitleSelection(
+            startAnchor: mountedStart,
+            sourceDuration: sourceProbe?.durationSeconds)
         // #214 follow-up: opt-in JOC confirmation runs behind the session, never in front of the first frame.
         startAtmosConfirmation()
         // AE#1129: the Matroska attachments the open passed over, fetched once the first frame is up.
