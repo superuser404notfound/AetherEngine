@@ -316,7 +316,11 @@ struct PerFrameBenchmark {
             if let times = try? stage.process(frame) { steps.append(times) } else { failures += 1 }
         }
         func median(_ key: KeyPath<FrameUpscaler.StageTimes, Double>) -> Double {
-            let sorted = steps.map { $0[keyPath: key] }.sorted()
+            // A loop, not `map`: Xcode 26.6 takes `key` in that closure for a possible data race and fails a
+            // Release build (AE#1507).
+            var sorted: [Double] = []
+            for times in steps { sorted.append(times[keyPath: key]) }
+            sorted.sort()
             return sorted.isEmpty ? 0 : sorted[sorted.count / 2] * 1000
         }
         var note = Self.describe(stage.plan)
