@@ -36,9 +36,12 @@ final class LiveReplayPacketReader: @unchecked Sendable {
     private let announcedClockRestarts: () -> Int
     private var videoRestarts = AnnouncedRestarts()
     private var audioRestarts = AnnouncedRestarts()
-    /// An announced restart whose clock goes on (an ad break) excuses no later step back. Longer than what the
-    /// reader can hold between the announcement and the packets behind it.
-    private static let announcementHoldsForSeconds = 60.0
+    /// An announced restart whose clock goes on (an ad break) excuses no later step back. It expires once this much
+    /// source clock has passed and more was read than the ingest can queue in front of the announced segment. The
+    /// queue is bounded by bytes, so on a low bitrate it holds more than this many seconds.
+    static let announcementHoldsForSeconds = 60.0
+    private let ingestQueueBytes: Int
+    private var readBytes = 0
 
     /// The announcements one stream has met. The ingest counts a restart when it queues the segment, so several can
     /// be known before the first step back is read. Each step spends one, and picture and sound step at different
@@ -47,13 +50,16 @@ final class LiveReplayPacketReader: @unchecked Sendable {
         private(set) var spent = 0
         private var noticed = 0
         private var sinceSeconds = 0.0
+        private var sinceBytes = 0
         var isPending: Bool { spent < noticed }
 
-        mutating func note(_ count: Int, at seconds: Double) {
+        mutating func note(_ count: Int, at seconds: Double, readBytes: Int, queueBytes: Int) {
             if count != noticed {
                 noticed = count
                 sinceSeconds = seconds
-            } else if isPending, seconds - sinceSeconds > LiveReplayPacketReader.announcementHoldsForSeconds {
+                sinceBytes = readBytes
+            } else if isPending, seconds - sinceSeconds > LiveReplayPacketReader.announcementHoldsForSeconds,
+                      readBytes - sinceBytes > queueBytes {
                 spent = noticed
             }
         }
@@ -74,12 +80,14 @@ final class LiveReplayPacketReader: @unchecked Sendable {
     /// `reconnectedAt` says when the source's connection was last replaced.
     init(videoIndex: Int32, audioIndex: Int32, videoTimeBase: Double, audioTimeBase: Double,
          reconnectedAt: @escaping () -> Date? = { nil }, context: LiveReplayContext? = nil,
-         announcedClockRestarts: @escaping () -> Int = { 0 }) {
+         announcedClockRestarts: @escaping () -> Int = { 0 },
+         ingestQueueBytes: Int = HLSLiveIngestReader.maximumQueuedBytes) {
         self.videoIndex = videoIndex
         self.audioIndex = audioIndex
         self.videoTimeBase = videoTimeBase
         self.audioTimeBase = audioTimeBase
         self.announcedClockRestarts = announcedClockRestarts
+        self.ingestQueueBytes = ingestQueueBytes
         self.reconnectedAt = reconnectedAt
         self.context = context
         let main = videoIndex >= 0 ? videoIndex : audioIndex
@@ -176,6 +184,7 @@ final class LiveReplayPacketReader: @unchecked Sendable {
                 reset()
                 return nil
             }
+            readBytes += max(0, Int(packet.pointee.size))
             let index = packet.pointee.stream_index
             let stream: LivePacketReplayGuard.Stream? = index == videoIndex ? .video
                 : (index == audioIndex ? .audio : nil)
@@ -280,7 +289,7 @@ final class LiveReplayPacketReader: @unchecked Sendable {
         let frontier = stream == .video ? videoFrontier : audioFrontier
         var restarts = stream == .video ? videoRestarts : audioRestarts
         defer { if stream == .video { videoRestarts = restarts } else { audioRestarts = restarts } }
-        restarts.note(announcedClockRestarts(), at: seconds)
+        restarts.note(announcedClockRestarts(), at: seconds, readBytes: readBytes, queueBytes: ingestQueueBytes)
         guard restarts.isPending, !guardState.isDroppingReplay, frontier != Int64.min,
               (Double(frontier) - Double(dts)) * timeBase >= HLSSegmentProducer.discontinuityBackwardThresholdSeconds
         else { return false }

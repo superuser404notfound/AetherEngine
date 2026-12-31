@@ -98,7 +98,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
 
     private let role: Role
     private let allowsCompanionAudio: Bool
-    private let fifo = ByteFIFO(capacity: 16 * 1024 * 1024)
+    static let maximumQueuedBytes = 16 * 1024 * 1024
+    private let fifo = ByteFIFO(capacity: maximumQueuedBytes)
     /// Wider than the VOD reader's 2 MB: a live window with hours of DVR at short segments is a
     /// legitimately long playlist, and this one is refetched every few seconds rather than once.
     static let maximumPlaylistBytes = 8 * 1024 * 1024

@@ -102,9 +102,21 @@ struct LiveReplayPacketReaderTests {
         let input = packets(0..<1000) + packets(900..<1100)
         var delivered = 0
         let continuing = LiveReplayPacketReader(videoIndex: 0, audioIndex: 1, videoTimeBase: 0.1, audioTimeBase: 0.1,
-                                                announcedClockRestarts: { delivered > 200 ? 1 : 0 })
+                                                announcedClockRestarts: { delivered > 200 ? 1 : 0 }, ingestQueueBytes: 1000)
         let output = try read(input, reader: continuing) { delivered = $0 }
         #expect(output.map(\.time) == packets(0..<1100).map(\.time))
+    }
+
+    @Test("on a low bitrate the queue holds more than 60 s, and the announcement outlives them")
+    func announcementOutlivesALongQueue() throws {
+        let round = packets(0..<1000)
+        let input = round + round
+        var delivered = 0
+        let looped = LiveReplayPacketReader(videoIndex: 0, audioIndex: 1, videoTimeBase: 0.1, audioTimeBase: 0.1,
+                                            announcedClockRestarts: { delivered > 200 ? 1 : 0 }, ingestQueueBytes: 2000)
+        let output = try read(input, reader: looped) { delivered = $0 }
+        #expect(output.map(\.time) == input.map(\.time))
+        #expect(output.map(\.stream) == input.map(\.stream))
     }
 
     @Test("a final duplicate PES released after paired verification is still removed")
