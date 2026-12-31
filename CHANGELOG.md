@@ -25,6 +25,11 @@ the public-API contract.
 
 ### Fixed
 
+- **A seek to the start lands after a playlist has ended under the player.** When an `EVENT` playlist gains its `EXT-X-ENDLIST`
+  during playback, AVPlayer can be left with a seekable range collapsed onto the end, and it then refuses every seek to exactly
+  zero while later positions still land. The title played on to its end and stood there. Such a refusal is now asked again once,
+  at 0.05 s.
+
 - **The first 1080i picture no longer waits for the GPU deinterlacer to compile (AE#1493, found by @classicjazz).** Since 8.0.0
   the warm-up ran on a small picture, which leaves out `strict_still` and its Metal pipelines. The first 1080i graph then made
   them on the decoder thread, 56 ms on an A15 and 66 ms on an A19. The warm-up picture is above SD now.
