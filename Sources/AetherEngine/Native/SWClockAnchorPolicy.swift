@@ -61,6 +61,29 @@ enum SWClockAnchorPolicy {
         return sourceOriginSeconds
     }
 
+    /// The session zero a load predicts from its source's origin, and the source time a start from the
+    /// beginning anchors the clock on.
+    ///
+    /// The tolerance keeps the small lead-in of an ordinary file. A source that is read by playlist time
+    /// (`TimeSeekableIOReader`) has none: its first segment starts at zero whatever its timestamps say, and
+    /// ffmpeg starts an MPEG-TS at 1.4 s. Inside the tolerance that origin was taken for lead-in: a
+    /// growing recording opened on a still picture without sound for those 1.4 s, and every position,
+    /// a seek to the start among them, was published 1.4 s late.
+    static func loadZero(sourceOriginSeconds: Double,
+                         isReadByPlaylistTime: Bool) -> (sessionZero: Double, coldStartAnchor: Double) {
+        let zero = resumeSessionZero(sourceOriginSeconds: sourceOriginSeconds,
+                                     toleranceSeconds: isReadByPlaylistTime ? 0 : toleranceSeconds)
+        return (zero, isReadByPlaylistTime ? zero : 0)
+    }
+
+    /// The session zero that stands once the demux loop has anchored the clock on the first sample.
+    ///
+    /// On playlist time the zero of the load is the playlist's own and stays: a first sample far past the
+    /// origin is a hole at the head, and the position says so. Everywhere else the resolved zero counts.
+    static func zeroAfterAnchoring(loadZero: Double, resolvedZero: Double, isReadByPlaylistTime: Bool) -> Double {
+        isReadByPlaylistTime && loadZero > 0 ? loadZero : resolvedZero
+    }
+
     /// Converts a session-axis position into the source axis.
     ///
     /// The host publishes positions session-relative (`raw - sessionZero`), but the
