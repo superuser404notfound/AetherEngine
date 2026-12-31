@@ -32,18 +32,30 @@ struct LiveAlternateFolds {
     /// and for one a reconnect stepped back alone: the replay guard does not look at kept tracks.
     /// A packet across a jump the others have not reached keeps the track's own fold.
     mutating func offsetSeconds(for stream: Int32, rawSeconds: Double, playing: LiveTimelineFold) -> Double {
+        guard playing.hasObserved else { return 0 }
         var fold = folds[stream] ?? LiveTimelineFold(foldsShortForwardJumps: true)
         fold.ignoresShortBackwardSteps = ignoresShortBackwardSteps
         defer { folds[stream] = fold }
-        fold.observe(.audio, rawSeconds: rawSeconds)
+        if !fold.hasObserved, !playing.hasObservedVideo {
+            fold.alignFirstAudio(to: playing, rawSeconds: rawSeconds)
+        } else {
+            fold.alignVideoOrigin(to: playing)
+            fold.alignVideoClockShiftIfSameTimeline(to: playing)
+            fold.observe(.audio, rawSeconds: rawSeconds)
+        }
         let own = fold.offsetSeconds(for: .audio)
         if fold.isPastShortJumps(.audio, rawSeconds: rawSeconds),
-           let shared = playing.offsetOnSharedClock(rawSeconds: rawSeconds) {
-            if own != shared { fold.seat(.audio, onOffset: shared) }
-            return shared
+           let seat = playing.sharedClockSeat(rawSeconds: rawSeconds) {
+            if fold.currentSeat(for: .audio) != seat { fold.seat(.audio, on: seat) }
+            fold.syncVideo(from: playing)
+            return seat.totalOffset
         }
         let played = playing.offsetSeconds(for: .audio)
         return abs(own - played) < LiveTimelineFold.adoptToleranceSeconds ? played : own
+    }
+
+    func alignedRawSeconds(for stream: Int32, rawSeconds: Double) -> Double {
+        folds[stream]?.alignedRawSeconds(for: .audio, rawSeconds: rawSeconds) ?? rawSeconds
     }
 
     /// `playing` leaves the kept tracks and `outgoing` joins them, with the fold it was played on. `fold` goes on
@@ -52,6 +64,9 @@ struct LiveAlternateFolds {
     mutating func swap(playing: Int32, outgoing: Int32, fold: inout LiveTimelineFold) {
         let incoming = folds.removeValue(forKey: playing)
         folds[outgoing] = fold
-        if let incoming { fold.takeAudio(from: incoming) }
+        if var incoming {
+            incoming.alignVideoClockShiftIfSameTimeline(to: fold)
+            fold.takeAudio(from: incoming)
+        }
     }
 }

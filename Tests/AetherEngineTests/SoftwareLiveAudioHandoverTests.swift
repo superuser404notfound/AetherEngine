@@ -76,6 +76,30 @@ struct SoftwareLiveAudioHandoverTests {
         #expect(answer(presence, at: 3.1) == .standIn(streams: [2], program: 1))
     }
 
+    @Test("chosen audio stays present after a real +100 s video clock step when clocks opened 364.5 s apart")
+    func chosenAudioStaysPresentAfterRealStepWhenClocksOpenedApart() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        let presence = LiveAudioPresence()
+        for i in 0..<250 {
+            let t = Double(i) * 0.04
+            let step = t >= 5.0 ? 100.0 : 0.0
+            let vRaw = 2_700.0 + t + step
+            let aRaw = 2_335.5 + t + step
+            if let seam = fold.observe(.video, rawSeconds: vRaw),
+               seam.stream == .video, !seam.takenBack, !seam.isInitialAlignment,
+               abs(seam.deltaSeconds) >= LiveTimelineFold.thresholdSeconds {
+                presence.videoClockStepped(by: seam.deltaSeconds, atSeconds: seam.rawSeconds - seam.offsetSeconds)
+            }
+            fold.observe(.audio, rawSeconds: aRaw)
+            let vAligned = fold.alignedRawSeconds(for: .video, rawSeconds: vRaw)
+            let aAligned = fold.alignedRawSeconds(for: .audio, rawSeconds: aRaw)
+            presence.video(atSeconds: vRaw - fold.offsetSeconds(for: .video), raw: vAligned)
+            presence.audio(1, raw: aAligned)
+            presence.audio(2, raw: vAligned)
+        }
+        #expect(answer(presence, at: 2_709.0, chosen: 1) == .chosen)
+    }
+
     @Test("a stream that comes back in the middle of a program takes over there")
     func returnWithoutAStep() {
         let read = presence(until: 180, steps: [120], chosen: { $0 < 120 || $0 > 140 })

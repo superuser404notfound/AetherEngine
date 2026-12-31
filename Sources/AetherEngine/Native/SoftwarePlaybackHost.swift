@@ -4547,7 +4547,8 @@ final class SoftwarePlaybackHost {
                     alternateFolds.observeVideo(rawSeconds: Double(packet.pointee.pts) * tbSec)
                 }
                 if tbSec > 0, let seam = timelineFold.observe(foldStream, rawSeconds: Double(packet.pointee.pts) * tbSec) {
-                    if seam.stream == .video, !seam.takenBack, abs(seam.deltaSeconds) >= LiveTimelineFold.thresholdSeconds {
+                    if seam.stream == .video, !seam.takenBack, !seam.isInitialAlignment,
+                       abs(seam.deltaSeconds) >= LiveTimelineFold.thresholdSeconds {
                         audioPresence?.videoClockStepped(by: seam.deltaSeconds, atSeconds: seam.rawSeconds - seam.offsetSeconds)
                         onAudioProgram()
                     }
@@ -4563,13 +4564,23 @@ final class SoftwarePlaybackHost {
                 recordingFoldAxis?.note(offset: timelineFold.offsetSeconds(for: videoStreamIndex >= 0 ? .video : .audio),
                                         rawSeconds: Double(packet.pointee.pts) * tbSec)
             }
-            // Before the packet is folded: the raw time tells which side of a clock step it is on.
+            // Do not anchor or store alternate audio packets before video (or the playing track in audio-only sessions)
+            // has anchored the timeline.
+            let awaitingAnchor = videoStreamIndex >= 0 ? !timelineFold.hasObservedVideo : !timelineFold.hasObserved
+            if alternateAudioTb != nil, awaitingAnchor {
+                av_packet_unref(packet)
+                av_packet_free_safe(packet)
+                return true
+            }
+            // Before the packet is folded: the aligned raw time tells which side of a clock step it is on.
             if let audioPresence, packet.pointee.pts != Int64.min {
                 if streamIdx == videoStreamIndex {
                     let raw = Double(packet.pointee.pts) * videoTimeBaseSeconds
-                    audioPresence.video(atSeconds: raw - timelineFold.offsetSeconds(for: .video), raw: raw)
-                } else if streamIdx == audioStreamIndex || alternateAudioTb != nil {
-                    audioPresence.audio(streamIdx, raw: Double(packet.pointee.pts) * (alternateAudioTb ?? audioTimeBaseSeconds))
+                    audioPresence.video(atSeconds: raw - timelineFold.offsetSeconds(for: .video),
+                                        raw: timelineFold.alignedRawSeconds(for: .video, rawSeconds: raw))
+                } else if streamIdx == audioStreamIndex {
+                    let raw = Double(packet.pointee.pts) * audioTimeBaseSeconds
+                    audioPresence.audio(streamIdx, raw: timelineFold.alignedRawSeconds(for: .audio, rawSeconds: raw))
                 }
             }
             let discontinuityOffsetSec: Double
@@ -4577,6 +4588,7 @@ final class SoftwarePlaybackHost {
                 let rawSeconds = Double(packet.pointee.pts) * tbSec
                 discontinuityOffsetSec = alternateFolds.offsetSeconds(
                     for: streamIdx, rawSeconds: rawSeconds, playing: timelineFold)
+                audioPresence?.audio(streamIdx, raw: alternateFolds.alignedRawSeconds(for: streamIdx, rawSeconds: rawSeconds))
                 let before = storedTrackOffsets.updateValue(discontinuityOffsetSec, forKey: streamIdx) ?? 0
                 if abs(discontinuityOffsetSec - before) >= LiveTimelineFold.adoptToleranceSeconds,
                    loggedSeamCount < LiveTimelineFold.loggedSeamCap {
@@ -6073,15 +6085,27 @@ final class SoftwarePlaybackHost {
                 alternateFolds.ignoresShortBackwardSteps = timelineFold.ignoresShortBackwardSteps
             }
             if streamIdx != audioStreamIndex, let tbSec = alternateAudioStreams[streamIdx] {
+                let awaitingAnchor = videoStreamIndex >= 0 ? !timelineFold.hasObservedVideo : !timelineFold.hasObserved
+                if foldTimeline, awaitingAnchor {
+                    av_packet_unref(packet)
+                    av_packet_free_safe(packet)
+                    return true
+                }
                 let ticks = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
                 if ticks != Int64.min, tbSec > 0 {
+                    let rawSeconds = Double(ticks) * tbSec
                     let offset = foldTimeline
-                        ? alternateFolds.offsetSeconds(for: streamIdx, rawSeconds: Double(ticks) * tbSec,
+                        ? alternateFolds.offsetSeconds(for: streamIdx, rawSeconds: rawSeconds,
                                                        playing: timelineFold)
                         : 0
-                    soundBacklog.keep(packet, stream: streamIdx, seconds: Double(ticks) * tbSec - offset,
+                    soundBacklog.keep(packet, stream: streamIdx, seconds: rawSeconds - offset,
                                       offsetTicks: SourceTimestampBounds.roundedTicks(offset / tbSec))
-                    if isLive { audioPresence?.audio(streamIdx, raw: Double(ticks) * tbSec) }
+                    if isLive {
+                        let presenceRaw = foldTimeline
+                            ? alternateFolds.alignedRawSeconds(for: streamIdx, rawSeconds: rawSeconds)
+                            : rawSeconds
+                        audioPresence?.audio(streamIdx, raw: presenceRaw)
+                    }
                 }
                 av_packet_unref(packet)
                 av_packet_free_safe(packet)
@@ -6101,7 +6125,7 @@ final class SoftwarePlaybackHost {
                     alternateFolds.observeVideo(rawSeconds: Double(packet.pointee.pts) * tbSec)
                 }
                 if tbSec > 0, let seam = timelineFold.observe(foldStream, rawSeconds: Double(packet.pointee.pts) * tbSec) {
-                    if seam.stream == .video, !seam.takenBack, isLive,
+                    if seam.stream == .video, !seam.takenBack, !seam.isInitialAlignment, isLive,
                        abs(seam.deltaSeconds) >= LiveTimelineFold.thresholdSeconds {
                         audioPresence?.videoClockStepped(by: seam.deltaSeconds, atSeconds: seam.rawSeconds - seam.offsetSeconds)
                         onAudioProgram()
@@ -6128,13 +6152,15 @@ final class SoftwarePlaybackHost {
             }
             let discontinuityOffsetSec = timelineFold.offsetSeconds(for: foldStream)
 
-            // Before the packet is folded: the raw time tells which side of a clock step it is on.
+            // Before the packet is folded: the aligned raw time tells which side of a clock step it is on.
             if isLive, let audioPresence, packet.pointee.pts != Int64.min {
                 if streamIdx == videoStreamIndex {
                     let raw = Double(packet.pointee.pts) * videoTimeBaseSeconds
-                    audioPresence.video(atSeconds: raw - discontinuityOffsetSec, raw: raw)
+                    audioPresence.video(atSeconds: raw - discontinuityOffsetSec,
+                                        raw: timelineFold.alignedRawSeconds(for: .video, rawSeconds: raw))
                 } else if streamIdx == audioStreamIndex {
-                    audioPresence.audio(streamIdx, raw: Double(packet.pointee.pts) * audioTimeBaseSeconds)
+                    let raw = Double(packet.pointee.pts) * audioTimeBaseSeconds
+                    audioPresence.audio(streamIdx, raw: timelineFold.alignedRawSeconds(for: .audio, rawSeconds: raw))
                 }
             }
 

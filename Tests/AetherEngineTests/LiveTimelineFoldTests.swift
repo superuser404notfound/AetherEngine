@@ -4,7 +4,7 @@ import Testing
 /// AE#1053: the software fold finds each stream's seams on that stream's own timestamps. The read
 /// orders below are the shape of an MPEG-TS splice, where the two streams cross a seam at different
 /// bytes, so a packet of one stream is read between the other stream's seam and its own.
-@Suite("Live timeline fold per stream")
+@Suite("Live timeline fold per stream", .timeLimit(.minutes(3)))
 struct LiveTimelineFoldTests {
 
     private struct Packet {
@@ -206,6 +206,22 @@ struct LiveTimelineFoldTests {
         #expect(back.seam.stream == .video)
         #expect(back.seam.offsetSeconds == 0)
         #expect(back.raw < 10 + LiveTimelineFold.lossEvidenceSeconds + 0.1)
+    }
+
+    @Test("a loss in one stream is still taken back when the clocks started apart", arguments: [364.5, -95_079.2])
+    func lossIsTakenBackAfterClocksStartedApart(apart: Double) throws {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var seams: [(raw: Double, seam: LiveTimelineFold.Seam)] = []
+        for packet in Self.readOrder(until: 20) {
+            let raw = packet.stream == .video ? packet.raw + (packet.raw >= 10 ? 3 : 0) : packet.raw + apart
+            if let seam = fold.observe(packet.stream, rawSeconds: raw) { seams.append((packet.raw, seam)) }
+        }
+        // The first seam is the start itself, where the second stream is lined up with the first.
+        #expect(seams.map(\.seam.takenBack) == [false, false, true])
+        let back = try #require(seams.last)
+        #expect(back.seam.stream == .video)
+        #expect(back.raw < 10 + LiveTimelineFold.alignedLossEvidenceSeconds + 0.1)
+        #expect(fold.offsetSeconds(for: .video) == 0)
     }
 
     @Test("a later gap in one stream does not undo a short fold both streams made",
@@ -609,5 +625,503 @@ struct LiveTimelineFoldTests {
         #expect(abs(raw - fold.offsetSeconds(for: .audio) - 10.12) < 0.1)
         fold.observe(videoFirst ? .audio : .video, rawSeconds: 90_000.08)
         #expect(fold.offsetSeconds(for: .audio) == fold.offsetSeconds(for: .video))
+    }
+
+    /// Device trace of a live panel: the picture opened at 2700.445 s, and the sound, 364.5 s behind it,
+    /// was read as a wrapped 97779.649 s. The rewind window spanned 95000 s and evicted what was on screen.
+    @Test("streams whose clocks are far apart from the first packet start together",
+          arguments: [95_079.204, -364.5, 12], [LiveTimelineFold.Stream.video, .audio])
+    func clocksApartFromTheStart(apart: Double, first: LiveTimelineFold.Stream) {
+        let packets = Self.readOrder(until: 20, audioLagSeconds: first == .video ? 0.1 : -0.1).map {
+            Packet(stream: $0.stream, raw: $0.raw + 2700 + ($0.stream == .audio ? apart : 0))
+        }
+        #expect(packets.first?.stream == first)
+        let result = Self.fold(packets)
+        #expect(result.seams.count == 1)
+        #expect(Self.largestStep(result.video) < 0.1)
+        #expect(Self.largestStep(result.audio) < 0.1)
+        #expect(abs(result.video[0] - result.audio[0]) < 0.2)
+        #expect(abs(result.video.last! - result.audio.last!) < 0.3)
+    }
+
+    @Test("an ordinary start offset between the streams is left alone")
+    func smallStartOffsetIsKept() {
+        let packets = Self.readOrder(until: 20).map {
+            Packet(stream: $0.stream, raw: $0.raw + ($0.stream == .audio ? 1.5 : 0))
+        }
+        let result = Self.fold(packets)
+        #expect(result.seams.isEmpty)
+        #expect(abs(result.audio[0] - 1.5) < 0.001)
+    }
+
+    @Test("a splice after clocks that started apart still holds each stream continuous")
+    func spliceAfterClocksStartedApart() {
+        let packets = Self.readOrder(until: 20).enumerated().map { _, packet in
+            Packet(stream: packet.stream,
+                   raw: packet.raw + (packet.stream == .audio ? 364.5 : 0) + (packet.raw >= 10 ? 5000 : 0))
+        }
+        let result = Self.fold(packets)
+        #expect(Self.largestStep(result.video) < 0.1)
+        #expect(Self.largestStep(result.audio) < 0.1)
+        #expect(abs(result.video.last! - result.audio.last!) < 0.3)
+    }
+
+    /// The live reader folds short jumps too, so both streams are compared on every packet.
+    @Test("a short jump in both streams keeps sound and picture together after clocks that started apart",
+          arguments: [364.5, -364.5, 95_079.2, -95_079.2], [-1.5, -0.4, 0, 0.4, 1.5])
+    func shortJumpAfterClocksStartedApart(apart: Double, audioLag: Double) throws {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var last: [LiveTimelineFold.Stream: (position: Double, folded: Double)] = [:]
+        var worstStep = 0.0
+        var seams: [LiveTimelineFold.Seam] = []
+        for packet in Self.readOrder(until: 60, audioLagSeconds: audioLag) {
+            let raw = packet.raw + (packet.stream == .audio ? apart : 0) + (packet.raw >= 20 ? 7 : 0)
+            if let seam = fold.observe(packet.stream, rawSeconds: raw) { seams.append(seam) }
+            let folded = raw - fold.offsetSeconds(for: packet.stream)
+            if let before = last[packet.stream] { worstStep = max(worstStep, abs(folded - before.folded)) }
+            last[packet.stream] = (packet.raw, folded)
+        }
+        #expect(worstStep < 0.1)
+        let video = try #require(last[.video]), audio = try #require(last[.audio])
+        // Packets read together start together, so the streams differ by the lag they were read with at most.
+        #expect(abs((video.folded - video.position) - (audio.folded - audio.position)) < abs(audioLag) + 0.1)
+        // Seams are reported on each stream's own raw clock.
+        #expect(seams.dropFirst().allSatisfy { abs($0.deltaSeconds - 7) < 0.2 })
+    }
+
+    @Test("clocks one 33-bit wrap apart keep the offset the source gave them", arguments: [1.0, -1])
+    func wrapApartKeepsTheRealOffset(direction: Double) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        let wrap = LiveTimelineFold.wrapSeconds * direction
+        fold.observe(.video, rawSeconds: 100_000)
+        fold.observe(.audio, rawSeconds: 100_000 + wrap + 0.6)
+        #expect(abs(100_000 + wrap + 0.6 - fold.offsetSeconds(for: .audio) - 100_000.6) < 0.001)
+    }
+
+    @Test("a short jump stays folded with no take-back when clocks started apart and one stream leads by 1.5 s",
+          arguments: [364.5, -364.5], [-1.5, 1.5])
+    func shortJumpStaysFoldedWithinAlignedLossBudget(apart: Double, audioLag: Double) throws {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var seams: [LiveTimelineFold.Seam] = []
+        var baseline: [LiveTimelineFold.Stream: Double] = [:]
+        for packet in Self.readOrder(until: 40, audioLagSeconds: audioLag) {
+            let raw = packet.raw + (packet.stream == .audio ? apart : 0) + (packet.raw >= 20 ? 7 : 0)
+            if let seam = fold.observe(packet.stream, rawSeconds: raw) { seams.append(seam) }
+            if packet.raw < 20 { baseline[packet.stream] = fold.offsetSeconds(for: packet.stream) }
+        }
+        // First seam aligns the second stream at open; the next two fold and adopt the shared 7 s jump.
+        #expect(seams.allSatisfy { !$0.takenBack })
+        let adopted = seams.dropFirst().filter(\.adopted)
+        #expect(adopted.count == 1)
+        let videoDelta = fold.offsetSeconds(for: .video) - (try #require(baseline[.video]))
+        let audioDelta = fold.offsetSeconds(for: .audio) - (try #require(baseline[.audio]))
+        #expect(abs(videoDelta - 7) < 0.1)
+        #expect(abs(audioDelta - 7) < 0.1)
+        #expect(abs(videoDelta - audioDelta) < 0.001)
+    }
+
+    @Test("a loss in either stream alone is taken back after the aligned budget when clocks started apart",
+          arguments: [LiveTimelineFold.Stream.video, .audio], [364.5, -364.5])
+    func lossInEitherStreamTakenBackAfterAlignedBudget(stream: LiveTimelineFold.Stream, apart: Double) throws {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var seams: [(raw: Double, seam: LiveTimelineFold.Seam)] = []
+        let startShift = stream == .audio ? apart : 0
+        for packet in Self.readOrder(until: 20) {
+            let jump = packet.stream == stream && packet.raw >= 10 ? 3.0 : 0.0
+            let raw = packet.raw + (packet.stream == .audio ? apart : 0) + jump
+            if let seam = fold.observe(packet.stream, rawSeconds: raw) { seams.append((packet.raw, seam)) }
+        }
+        #expect(seams.map(\.seam.takenBack) == [false, false, true])
+        let back = try #require(seams.last)
+        #expect(back.seam.stream == stream)
+        #expect(back.seam.offsetSeconds == startShift)
+        #expect(back.raw >= 10 + LiveTimelineFold.alignedLossEvidenceSeconds - 0.1)
+        #expect(back.raw < 10 + LiveTimelineFold.alignedLossEvidenceSeconds + 0.1)
+        #expect(fold.offsetSeconds(for: stream) == startShift)
+    }
+
+    @Test("non-finite timestamps are ignored without corrupting offsets or subsequent packets")
+    func nonFiniteTimestampsIgnored() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for bad in [Double.nan, .infinity, -.infinity] {
+            #expect(fold.observe(.video, rawSeconds: bad) == nil)
+            #expect(fold.observe(.audio, rawSeconds: bad) == nil)
+        }
+        #expect(fold.offsetSeconds(for: .video) == 0)
+        #expect(fold.offsetSeconds(for: .audio) == 0)
+
+        for i in 0..<20 {
+            let t = 10 + Double(i) * 0.04
+            #expect(fold.observe(.video, rawSeconds: t) == nil)
+            #expect(fold.observe(.audio, rawSeconds: t) == nil)
+        }
+        for bad in [Double.nan, .infinity, -.infinity] {
+            #expect(fold.observe(.video, rawSeconds: bad) == nil)
+            #expect(fold.observe(.audio, rawSeconds: bad) == nil)
+        }
+        #expect(fold.observe(.video, rawSeconds: 10.8) == nil)
+        #expect(fold.observe(.audio, rawSeconds: 10.8) == nil)
+        #expect(fold.offsetSeconds(for: .video) == 0)
+        #expect(fold.offsetSeconds(for: .audio) == 0)
+    }
+
+    // MARK: - Clocks starting apart and shared-clock alignment
+
+    @Test("startAudioAgain when audio opened first keeps returning audio aligned with video",
+          arguments: [2335.5, 2700.1])
+    func startAudioAgainWhenVideoCarriesClockShift(returningAudio: Double) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        // Audio opens first at 2335.5; video opens at 2700.0 so video carries clockShift = +364.5.
+        fold.observe(.audio, rawSeconds: 2335.5)
+        fold.observe(.video, rawSeconds: 2700.0)
+        #expect(fold.offsetSeconds(for: .audio) == 0)
+        #expect(abs(fold.offsetSeconds(for: .video) - 364.5) < 0.001)
+
+        fold.startAudioAgain()
+        fold.observe(.audio, rawSeconds: returningAudio)
+
+        let foldedVideo = 2700.0 - fold.offsetSeconds(for: .video)
+        let foldedAudio = returningAudio - fold.offsetSeconds(for: .audio)
+        let expectedAudio = returningAudio < 2500 ? 2335.5 : 2335.6
+        #expect(abs(foldedVideo - 2335.5) < 0.001)
+        #expect(abs(foldedAudio - expectedAudio) < 0.001)
+    }
+
+    @Test("startAudioAgain when audio opened first across a 33-bit wrap preserves real offset",
+          arguments: [false, true])
+    func startAudioAgainWithWrapOnVideo(returningWrapped: Bool) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        let wrap = LiveTimelineFold.wrapSeconds
+        fold.observe(.audio, rawSeconds: 100_000.0)
+        fold.observe(.video, rawSeconds: 100_000.0 + wrap + 0.6)
+        fold.startAudioAgain()
+
+        let returning = returningWrapped ? (100_000.2 + wrap) : 100_000.2
+        fold.observe(.audio, rawSeconds: returning)
+        let foldedAudio = returning - fold.offsetSeconds(for: .audio)
+        #expect(abs(foldedAudio - 100_000.2) < 0.001)
+    }
+
+    @Test("seat subtracts clockShift instead of double-counting it")
+    func seatSubtractsClockShift() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        fold.observe(.video, rawSeconds: 2700.0)
+        fold.observe(.audio, rawSeconds: 2335.9)
+        #expect(abs(fold.offsetSeconds(for: .audio) - (-364.1)) < 0.001)
+
+        fold.seat(.audio, on: LiveTimelineFold.SharedClockSeat(offset: 0, clockShift: -364.5))
+        #expect(abs(fold.offsetSeconds(for: .audio) - (-364.5)) < 0.001)
+        #expect(abs(fold.alignedRawSeconds(for: .audio, rawSeconds: 2335.9) - 2700.4) < 0.001)
+    }
+
+    @Test("a splice onto a single shared raw clock after clocks opened apart adopts the other stream's clock",
+          arguments: [LiveTimelineFold.Stream.video, .audio])
+    func spliceOntoSharedRawClockAfterOpeningApart(first: LiveTimelineFold.Stream) throws {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var t = 0.0
+        while t < 10.0 {
+            let video = 2700.0 + t
+            let audio = 2335.5 + t
+            if first == .video {
+                fold.observe(.video, rawSeconds: video)
+                if t < 9.0 { fold.observe(.audio, rawSeconds: audio) }
+            } else {
+                if t < 9.0 { fold.observe(.audio, rawSeconds: audio) }
+                fold.observe(.video, rawSeconds: video)
+            }
+            t += 0.02
+        }
+        // Both streams splice onto one shared raw clock starting at 100.0, with audio entering 2 s late.
+        var audioSeam: LiveTimelineFold.Seam?
+        t = 0.0
+        while t < 5.0 {
+            let raw = 100.0 + t
+            fold.observe(.video, rawSeconds: raw)
+            if t >= 2.0, let seam = fold.observe(.audio, rawSeconds: raw) {
+                audioSeam = seam
+            }
+            t += 0.02
+        }
+        let seam = try #require(audioSeam)
+        #expect(seam.adopted)
+        #expect(abs(seam.previousSeconds - 2344.5) < 0.1)
+        #expect(abs(seam.rawSeconds - 102.0) < 0.001)
+        #expect(abs(fold.offsetSeconds(for: .audio) - fold.offsetSeconds(for: .video)) < 0.001)
+        let foldedVideo = 104.98 - fold.offsetSeconds(for: .video)
+        let foldedAudio = 104.98 - fold.offsetSeconds(for: .audio)
+        #expect(abs(foldedVideo - foldedAudio) < 0.001)
+    }
+
+    @Test("initial alignment seam is marked and does not flush decoders, while mid-stream jumps are not",
+          arguments: [LiveTimelineFold.Stream.video, .audio])
+    func initialAlignmentSeamFlag(first: LiveTimelineFold.Stream) throws {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        fold.observe(first, rawSeconds: 2335.5)
+        let second: LiveTimelineFold.Stream = first == .video ? .audio : .video
+        let initialSeam = fold.observe(second, rawSeconds: 2700.0)
+        let initial = try #require(initialSeam)
+        #expect(initial.isInitialAlignment)
+        #expect(!initial.flushesDecoders(lastDamagedVideoSeconds: -.infinity))
+
+        // Real mid-stream jumps are not initial alignments.
+        let realJumpSeam = fold.observe(first, rawSeconds: 2800.0)
+        let realJump = try #require(realJumpSeam)
+        #expect(!realJump.isInitialAlignment)
+        if first == .video {
+            #expect(realJump.flushesDecoders(lastDamagedVideoSeconds: -.infinity))
+        }
+    }
+
+    @Test("shared +12 s stall with audio demuxed first when clocks started 12 s apart does not false-adopt via rawSameClock")
+    func sharedTwelveSecondStallWithAudioFirstDoesNotFalseAdopt() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var t = 0.0
+        while t < 10.0 {
+            fold.observe(.video, rawSeconds: 2700.0 + t)
+            fold.observe(.audio, rawSeconds: 2688.0 + t)
+            t += 0.02
+        }
+        // Shared +12 s stall, with audio demuxed first: audio raw 2710.0 lands right on pre-stall video raw 2710.0.
+        let audioSeam = fold.observe(.audio, rawSeconds: 2688.0 + 10.0 + 12.0)
+        #expect(audioSeam?.adopted == false)
+        #expect(abs((2710.0 - fold.offsetSeconds(for: .audio)) - 2710.0) < 0.1)
+
+        var lastVideoFolded = 0.0
+        var lastAudioFolded = 0.0
+        while t < 20.0 {
+            let jump = t >= 15.0 ? 17.0 : 12.0
+            let vRaw = 2700.0 + t + jump
+            let aRaw = 2688.0 + t + jump
+            fold.observe(.audio, rawSeconds: aRaw)
+            fold.observe(.video, rawSeconds: vRaw)
+            lastVideoFolded = vRaw - fold.offsetSeconds(for: .video)
+            lastAudioFolded = aRaw - fold.offsetSeconds(for: .audio)
+            t += 0.02
+        }
+        #expect(abs(lastVideoFolded - 2719.98) < 0.1)
+        #expect(abs(lastAudioFolded - 2719.98) < 0.1)
+        #expect(abs(lastVideoFolded - lastAudioFolded) < 0.1)
+    }
+
+    @Test("a lone single-stream jump landing near the other stream's pre-seam raw clock does not adopt")
+    func loneJumpNearOtherUnshiftedRawDoesNotAdopt() throws {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var t = 0.0
+        while t < 10.0 {
+            fold.observe(.video, rawSeconds: 2700.0 + t)
+            fold.observe(.audio, rawSeconds: 2335.5 + t)
+            t += 0.02
+        }
+        // Video has NOT jumped (video.raw ≈ 2710.0). Audio jumps alone to 2707.1 (2.9 s from video.raw).
+        let seamOpt = fold.observe(.audio, rawSeconds: 2707.1)
+        let seam = try #require(seamOpt)
+        #expect(!seam.adopted)
+        #expect(abs((2707.1 - fold.offsetSeconds(for: .audio)) - 2710.0) < 0.1)
+    }
+
+    @Test("lossEvidence returns to 1 s symmetrically after audio-first splice onto a shared raw clock")
+    func symmetricLossEvidenceAfterSharedRawClockSplice() throws {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var t = 0.0
+        while t < 10.0 {
+            fold.observe(.audio, rawSeconds: 2335.5 + t)
+            fold.observe(.video, rawSeconds: 2700.0 + t)
+            t += 0.02
+        }
+        // Splice onto a shared raw clock starting at 100.0.
+        t = 0.0
+        while t < 5.0 {
+            let raw = 100.0 + t
+            fold.observe(.video, rawSeconds: raw)
+            if t >= 2.0 { fold.observe(.audio, rawSeconds: raw) }
+            t += 0.02
+        }
+        // Lone +3 s loss in video alone must be taken back within lossEvidenceSeconds (1 s), not 2 s.
+        var takeBackAt: Double?
+        while t < 10.0 {
+            let vRaw = 100.0 + t + (t >= 6.0 ? 3.0 : 0.0)
+            let aRaw = 100.0 + t
+            if let seam = fold.observe(.video, rawSeconds: vRaw), seam.takenBack { takeBackAt = t }
+            if let seam = fold.observe(.audio, rawSeconds: aRaw), seam.takenBack { takeBackAt = t }
+            t += 0.02
+        }
+        let resolved = try #require(takeBackAt)
+        #expect(resolved < 6.0 + LiveTimelineFold.lossEvidenceSeconds + 0.1)
+    }
+
+    @Test("coarsely interleaved 12 s fMP4 segments stay in sync instead of pulling audio to the end of the segment",
+          arguments: [false, true], [LiveTimelineFold.Stream.video, .audio])
+    func coarselyInterleavedSegmentsStayInSync(foldsShort: Bool, first: LiveTimelineFold.Stream) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: foldsShort)
+        var seams: [LiveTimelineFold.Seam] = []
+        var videoFolded: [Double] = []
+        var audioFolded: [Double] = []
+        let second: LiveTimelineFold.Stream = first == .video ? .audio : .video
+        for segment in 0..<2 {
+            let base = Double(segment) * 12.0
+            for i in 0..<300 {
+                let raw = base + Double(i) * 0.04
+                if let seam = fold.observe(first, rawSeconds: raw) { seams.append(seam) }
+                let folded = raw - fold.offsetSeconds(for: first)
+                if first == .video { videoFolded.append(folded) } else { audioFolded.append(folded) }
+            }
+            for i in 0..<375 {
+                let raw = base + Double(i) * 0.032
+                if let seam = fold.observe(second, rawSeconds: raw) { seams.append(seam) }
+                let folded = raw - fold.offsetSeconds(for: second)
+                if second == .video { videoFolded.append(folded) } else { audioFolded.append(folded) }
+            }
+        }
+        #expect(seams.isEmpty)
+        #expect(fold.offsetSeconds(for: .video) == 0)
+        #expect(fold.offsetSeconds(for: .audio) == 0)
+        #expect(abs(videoFolded[0] - audioFolded[0]) < 0.05)
+        #expect(abs(videoFolded.last! - audioFolded.last!) < 0.05)
+    }
+
+    @Test("coarsely interleaved 12 s fMP4 with B-frame reordering at segment start stays in sync")
+    func coarselyInterleavedWithBFramesStaysInSync() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var seams: [LiveTimelineFold.Seam] = []
+        // Decode order: anchor before B-frames across a 12 s segment (0.00..11.96).
+        for group in 0..<75 {
+            let base = Double(group) * 0.16
+            for frame in [2, 0, 1, 3] {
+                let raw = base + Double(frame) * 0.04
+                if let seam = fold.observe(.video, rawSeconds: raw) { seams.append(seam) }
+            }
+        }
+        for i in 0..<375 {
+            let raw = Double(i) * 0.032
+            if let seam = fold.observe(.audio, rawSeconds: raw) { seams.append(seam) }
+        }
+        #expect(seams.isEmpty)
+        #expect(fold.offsetSeconds(for: .video) == 0)
+        #expect(fold.offsetSeconds(for: .audio) == 0)
+    }
+
+    @Test("initial alignment fires only when the second stream opens at least 10 s outside the first stream's range since its last seam")
+    func initialAlignmentRespectsRangeBoundaryAndWrap() throws {
+        func foldAfter12sSegment(firstAudio: Double) -> (LiveTimelineFold, LiveTimelineFold.Seam?) {
+            var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+            for i in 0..<300 { fold.observe(.video, rawSeconds: Double(i) * 0.04) }
+            let seam = fold.observe(.audio, rawSeconds: firstAudio)
+            return (fold, seam)
+        }
+        // Within 10 s of [0.00, 11.96]: no alignment.
+        for raw in [-9.99, 0.0, 6.0, 11.96, 21.95] {
+            let (fold, seam) = foldAfter12sSegment(firstAudio: raw)
+            #expect(seam == nil)
+            #expect(fold.offsetSeconds(for: .audio) == 0)
+        }
+        // 10 s or more outside [0.00, 11.96]: aligns.
+        for raw in [-10.0, 21.96, 2_700.0] {
+            let (fold, seam) = foldAfter12sSegment(firstAudio: raw)
+            let aligned = try #require(seam)
+            #expect(aligned.isInitialAlignment)
+            #expect(abs((raw - fold.offsetSeconds(for: .audio)) - 11.96) < 0.001)
+        }
+        // One 33-bit wrap above segment start (0.00): removes only the wrap, keeping 0.00 in sync with 0.00..11.96.
+        let wrappedStart = LiveTimelineFold.wrapSeconds
+        let (wrappedFold, wrappedSeam) = foldAfter12sSegment(firstAudio: wrappedStart)
+        #expect(wrappedSeam?.isInitialAlignment == true)
+        #expect(abs((wrappedStart - wrappedFold.offsetSeconds(for: .audio)) - 0.0) < 0.001)
+    }
+
+    @Test("a seam resets the range used for initial alignment of a late-opening second stream")
+    func seamResetsInitialAlignmentRange() throws {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for i in 0..<300 { fold.observe(.video, rawSeconds: Double(i) * 0.04) }
+        // Video splices onto 900.0 and runs a 12 s segment (900.00..911.96).
+        for i in 0..<300 { fold.observe(.video, rawSeconds: 900.0 + Double(i) * 0.04) }
+        let videoOffset = fold.offsetSeconds(for: .video)
+
+        // Audio opening at 900.00 is inside the post-seam range [900.00, 911.96]: joins video's offset without shifting.
+        var inRange = fold
+        #expect(inRange.observe(.audio, rawSeconds: 900.0) == nil)
+        #expect(inRange.offsetSeconds(for: .audio) == videoOffset)
+
+        // Audio opening at 0.00 is outside the post-seam range [900.00, 911.96]: aligns instead of using the pre-seam range.
+        var stale = fold
+        let staleSeam = stale.observe(.audio, rawSeconds: 0.0)
+        let seam = try #require(staleSeam)
+        #expect(seam.isInitialAlignment)
+        #expect(abs((0.0 - stale.offsetSeconds(for: .audio)) - (911.96 - videoOffset)) < 0.01)
+    }
+
+    @Test("startAudioAgain preserves a clock shift already established when returning audio moves within 10 s of video's range",
+          arguments: [LiveTimelineFold.Stream.video, .audio])
+    func startAudioAgainPreservesClockShiftWithinRange(first: LiveTimelineFold.Stream) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        // Video opens at 2700 s and audio at 2688 s (12 s apart), then both advance 3 s to the first keyframe.
+        for i in 0..<75 {
+            let t = Double(i) * 0.04
+            if first == .video {
+                fold.observe(.video, rawSeconds: 2_700.0 + t)
+                fold.observe(.audio, rawSeconds: 2_688.0 + t)
+            } else {
+                fold.observe(.audio, rawSeconds: 2_688.0 + t)
+                fold.observe(.video, rawSeconds: 2_700.0 + t)
+            }
+        }
+        fold.observe(.video, rawSeconds: 2_703.0)
+        fold.startAudioAgain()
+
+        // Returning audio at 2691 s is only 9 s outside video's [2700, 2703] range, but still on its own clock.
+        let seam = fold.observe(.audio, rawSeconds: 2_691.0)
+        #expect(seam == nil)
+        let foldedVideo = 2_703.0 - fold.offsetSeconds(for: .video)
+        let foldedAudio = 2_691.0 - fold.offsetSeconds(for: .audio)
+        #expect(abs(foldedAudio - foldedVideo) < 0.001)
+        #expect(abs(fold.alignedRawSeconds(for: .audio, rawSeconds: 2_691.0)
+                    - fold.alignedRawSeconds(for: .video, rawSeconds: 2_703.0)) < 0.001)
+        if first == .video {
+            #expect(abs(fold.offsetSeconds(for: .audio) - (-12.0)) < 0.001)
+        } else {
+            #expect(abs(fold.offsetSeconds(for: .audio) - 0.0) < 0.001)
+            #expect(abs(fold.offsetSeconds(for: .video) - 12.0) < 0.001)
+        }
+    }
+
+    @Test("startAudioAgain falls back to the range test when returning audio moves 10 s or more or video crosses a seam")
+    func startAudioAgainFallsBackWhenAudioJumpsOrVideoSeams() throws {
+        // 1. Audio jumps onto video's raw clock (>= 10 s from remembered audio time 2690.96).
+        var audioJumped = LiveTimelineFold(foldsShortForwardJumps: true)
+        for i in 0..<75 {
+            let t = Double(i) * 0.04
+            audioJumped.observe(.audio, rawSeconds: 2_688.0 + t)
+            audioJumped.observe(.video, rawSeconds: 2_700.0 + t)
+        }
+        audioJumped.observe(.video, rawSeconds: 2_703.0)
+        audioJumped.startAudioAgain()
+        // Returning audio at 2703.0 is 12.04 s from remembered 2690.96 -> falls through and joins video's +12 shift.
+        audioJumped.observe(.audio, rawSeconds: 2_703.0)
+        let foldedVideo = 2_703.0 - audioJumped.offsetSeconds(for: .video)
+        let foldedAudio = 2_703.0 - audioJumped.offsetSeconds(for: .audio)
+        #expect(abs(foldedAudio - foldedVideo) < 0.001)
+
+        // 2. Video crosses a large seam after startAudioAgain before audio returns.
+        var videoSeamed = LiveTimelineFold(foldsShortForwardJumps: true)
+        for i in 0..<75 {
+            let t = Double(i) * 0.04
+            videoSeamed.observe(.video, rawSeconds: 2_700.0 + t)
+            videoSeamed.observe(.audio, rawSeconds: 2_688.0 + t)
+        }
+        videoSeamed.startAudioAgain()
+        videoSeamed.observe(.video, rawSeconds: 9_000.0)
+        let seamOpt = videoSeamed.observe(.audio, rawSeconds: 2_691.0)
+        let seam = try #require(seamOpt)
+        #expect(seam.isInitialAlignment)
+        #expect(abs((2_691.0 - videoSeamed.offsetSeconds(for: .audio))
+                    - (9_000.0 - videoSeamed.offsetSeconds(for: .video))) < 0.01)
+
+        // 3. Audio dropped before video ever opened does not suppress initial alignment when video later opens far away.
+        var beforeVideo = LiveTimelineFold(foldsShortForwardJumps: true)
+        beforeVideo.observe(.audio, rawSeconds: 2_335.5)
+        beforeVideo.startAudioAgain()
+        beforeVideo.observe(.video, rawSeconds: 2_700.0)
+        let preVideoSeam = beforeVideo.observe(.audio, rawSeconds: 2_335.9)
+        #expect(preVideoSeam?.isInitialAlignment == true)
+        #expect(abs((2_335.9 - beforeVideo.offsetSeconds(for: .audio)) - 2_700.0) < 0.001)
     }
 }

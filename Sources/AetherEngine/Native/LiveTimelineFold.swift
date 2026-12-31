@@ -44,6 +44,8 @@ struct LiveTimelineFold: Sendable {
         let adopted: Bool
         /// A short fold was undone because the gap was loss in `stream` alone. The decoders saw no jump here.
         var takenBack = false
+        /// The second stream's first packet was lined up with the first stream's clock. Not a clock step.
+        var isInitialAlignment = false
         var deltaSeconds: Double { rawSeconds - previousSeconds }
 
         /// Whether the decoders are flushed at this seam, given the time of the last damaged video packet
@@ -56,7 +58,7 @@ struct LiveTimelineFold: Sendable {
         /// where only the clock stepped. A short step back loses nothing unless the demuxer marked a packet
         /// just before it.
         func flushesDecoders(lastDamagedVideoSeconds: Double) -> Bool {
-            guard stream == .video, !takenBack else { return false }
+            guard stream == .video, !takenBack, !isInitialAlignment else { return false }
             return deltaSeconds > 0 || abs(deltaSeconds) >= LiveTimelineFold.thresholdSeconds
                 || previousSeconds - lastDamagedVideoSeconds < LiveTimelineFold.damageWindowSeconds
         }
@@ -87,6 +89,9 @@ struct LiveTimelineFold: Sendable {
     /// How far past the jump's starting point the other stream plays on without a jump before a short fold
     /// counts as loss.
     static let lossEvidenceSeconds = 1.0
+    /// The same for streams whose clocks started apart. Lining them up at the start hides how far ahead of the
+    /// other one stream is read, so the other can play on by that much and still make the jump.
+    static let alignedLossEvidenceSeconds = 2.0
     /// A stream whose packets lie this far apart or more (a radio channel's still picture) opens no short fold
     /// of its own. It takes over the other stream's.
     static let denseIntervalSeconds = 1.0
@@ -102,23 +107,37 @@ struct LiveTimelineFold: Sendable {
 
     /// A short fold, kept so it can be undone.
     private struct ShortFold {
-        let jumpedFrom: Double
-        let resumedAt: Double
-        let offsetBefore: Double
+        var jumpedFrom: Double
+        var resumedAt: Double
+        var offsetBefore: Double
         /// Where the other stream stood when this one jumped.
-        let otherRawAtSeam: Double
+        var otherRawAtSeam: Double
         /// How far apart the stream's packets lay before the jump.
         let spacing: Double
         /// The other stream has not made the jump yet.
         var provisional: Bool
         var isForward: Bool { resumedAt >= jumpedFrom }
+        mutating func realign(by delta: Double, includingOther: Bool = true) {
+            jumpedFrom -= delta
+            resumedAt -= delta
+            offsetBefore -= delta
+            if includingOther { otherRawAtSeam -= delta }
+        }
     }
 
     private struct Track {
         var previousRaw = Double.nan
+        /// The raw timestamp range seen since this stream's last seam (in the same shifted frame as `previousRaw`).
+        /// Keeps coarsely interleaved streams (such as a 12 s fMP4 segment whose video all arrives before audio)
+        /// from treating the second stream's opening timestamp as a different clock.
+        var minRawSinceSeam = Double.nan
+        var maxRawSinceSeam = Double.nan
         var interval = 0.0
         private var earlierInterval = 0.0
         var offset = 0.0
+        /// How far this stream's clock stood from the other one's when it started, taken off every raw time
+        /// before the two are compared. 0 when they opened on one clock.
+        var clockShift = 0.0
         var short: ShortFold?
         /// The usual distance between two packets: a gap is in `interval` once, so the smaller of the last two.
         var spacing: Double { earlierInterval > 0 ? min(earlierInterval, interval) : interval }
@@ -126,19 +145,50 @@ struct LiveTimelineFold: Sendable {
             earlierInterval = interval
             interval = delta
         }
+        mutating func recordRaw(_ raw: Double, resetRange: Bool = false) {
+            previousRaw = raw
+            if resetRange || minRawSinceSeam.isNaN {
+                minRawSinceSeam = raw
+                maxRawSinceSeam = raw
+            } else {
+                minRawSinceSeam = min(minRawSinceSeam, raw)
+                maxRawSinceSeam = max(maxRawSinceSeam, raw)
+            }
+        }
+        mutating func realign(by delta: Double, includingOther: Bool = true) {
+            clockShift += delta
+            offset -= delta
+            previousRaw -= delta
+            if !minRawSinceSeam.isNaN {
+                minRawSinceSeam -= delta
+                maxRawSinceSeam -= delta
+            }
+            short?.realign(by: delta, includingOther: includingOther)
+        }
         var pending: ShortFold? { short.flatMap { $0.provisional ? $0 : nil } }
         func isPastShortJump(at rawSeconds: Double) -> Bool {
             short.map { abs(rawSeconds - $0.resumedAt) >= LiveTimelineFold.thresholdSeconds } ?? true
         }
         /// A packet at `rawSeconds` of another stream reads next to this stream's newest one.
         func isOnClock(of rawSeconds: Double) -> Bool {
-            interval > 0 && spacing < LiveTimelineFold.denseIntervalSeconds && isPastShortJump(at: rawSeconds)
+            !previousRaw.isNaN && (interval == 0 || spacing < LiveTimelineFold.denseIntervalSeconds)
+                && isPastShortJump(at: rawSeconds)
                 && abs(rawSeconds - previousRaw) < LiveTimelineFold.sharedClockSeconds
         }
     }
 
+    private struct RestartedAudio {
+        let clockShift: Double
+        let unshiftedPreviousRaw: Double
+        let videoOffset: Double
+        let videoClockShift: Double
+    }
+
     private var video = Track()
     private var audio = Track()
+    /// Remembered audio shift across `startAudioAgain()` when both streams had already been observed,
+    /// so returning audio that has advanced within `thresholdSeconds` of video's opening range keeps its clock.
+    private var restartedAudio: RestartedAudio?
 
     /// Seams logged per session. A chunked archive seams every minute or two and each seam now logs
     /// once per stream, so the cap keeps a pathological source from flooding the log.
@@ -161,40 +211,177 @@ struct LiveTimelineFold: Sendable {
             + (number == loggedSeamCap ? " [further seams unlogged]" : "")
     }
 
-    func offsetSeconds(for stream: Stream) -> Double {
-        stream == .video ? video.offset : audio.offset
+    /// Whether at least one video or audio packet has been observed.
+    var hasObserved: Bool { !video.previousRaw.isNaN || !audio.previousRaw.isNaN }
+    /// Whether at least one video packet has been observed.
+    var hasObservedVideo: Bool { !video.previousRaw.isNaN }
+
+    struct SharedClockSeat: Equatable, Sendable {
+        let offset: Double
+        let clockShift: Double
+        var totalOffset: Double { offset + clockShift }
     }
 
-    /// The offset of the stream a kept track's packet at `rawSeconds` reads next to, the picture first
-    /// (`LiveAlternateFolds`). One program stamps every stream from one clock, so that offset is the packet's
-    /// too. Nil when neither stream is that close: the kept track is across a jump they have not reached,
-    /// or behind one. Nil too around a short jump, which the kept track has to make itself.
+    func offsetSeconds(for stream: Stream) -> Double {
+        let track = stream == .video ? video : audio
+        return track.offset + track.clockShift
+    }
+
+    /// The packet's timestamp shifted onto the aligned raw clock (with initial `clockShift` removed).
+    /// Program clock steps keep their exact magnitude while any initial inter-stream clock offset is gone.
+    func alignedRawSeconds(for stream: Stream, rawSeconds: Double) -> Double {
+        let track = stream == .video ? video : audio
+        return rawSeconds - track.clockShift
+    }
+
+    /// The stream's current decomposed `(offset, clockShift)` seat.
+    func currentSeat(for stream: Stream) -> SharedClockSeat {
+        let track = stream == .video ? video : audio
+        return SharedClockSeat(offset: track.offset, clockShift: track.clockShift)
+    }
+
+    private static func distanceOutside(_ rawSeconds: Double, lo: Double, hi: Double) -> Double {
+        rawSeconds < lo ? lo - rawSeconds : (rawSeconds > hi ? rawSeconds - hi : 0)
+    }
+
+    /// Returns the clock-shift delta when a stream's first packet lies `thresholdSeconds` or more outside
+    /// `other`'s raw range since its last seam (removing only a 33-bit wrap when shifting by one wrap lands
+    /// within `thresholdSeconds` of that range), or nil when no initial alignment is needed.
+    private static func initialAlignmentShift(for rawSeconds: Double, against other: Track) -> Double? {
+        let lo = other.minRawSinceSeam + other.clockShift
+        let hi = other.maxRawSinceSeam + other.clockShift
+        guard distanceOutside(rawSeconds, lo: lo, hi: hi) >= thresholdSeconds else { return nil }
+        if distanceOutside(rawSeconds - wrapSeconds, lo: lo, hi: hi) < thresholdSeconds {
+            return wrapSeconds
+        }
+        if distanceOutside(rawSeconds + wrapSeconds, lo: lo, hi: hi) < thresholdSeconds {
+            return -wrapSeconds
+        }
+        return rawSeconds - (other.previousRaw + other.clockShift)
+    }
+
+    /// Aligns this fold's first audio packet directly against `other.audio` when neither stream has seen video yet
+    /// (audio-only multi-track sessions, or a kept track arriving after playing audio and before video).
+    mutating func alignFirstAudio(to other: LiveTimelineFold, rawSeconds: Double) {
+        guard !hasObserved, !other.hasObservedVideo, !other.audio.previousRaw.isNaN, rawSeconds.isFinite else { return }
+        let deltaShift = Self.initialAlignmentShift(for: rawSeconds, against: other.audio) ?? 0
+        let shift = other.audio.clockShift + deltaShift
+        audio.clockShift = shift
+        audio.offset = other.audio.offset
+        audio.recordRaw(rawSeconds - shift, resetRange: true)
+        restartedAudio = nil
+    }
+
+    /// Copies `other.video`'s coordinate frame before this fold has observed any audio packet, so late-discovered
+    /// and post-jump alternate tracks share `playing`'s exact `clockShift`, `offset`, and `previousRaw`.
+    mutating func alignVideoOrigin(to other: LiveTimelineFold) {
+        guard audio.previousRaw.isNaN, !other.video.previousRaw.isNaN else { return }
+        video = other.video
+    }
+
+    /// When this fold's video already maps raw timestamps to the same folded timeline as `other.video`,
+    /// aligns `video.clockShift` to `other.video.clockShift` while keeping `offset + clockShift` invariant.
+    /// If `audio` already carries the same `clockShift` as `video`, it moves along with `video` so sound
+    /// and picture stay in one coordinate frame across a swap.
+    mutating func alignVideoClockShiftIfSameTimeline(to other: LiveTimelineFold) {
+        guard !video.previousRaw.isNaN, !other.video.previousRaw.isNaN,
+              video.clockShift != other.video.clockShift else { return }
+        let ownTotal = video.offset + video.clockShift
+        let otherTotal = other.video.offset + other.video.clockShift
+        let ownSettled = (video.pending?.offsetBefore ?? video.offset) + video.clockShift
+        let otherSettled = (other.video.pending?.offsetBefore ?? other.video.offset) + other.video.clockShift
+        guard abs(ownTotal - otherTotal) < Self.adoptToleranceSeconds
+                || abs(ownSettled - otherSettled) < Self.adoptToleranceSeconds else { return }
+        let delta = other.video.clockShift - video.clockShift
+        let moveAudio = !audio.previousRaw.isNaN && audio.clockShift == video.clockShift
+        video.realign(by: delta, includingOther: moveAudio)
+        if moveAudio {
+            audio.realign(by: delta, includingOther: true)
+        }
+    }
+
+    /// Copies `other.video` so a seated alternate fold shares `playing.video`'s coordinate frame.
+    /// While `other.video` holds an unconfirmed short fold, aligns `video.clockShift` (or seeds the
+    /// settled pre-jump frame when video has not been observed yet) without copying the provisional jump.
+    mutating func syncVideo(from other: LiveTimelineFold) {
+        guard !other.video.previousRaw.isNaN else { return }
+        if let pending = other.video.pending {
+            if video.previousRaw.isNaN {
+                var settled = other.video
+                settled.offset = pending.offsetBefore
+                settled.short = nil
+                video = settled
+            } else if video.clockShift != other.video.clockShift {
+                video.realign(by: other.video.clockShift - video.clockShift, includingOther: false)
+            }
+            return
+        }
+        if video.previousRaw.isNaN || video.offset != other.video.offset || video.clockShift != other.video.clockShift {
+            video = other.video
+        }
+    }
+
+    /// The decomposed offset and clock shift of the stream a kept track's packet at `rawSeconds` reads next to,
+    /// the picture first (`LiveAlternateFolds`). One program stamps every stream from one clock, so that seat is
+    /// the packet's too. Nil when neither stream is that close: the kept track is across a jump they have not
+    /// reached, or behind one. Nil too around a short jump, which the kept track has to make itself.
     ///
     /// libavformat corrects the 33-bit wrap per stream. A stream that first appears behind a clock restart is
     /// not lifted by 2^33 ticks the way the ones read before it are, so the same clock can read one wrap apart.
-    func offsetOnSharedClock(rawSeconds: Double) -> Double? {
+    func sharedClockSeat(rawSeconds: Double) -> SharedClockSeat? {
         for lift in [0, Self.wrapSeconds, -Self.wrapSeconds] {
-            for track in [video, audio] where track.isOnClock(of: rawSeconds + lift) { return track.offset - lift }
+            for track in [video, audio] where track.isOnClock(of: rawSeconds + lift - track.clockShift) {
+                return SharedClockSeat(offset: track.offset, clockShift: track.clockShift - lift)
+            }
         }
         return nil
     }
 
-    /// Puts `stream` on `offset`: a kept track that reads on the playing streams' clock again.
-    mutating func seat(_ stream: Stream, onOffset offset: Double) {
-        if stream == .video { video.offset = offset; video.short = nil } else { audio.offset = offset; audio.short = nil }
+    /// Puts `stream` on `seat`: a kept track that reads on the playing streams' clock again, keeping jump `offset`
+    /// and initial `clockShift` separate.
+    mutating func seat(_ stream: Stream, on seat: SharedClockSeat) {
+        var track = stream == .video ? video : audio
+        if !track.previousRaw.isNaN {
+            let shiftDelta = seat.clockShift - track.clockShift
+            let movedTimeline = track.offset != seat.offset
+            track.previousRaw -= shiftDelta
+            if movedTimeline || track.minRawSinceSeam.isNaN {
+                track.minRawSinceSeam = track.previousRaw
+                track.maxRawSinceSeam = track.previousRaw
+            } else {
+                track.minRawSinceSeam -= shiftDelta
+                track.maxRawSinceSeam -= shiftDelta
+            }
+        }
+        track.clockShift = seat.clockShift
+        track.offset = seat.offset
+        track.short = nil
+        if stream == .video { video = track } else {
+            audio = track
+            restartedAudio = nil
+        }
     }
 
     /// The playing track is now the one `other` followed. Within the tolerance `LiveAlternateFolds` hands a kept
     /// track the playing one's offset, so its packets were timed with that one.
     mutating func takeAudio(from other: LiveTimelineFold) {
-        let played = audio.offset
-        audio = other.audio
-        if abs(audio.offset - played) < Self.adoptToleranceSeconds { audio.offset = played }
+        let played = audio.offset + audio.clockShift
+        var incoming = other.audio
+        let shiftDelta = video.clockShift - other.video.clockShift
+        if shiftDelta != 0, !video.previousRaw.isNaN, !other.video.previousRaw.isNaN, !incoming.previousRaw.isNaN {
+            incoming.realign(by: shiftDelta)
+        }
+        audio = incoming
+        restartedAudio = nil
+        if abs((audio.offset + audio.clockShift) - played) < Self.adoptToleranceSeconds {
+            audio.offset = played - audio.clockShift
+        }
     }
 
     /// No short jump of `stream` is recent enough at `rawSeconds` for another stream to be still before it.
     func isPastShortJumps(_ stream: Stream, rawSeconds: Double) -> Bool {
-        (stream == .video ? video : audio).isPastShortJump(at: rawSeconds)
+        let track = stream == .video ? video : audio
+        return track.isPastShortJump(at: rawSeconds - track.clockShift)
     }
 
     /// Whether the audio sits on a short fold that the video has not confirmed. After a hole in the audio
@@ -211,17 +398,73 @@ struct LiveTimelineFold: Sendable {
     /// that one is forgotten.
     mutating func startAudioAgain() {
         guard audio.offset == video.offset || audio.pending != nil else { return }
+        if !audio.previousRaw.isNaN {
+            restartedAudio = video.previousRaw.isNaN ? nil : RestartedAudio(
+                clockShift: audio.clockShift,
+                unshiftedPreviousRaw: audio.previousRaw + audio.clockShift,
+                videoOffset: video.offset,
+                videoClockShift: video.clockShift)
+        }
         audio = Track()
     }
 
     /// Feeds one packet's raw presentation time (seconds) and returns the seam it opened, if any.
+    ///
+    /// Some providers' two clocks are minutes apart from the first packet, and FFmpeg reads the earlier one as
+    /// a 33-bit wrap a day later. Neither stream jumps, so there is no seam to find, and a window drawn from
+    /// both evicts everything the picture needs. Packets read together play together: the second stream starts
+    /// where the first has got to, and both run on the first one's clock from there.
     @discardableResult
     mutating func observe(_ stream: Stream, rawSeconds: Double) -> Seam? {
         guard rawSeconds.isFinite else { return nil }
         var track = stream == .video ? video : audio
+        let other = stream == .video ? audio : video
+        if track.previousRaw.isNaN, !other.previousRaw.isNaN {
+            if stream == .audio, let remembered = restartedAudio {
+                restartedAudio = nil
+                if video.offset == remembered.videoOffset,
+                   video.clockShift == remembered.videoClockShift,
+                   abs(rawSeconds - remembered.unshiftedPreviousRaw) < Self.thresholdSeconds {
+                    audio.clockShift = remembered.clockShift
+                    observeAligned(.audio, rawSeconds: rawSeconds - remembered.clockShift, unshiftedRaw: rawSeconds)
+                    return nil
+                }
+            }
+            if let deltaShift = Self.initialAlignmentShift(for: rawSeconds, against: other) {
+                let otherRaw = other.previousRaw + other.clockShift
+                let shift = other.clockShift + deltaShift
+                if stream == .video { video.clockShift = shift } else { audio.clockShift = shift }
+                observeAligned(stream, rawSeconds: rawSeconds - shift, unshiftedRaw: rawSeconds)
+                return Seam(stream: stream, previousSeconds: otherRaw, rawSeconds: rawSeconds,
+                            offsetSeconds: offsetSeconds(for: stream), adopted: false,
+                            isInitialAlignment: true)
+            }
+            if other.clockShift != 0 {
+                track.clockShift = other.clockShift
+                if stream == .video { video.clockShift = other.clockShift } else { audio.clockShift = other.clockShift }
+            }
+        }
+        let previousShifts = (video: video.clockShift, audio: audio.clockShift)
+        guard let seam = observeAligned(stream, rawSeconds: rawSeconds - track.clockShift, unshiftedRaw: rawSeconds) else {
+            return nil
+        }
+        // A fold taken back is reported by the stream that did not lose media.
+        let oldShift = seam.stream == .video ? previousShifts.video : previousShifts.audio
+        let newShift = seam.stream == .video ? video.clockShift : audio.clockShift
+        guard oldShift != 0 || newShift != 0 else { return seam }
+        return Seam(stream: seam.stream, previousSeconds: seam.previousSeconds + oldShift,
+                    rawSeconds: seam.rawSeconds + oldShift, offsetSeconds: seam.offsetSeconds + newShift,
+                    adopted: seam.adopted, takenBack: seam.takenBack, isInitialAlignment: seam.isInitialAlignment)
+    }
+
+    @discardableResult
+    private mutating func observeAligned(_ stream: Stream, rawSeconds: Double, unshiftedRaw: Double) -> Seam? {
+        var track = stream == .video ? video : audio
         var other = stream == .video ? audio : video
+        var previousRawToStore = rawSeconds
+        var resetRange = false
         defer {
-            track.previousRaw = rawSeconds
+            track.recordRaw(previousRawToStore, resetRange: resetRange)
             video = stream == .video ? track : other
             audio = stream == .video ? other : track
         }
@@ -235,11 +478,13 @@ struct LiveTimelineFold: Sendable {
         guard abs(delta) >= Self.thresholdSeconds else {
             if foldsShortForwardJumps, !other.previousRaw.isNaN,
                let seam = observeShort(stream, delta: delta, rawSeconds: rawSeconds, track: &track, other: &other) {
+                if !seam.takenBack { resetRange = true }
                 return seam
             }
             if delta > 0 { track.note(interval: delta) }
             return nil
         }
+        resetRange = true
         // Judged on the estimate, not on the bare step: a still picture's step is its own spacing plus the jump.
         let confirms = other.pending != nil
             && abs(Self.estimate(track, rawSeconds: rawSeconds) - other.offset) < Self.adoptToleranceSeconds
@@ -258,9 +503,25 @@ struct LiveTimelineFold: Sendable {
         // begin seconds after it. Only a dense stream is read that way, a still picture's newest time is old.
         let sameClock = other.interval > 0 && other.spacing < Self.denseIntervalSeconds
             && abs(rawSeconds - other.previousRaw) < Self.sharedClockSeconds
-        let adopted = !other.previousRaw.isNaN
+        // If the streams opened apart and a splice moves both onto one shared raw clock, comparing shifted
+        // times misses the match by their initial clockShift.
+        let otherUnshiftedRaw = other.previousRaw + other.clockShift
+        let rawSameClock = track.clockShift != other.clockShift
+            && abs(other.offset - track.offset) >= Self.adoptToleranceSeconds
+            && other.interval > 0 && other.spacing < Self.denseIntervalSeconds
+            && abs(unshiftedRaw - otherUnshiftedRaw) < Self.sharedClockSeconds
+        let shiftedAdopted = !other.previousRaw.isNaN
             && (abs(estimate - other.offset) < Self.adoptToleranceSeconds || sameClock)
-        track.offset = adopted ? other.offset : estimate
+        let adopted = shiftedAdopted || (!other.previousRaw.isNaN && rawSameClock)
+        if adopted {
+            track.offset = other.offset
+            if !shiftedAdopted {
+                track.clockShift = other.clockShift
+                previousRawToStore = unshiftedRaw - other.clockShift
+            }
+        } else {
+            track.offset = estimate
+        }
         return Seam(stream: stream, previousSeconds: track.previousRaw, rawSeconds: rawSeconds,
                     offsetSeconds: track.offset, adopted: adopted)
     }
@@ -311,9 +572,11 @@ struct LiveTimelineFold: Sendable {
             }
         }
         if let pending = other.pending {
+            let evidence = track.clockShift == other.clockShift
+                ? Self.lossEvidenceSeconds : Self.alignedLossEvidenceSeconds
             // A step of about the stream's own spacing is playing on, however far apart its packets lie.
             guard abs(estimate - track.offset) < Self.adoptToleranceSeconds,
-                  rawSeconds - max(pending.otherRawAtSeam, pending.jumpedFrom) >= Self.lossEvidenceSeconds
+                  rawSeconds - max(pending.otherRawAtSeam, pending.jumpedFrom) >= evidence
             else { return nil }
             other.offset = pending.offsetBefore
             other.short = nil
