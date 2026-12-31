@@ -28,9 +28,12 @@ public struct CapturedFrame: @unchecked Sendable {
     /// by CoreGraphics. A non-square-pixel source is drawn at its display aspect, so the width is
     /// the coded width and the height follows the pixel aspect.
     public let image: CGImage
-    /// The decoded frame itself, in its own pixel format and colour space, with its colour
-    /// attachments. nil on the `.decoded` route, whose frame is gone once the image is drawn.
-    /// Read-only: the renderer or the player may still hold the same surface.
+    /// The decoded frame at source size, in its own depth and colour space, with its colour
+    /// attachments. Read-only: the renderer or the player may still hold the same surface.
+    ///
+    /// Dolby Vision comes as HDR10 or HLG: a base layer that is one is handed over as it is, without the
+    /// RPU's per-frame mapping, and Profile 5 / AV1 Profile 10.0 is reshaped to 10-bit BT.2020 PQ. nil when
+    /// no buffer could be made for the frame, `image` is all there is then.
     public let pixelBuffer: CVPixelBuffer?
     public let route: FrameCaptureRoute
 }
@@ -135,12 +138,12 @@ extension AetherEngine {
         }
         let extractor = FrameExtractor(reader: reader, formatHint: "mp4")
         let offset = max(0, itemSeconds - source.startSeconds)
-        let image = await Self.boundedDecode(on: extractor) { await $0.snapshot(afterFirstFrameBy: offset) }
-        guard let image, generation == loadGeneration else {
+        let captured = await Self.boundedDecode(on: extractor) { await $0.capture(.afterFirstFrame(offset)) }
+        guard let captured, generation == loadGeneration else {
             EngineLog.emit("[FrameCapture] native: segment \(source.segmentIndex) decoded no frame", category: .engine)
             return nil
         }
-        return CapturedFrame(image: image, pixelBuffer: nil, route: .decoded)
+        return CapturedFrame(image: captured.image, pixelBuffer: captured.pixelBuffer, route: .decoded)
     }
 
     /// The frame under the software playhead from a second reader of the source, on the source
@@ -148,17 +151,16 @@ extension AetherEngine {
     private func softwareDecodedCapture(host: SoftwarePlaybackHost, generation: UInt64) async -> CapturedFrame? {
         guard !isLive, let extractor = makeFrameExtractor() else { return nil }
         let source = host.sourceSeconds(forSession: currentTime)
-        let image = await Self.boundedDecode(on: extractor) { await $0.snapshot(at: source) }
-        guard let image, generation == loadGeneration else {
+        let captured = await Self.boundedDecode(on: extractor) { await $0.capture(.source(source)) }
+        guard let captured, generation == loadGeneration else {
             EngineLog.emit("[FrameCapture] software: no frame decoded at \(String(format: "%.3f", source))s", category: .engine)
             return nil
         }
-        return CapturedFrame(image: image, pixelBuffer: nil, route: .decoded)
+        return CapturedFrame(image: captured.image, pixelBuffer: captured.pixelBuffer, route: .decoded)
     }
 
     /// The longest a decode route runs before the capture gives up. A 4K Profile 5 frame reshapes on
-    /// the CPU (1.53 s at 1920 wide on an M1 Pro, AE#711), so four times the pixels need room, and a
-    /// second reader of a slow origin needs its open; a hung one must not leave the host waiting.
+    /// the CPU (about a second on all cores of an M1, longer on an older device), and a second reader of a slow origin needs its open; a hung one must not leave the host waiting.
     nonisolated static let frameCaptureDecodeBudgetSeconds: Double = 10
 
     /// Runs `decode` on `extractor` for at most `frameCaptureDecodeBudgetSeconds`, then shuts the
@@ -168,13 +170,13 @@ extension AetherEngine {
     /// the budget's own timer from running, and on a one-thread pool it gave up after 3.1 s, not 0.05.
     nonisolated static func boundedDecode(on extractor: FrameExtractor,
                                           budgetSeconds: Double = frameCaptureDecodeBudgetSeconds,
-                                          _ decode: @escaping @Sendable (FrameExtractor) async -> CGImage?) async -> CGImage? {
+                                          _ decode: @escaping @Sendable (FrameExtractor) async -> DecodedCapture?) async -> DecodedCapture? {
         let race = FrameCaptureRace()
-        let result: (image: CGImage?, finished: Bool) = await withCheckedContinuation { continuation in
+        let result: (capture: DecodedCapture?, finished: Bool) = await withCheckedContinuation { continuation in
             race.arm(continuation)
             let work = BlockingWork.detached(priority: .userInitiated) {
-                let image = await decode(extractor)
-                race.finish((image, true))
+                let capture = await decode(extractor)
+                race.finish((capture, true))
             }
             Task {
                 try? await Task.sleep(for: .seconds(budgetSeconds))
@@ -187,7 +189,7 @@ extension AetherEngine {
             EngineLog.emit("[FrameCapture] decode gave up after \(budgetSeconds)s", category: .engine)
             Task { await extractor.shutdown() }
         }
-        return result.image
+        return result.capture
     }
 
     /// An owned copy of a frame the renderer read back, with the colour and aspect of `format`
@@ -225,15 +227,15 @@ extension AetherEngine {
 /// Resumes the capture's continuation once, with whichever of decode and budget comes first.
 private final class FrameCaptureRace: @unchecked Sendable {
     private let lock = NSLock()
-    private var continuation: CheckedContinuation<(image: CGImage?, finished: Bool), Never>?
+    private var continuation: CheckedContinuation<(capture: DecodedCapture?, finished: Bool), Never>?
 
-    func arm(_ continuation: CheckedContinuation<(image: CGImage?, finished: Bool), Never>) {
+    func arm(_ continuation: CheckedContinuation<(capture: DecodedCapture?, finished: Bool), Never>) {
         lock.lock(); self.continuation = continuation; lock.unlock()
     }
 
     /// True for the call that resumed the continuation.
     @discardableResult
-    func finish(_ result: (image: CGImage?, finished: Bool)) -> Bool {
+    func finish(_ result: (capture: DecodedCapture?, finished: Bool)) -> Bool {
         lock.lock()
         let pending = continuation
         continuation = nil

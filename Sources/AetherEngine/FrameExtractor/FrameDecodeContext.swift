@@ -532,6 +532,9 @@ final class FrameDecodeContext: @unchecked Sendable {
     ///
     /// A resident decode always stops at the 750 ms / 900 packet bound; `bounded` applies the same
     /// bound to a decode of any other kind.
+    ///
+    /// `reportBuffer` gets the decoded frame at source size in its own depth and colour, just before its
+    /// image is made (`DecodedStillBuffer`).
     func decodeFrame(
         at seconds: Double,
         mode: FrameMode,
@@ -543,6 +546,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         reportResidentTime: ((Double, Bool) -> Void)? = nil,
         residentDeadline: ContinuousClock.Instant? = nil,
         reportDecodedTime: ((Double?) -> Void)? = nil,
+        reportBuffer: ((CVPixelBuffer) -> Void)? = nil,
         bounded: Bool = false
     ) -> CGImage? {
         guard isOpen, let ctx = codecContext, let demuxer else { return nil }
@@ -682,6 +686,11 @@ final class FrameDecodeContext: @unchecked Sendable {
             let width = mode.usesTargetWidth
                 ? targetWidth
                 : Self.clampedWidth(frame: f, sar: sar, maxSize: maxSize)
+            // After the transfer, so a VideoToolbox frame comes through the same path.
+            if let reportBuffer, let buffer = DecodedStillBuffer.buffer(
+                from: f, sar: sar, isDolbyVisionNoBaseLayer: isDolbyVisionNoBaseLayer) {
+                reportBuffer(buffer)
+            }
             #if DolbyVisionStillReshaping
             if isDolbyVisionNoBaseLayer {
                 if let img = DolbyVisionStillConverter.makeImage(frame: f, targetWidth: width, sar: sar) {
@@ -809,6 +818,7 @@ final class FrameDecodeContext: @unchecked Sendable {
                         reportResidentTime: reportResidentTime,
                         residentDeadline: deadline,
                         reportDecodedTime: reportDecodedTime,
+                        reportBuffer: reportBuffer,
                         bounded: bounded)
                 }
                 if let residentTarget {

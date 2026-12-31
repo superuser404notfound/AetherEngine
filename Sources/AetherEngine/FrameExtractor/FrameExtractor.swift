@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import CoreVideo
 
 /// A bounded one-shot still. nil PTS means the source supplied no timestamp;
 /// callers must label the requested time rather than claim a measured one.
@@ -283,6 +284,44 @@ public actor FrameExtractor: StillSource {
         return image
     }
 
+    /// Where `capture(_:)` looks for its frame.
+    enum CapturePosition: Sendable {
+        /// Seconds on the source axis, as in `snapshot(at:)`.
+        case source(Double)
+        /// Seconds after the first frame, as in `snapshot(afterFirstFrameBy:)`.
+        case afterFirstFrame(Double)
+    }
+
+    /// One full-size still with the decoded frame behind it, for `captureDisplayedFrame()`. Uncached.
+    func capture(_ position: CapturePosition) async -> DecodedCapture? {
+        let seconds: Double, offset: Double?
+        switch position {
+        case .source(let value): (seconds, offset) = (value, nil)
+        case .afterFirstFrame(let value): (seconds, offset) = (0, value)
+        }
+        guard !isShutDown, seconds.isFinite, seconds >= 0, offset?.isFinite != false else { return nil }
+        currentToken?.cancel()
+        let token = CancelToken()
+        currentToken = token
+        let context = self.context
+        let result = await withTaskCancellationHandler {
+            await runOnQueue { () -> DecodedCapture? in
+                guard !token.isCancelled else { return nil }
+                do { try context.ensureOpen() } catch {
+                    FrameDecodeContext.logOpenFailure(error)
+                    return nil
+                }
+                var buffer: CVPixelBuffer?
+                let image = context.decodeFrame(at: seconds, mode: .snapshot, targetWidth: 0, maxSize: nil,
+                                                afterFirstFrame: offset, isCancelled: { token.isCancelled },
+                                                reportBuffer: { buffer = $0 })
+                return image.map { DecodedCapture(image: $0, pixelBuffer: buffer) }
+            }
+        } onCancel: { token.cancel() }
+        scheduleIdleClose()
+        return result
+    }
+
     /// A still for a scrub preview over a local file, with the contract of `scrubPreviewFrame`: the
     /// caller's `isCancelled` is polled through the decode, the decode stops at the same 750 ms /
     /// 900 packet bound a resident one does, and the time of the frame actually decoded comes back
@@ -514,6 +553,13 @@ public actor FrameExtractor: StillSource {
         // The stamp moves so an earlier job's late report cannot mark the closed decoder open again.
         decodeQueue.async { context.close(); stamp.value += 1 }
     }
+}
+
+/// What `FrameExtractor.capture(_:)` decoded. Nothing writes to the buffer after it was filled.
+struct DecodedCapture: @unchecked Sendable {
+    let image: CGImage
+    /// Source size, own depth and colour. nil when none could be made, the image stands alone then.
+    let pixelBuffer: CVPixelBuffer?
 }
 
 /// Wrapper so CGImage? crosses the `runOnQueue` Sendable boundary under Swift 6.

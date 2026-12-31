@@ -2938,7 +2938,7 @@ if let frame = await engine.captureDisplayedFrame() {
 `CapturedFrame` carries three things:
 
 - `image`: a `CGImage` in sRGB, 8 bits per channel. An HDR frame is tone-mapped by CoreGraphics. A source with non-square pixels is drawn at its display aspect: the width stays the coded width, the height follows the pixel aspect.
-- `pixelBuffer`: the decoded frame itself, in its own pixel format and colour space, with its colour attachments. Use it to keep HDR or to encode the frame yourself. It is read-only, and nil on the `.decoded` route.
+- `pixelBuffer`: the decoded frame at source size, in its own depth and colour space, with its colour attachments. Use it to keep HDR or to encode the frame yourself. It is read-only, and nil when no buffer could be made for the frame. Up to 8.0.0 it was always nil on the `.decoded` route.
 - `route`, a `FrameCaptureRoute`: `.displayed` when the frame was read back from the screen, `.decoded` when it was decoded again at the playhead.
 
 **A screenshot that leaves the player alone.** Attaching the output can flash the picture on some devices (AE#1499, seen on an iPhone 12 Pro Max). `captureDisplayedFrame(.decodedOnly)` never attaches one and never reads the renderer. It decodes the frame at the playhead: from the segment the session holds on the native path, with a second reader of the source on the software path. `route` is always `.decoded`. It answers nil where the decode cannot run (see below) and does not fall back to the output. A live session therefore always gets nil.
@@ -2953,7 +2953,12 @@ if let frame = await engine.captureDisplayedFrame() {
 | Software, paused | The renderer's frame, copied out of its pool with the colour of the frames it was fed. While the upscaler runs, its frames are display-sized, so the frame is decoded instead. |
 | Software, playing | Decoded at the playhead by a second reader of the source (`makeFrameExtractor()`). |
 
-A decode route gives up after 10 s. A 4K Dolby Vision Profile 5 frame is reshaped on the CPU and can take several seconds.
+**What a Dolby Vision frame looks like in `pixelBuffer`.** It is an HDR10 or HLG picture, because no still format carries Dolby Vision:
+
+- Profiles 7, 8 and AV1 10.1 / 10.4 give their base layer as it is. The RPU's per-frame mapping and an enhancement layer are not applied.
+- Profile 5 and AV1 Profile 10.0 have no such base layer. The frame is reshaped with its RPU to 10-bit BT.2020 PQ, without tone mapping. That needs the `DolbyVisionStillReshaping` trait, like the still itself.
+
+A decode route gives up after 10 s. A 4K Dolby Vision Profile 5 still takes about a second on an M1, on all cores, and a capture converts the frame twice, once for `image` and once for `pixelBuffer`.
 
 **When it returns nil:**
 

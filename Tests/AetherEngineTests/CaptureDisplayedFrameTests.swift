@@ -101,7 +101,9 @@ struct CaptureDisplayedFrameTests {
         #expect(engine.state == .playing)
         let frame = try #require(await engine.captureDisplayedFrame())
         #expect(frame.route == .decoded)
-        #expect(frame.pixelBuffer == nil)
+        let buffer = try #require(frame.pixelBuffer)
+        #expect(CVPixelBufferGetWidth(buffer) == 128)
+        #expect(CVPixelBufferGetHeight(buffer) == 72)
         #expect(frame.image.width == 128)
         #expect(frame.image.height == 72)
     }
@@ -170,13 +172,13 @@ struct CaptureDisplayedFrameTests {
         let extractor = FrameExtractor(url: URL(fileURLWithPath: "/nonexistent-ae1318.mp4"))
         let released = DispatchSemaphore(value: 0)
         let readEnded = OSAllocatedUnfairLock(initialState: false)
-        let image = await AetherEngine.boundedDecode(on: extractor, budgetSeconds: 0.05) { _ in
+        let capture = await AetherEngine.boundedDecode(on: extractor, budgetSeconds: 0.05) { _ in
             // A blocked read: it neither checks nor answers cancellation.
             Self.blockedRead(until: released)
             readEnded.withLock { $0 = true }
             return nil
         }
-        #expect(image == nil)
+        #expect(capture == nil)
         // Back while the read still blocks, however long a busy machine took to get here.
         #expect(!readEnded.withLock { $0 })
         released.signal()
@@ -205,5 +207,10 @@ struct CaptureDisplayedFrameTests {
         #expect(frame.route == .decoded)
         #expect(frame.image.width == 3840)
         #expect(frame.image.bitsPerComponent == 8)
+        let buffer = try #require(frame.pixelBuffer)
+        #expect(CVPixelBufferGetWidth(buffer) == 3840)
+        #expect(CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        #expect(CVBufferCopyAttachment(buffer, kCVImageBufferTransferFunctionKey, nil) as? String
+                == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
     }
 }

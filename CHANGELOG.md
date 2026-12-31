@@ -10,6 +10,19 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Added
+
+- **A screenshot of a Dolby Vision title keeps HDR (AetherPlayer#22, asked for by mann-127).** `captureDisplayedFrame()`
+  returned `pixelBuffer` only for a frame read off the screen, which Dolby Vision never is, so such a title gave an 8-bit
+  sRGB image and nothing else. Every decoded capture now carries the frame in its own depth and colour as well. Profiles
+  7, 8 and AV1 10.1 / 10.4 give their HDR10 or HLG base layer, Profile 5 and AV1 10.0 are reshaped to 10-bit BT.2020 PQ
+  (`DolbyVisionStillReshaping` trait). A host that took a nil buffer as the sign of the `.decoded` route reads `route`
+  instead. See [api.md](docs/api.md#the-frame-on-screen).
+
+### Changed
+
+- **Profile 5 and AV1 Profile 10.0 stills are converted on all cores.** A 4K one takes about a second on an M1.
+
 ### Fixed
 
 - **Hold the software ring reader before evicting unplayed media (PR #1534 by @moofone).** A live source served faster than real time
