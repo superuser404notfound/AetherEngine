@@ -73,8 +73,24 @@ enum PausedFirstFrame {
     /// first AUDIO packet, which a mid-GOP join puts ahead of the first keyframe: the frame is decoded
     /// and would still never show. An unarmed clock is left alone, because the loop arms it at a sample
     /// it reads after this frame.
-    static func presentationAnchor(framePTS: Double, clockArmed: Bool, clockSeconds: Double) -> Double? {
+    ///
+    /// `pictureBeginsLater`: an on-demand landing in front of the film's first picture. A film whose video
+    /// starts 3 s after its audio, seeked to 0 while paused, had its clock moved to 3 and never played
+    /// the sound before it. Past `lateVideoStartSeconds` the clock stays, and the picture shows when
+    /// playback reaches it, as it does from the start of the file. A gap between two pictures in the
+    /// middle of a film is not that case: there the frame after it still takes the clock along, because
+    /// the picture from before the seek would stay on screen otherwise.
+    ///
+    /// `sourceStartSeconds` is where the source itself begins. ffmpeg starts an MPEG-TS at 1.4 s: the clock
+    /// can stand at 0 there, but no sound comes before the picture, so nothing is lost by moving it.
+    static func presentationAnchor(framePTS: Double, clockArmed: Bool, clockSeconds: Double,
+                                   pictureBeginsLater: Bool, sourceStartSeconds: Double = 0) -> Double? {
         guard clockArmed, framePTS.isFinite, clockSeconds.isFinite, clockSeconds < framePTS else { return nil }
+        if pictureBeginsLater, framePTS - max(clockSeconds, sourceStartSeconds) > lateVideoStartSeconds { return nil }
         return framePTS
     }
+
+    /// A film's video often starts a frame or a few after its audio. Up to here the clock still moves, so a
+    /// paused seek to the start shows a picture.
+    static let lateVideoStartSeconds: Double = 1.0
 }

@@ -615,6 +615,8 @@ final class SoftwarePlaybackHost {
     private(set) var audioDelivery: AudioDelivery = .none
 
     private var videoTimeBaseSeconds: Double = 0
+    /// Where the source's own timeline begins, read at load (`Demuxer.resolvedSourceStartOrigin`).
+    private var sourceStartSeconds: Double = 0
     private var audioTimeBaseSeconds: Double = 0
 
     /// dav1d decoding AV1, set per session: seeks land on the nearest indexed keyframe (`SWKeyframeSnap`),
@@ -1271,6 +1273,26 @@ final class SoftwarePlaybackHost {
         set { feedLock.lock(); _decodeGeneration = newValue; feedLock.unlock() }
     }
 
+    /// The lowest timestamp among the video packets handed to the decoder since the last seek, or since
+    /// the load. A frame that lies far ahead of a paused landing is the film's first picture only when
+    /// nothing in front of the landing went to the decoder either (`PausedFirstFrame.presentationAnchor`).
+    /// A packet without a timestamp counts as one in front.
+    nonisolated(unsafe) private var _earliestVideoFed: (generation: UInt64, pts: Double)?
+
+    nonisolated private func noteVideoFed(generation: UInt64, pts: Double?) {
+        let pts = pts ?? -.infinity
+        feedLock.lock(); defer { feedLock.unlock() }
+        _decodeGeneration = generation
+        if let fed = _earliestVideoFed, fed.generation == generation, fed.pts <= pts { return }
+        _earliestVideoFed = (generation, pts)
+    }
+
+    nonisolated private func earliestVideoFed(generation: UInt64) -> Double? {
+        feedLock.lock(); defer { feedLock.unlock() }
+        guard let fed = _earliestVideoFed, fed.generation == generation else { return nil }
+        return fed.pts
+    }
+
     /// Set when pause() stopped the synchronizer; play() restores the rate (previously play() only flipped isPlaying, leaving the clock frozen).
     private var pausedByHost = false
 
@@ -1871,6 +1893,7 @@ final class SoftwarePlaybackHost {
         self.videoStreamIndex = dem.videoStreamIndex
         let vtb = vStream.pointee.time_base
         self.videoTimeBaseSeconds = vtb.den > 0 ? Double(vtb.num) / Double(vtb.den) : 0
+        self.sourceStartSeconds = dem.resolvedSourceStartOrigin
         if let codecpar = vStream.pointee.codecpar {
             videoYieldsStills = FrameDecodeContext.yieldsStill(
                 dolbyVisionNoBaseLayer: FrameDecodeContext.isDVNoBaseLayer(codecpar: codecpar))
@@ -2736,15 +2759,20 @@ final class SoftwarePlaybackHost {
             guard let self, !self.stopRequested, !self.isPlaying, self.pausedByHost,
                   generation == self.seekGeneration, let aOut = self.audioOutput else { return }
             let clock = aOut.currentTimeSeconds
+            let beginsLater = !self.isLive && self.audioStreamIndex >= 0
+                && (self.earliestVideoFed(generation: generation) ?? -.infinity) > clock
             let anchor = PausedFirstFrame.presentationAnchor(
-                framePTS: pts, clockArmed: self.clockArmed, clockSeconds: clock)
+                framePTS: pts, clockArmed: self.clockArmed, clockSeconds: clock, pictureBeginsLater: beginsLater,
+                sourceStartSeconds: self.sourceStartSeconds)
             if let anchor {
                 aOut.seekClock(to: CMTime(seconds: anchor, preferredTimescale: 90000), rate: 0)
             }
             EngineLog.emit(
                 "[SWHost] #104 first frame in under the pause: pts=\(String(format: "%.3f", pts))s "
                 + "clock=\(String(format: "%.3f", clock))s"
-                + (anchor != nil ? ", stopped clock moved onto the frame" : ", presented where the clock stands"),
+                + (anchor != nil ? ", stopped clock moved onto the frame"
+                    : self.clockArmed && clock < pts ? ", the picture begins later, clock kept"
+                    : ", presented where the clock stands"),
                 category: .swPlayback
             )
         }
@@ -3941,8 +3969,8 @@ final class SoftwarePlaybackHost {
         let getSeekWindowOpen: @Sendable () -> Bool = { [weak self] in
             self?.seekWindowOpen ?? false
         }
-        let setDecodeGeneration: @Sendable (UInt64) -> Void = { [weak self] gen in
-            self?.decodeGeneration = gen
+        let noteVideoFed: @Sendable (UInt64, Double?) -> Void = { [weak self] gen, pts in
+            self?.noteVideoFed(generation: gen, pts: pts)
         }
         let noteDecodeGeneration: @Sendable () -> Void = { [weak self] in
             guard let self else { return }
@@ -4183,7 +4211,7 @@ final class SoftwarePlaybackHost {
                 seekGeneration: getSeekGeneration,
                 admitsRead: admitsRead,
                 seekWindowOpen: getSeekWindowOpen,
-                setDecodeGeneration: setDecodeGeneration,
+                noteVideoFed: noteVideoFed,
                 noteDecodeGeneration: noteDecodeGeneration,
                 backgroundAudioOnly: getBackgroundAudioOnly,
                 onError: onErrorForGeneration,
@@ -5041,7 +5069,7 @@ final class SoftwarePlaybackHost {
         seekGeneration: @Sendable () -> UInt64,
         admitsRead: @Sendable (UInt64) -> Bool,
         seekWindowOpen: @Sendable () -> Bool,
-        setDecodeGeneration: @Sendable (UInt64) -> Void,
+        noteVideoFed: @Sendable (UInt64, Double?) -> Void,
         noteDecodeGeneration: @Sendable () -> Void,
         backgroundAudioOnly: @Sendable () -> Bool,
         onError: @Sendable (String, UInt64, PlaybackErrorKind?) -> Void,
@@ -5290,7 +5318,7 @@ final class SoftwarePlaybackHost {
                 clockAtLastDrain = audioOutput?.currentTimeSeconds ?? .nan
                 let verdict = recoveryGate(p)
                 if verdict != .drop {
-                    setDecodeGeneration(parkedSeekGeneration)
+                    noteVideoFed(parkedSeekGeneration, keyframeTime(of: p)?.pts)
                     noteVideoPacketDecoded(p)
                     videoDecoder.decode(packet: p, epoch: epoch)
                     reassertGateIfRefused(verdict, epoch: epoch)
@@ -6225,7 +6253,7 @@ final class SoftwarePlaybackHost {
                     av_packet_free_safe(packet)
                     return true
                 }
-                setDecodeGeneration(genBeforeRead)
+                noteVideoFed(genBeforeRead, keyframeTime(of: packet)?.pts)
                 noteVideoPacketDecoded(packet)
                 videoDecoder.decode(packet: packet, epoch: epochBeforeRead)
                 reassertGateIfRefused(verdict, epoch: epochBeforeRead)

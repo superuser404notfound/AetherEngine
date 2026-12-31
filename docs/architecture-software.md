@@ -247,6 +247,7 @@ The renderers never see those negative times. With a negative clock, a display l
 
 - A paused seek still moves its anchor, at zero rate.
 - A pause or a play right after a seek continues from the seek's anchor. The synchronizer takes an anchor over asynchronously, and read a millisecond later it can still name the old position. So a stopped clock counts as standing on its anchor, and for the first second (`AudioOutput.anchorSettles`) a running one is not taken at a place its rate cannot have reached.
+- A seek that lands paused shows its frame at the stopped clock, which moves onto that frame when the frame lies ahead. The exception is a landing in front of the film's first picture, on demand: where that picture comes more than a second later (`PausedFirstFrame.lateVideoStartSeconds`), the clock stays at the target, so the sound before the picture plays. The second counts from where the source itself begins, so an MPEG-TS that starts at 1.4 s is not such a film, and neither is one without sound. A load that is paused before its first frame follows the same rule: with a late first picture it shows none until playback reaches it.
 - Internal buffering pauses leave this transport intent alone.
 - Only `play()` re-enables it. Enabling alone neither starts a clock with no anchor nor advances the command revision. So when play arrived before the feeder published its arm latch, a pending arm correction can still supply the first start.
 

@@ -42,20 +42,42 @@ struct Sodalite104PausedFirstFrameTests {
     @Test("the reporter's tune: armed on audio ahead of the keyframe, the stopped clock moves onto the frame")
     func anchorsAClockStandingBeforeTheFrame() {
         #expect(PausedFirstFrame.presentationAnchor(
-            framePTS: 26116.9, clockArmed: true, clockSeconds: 26115.74) == 26116.9)
+            framePTS: 26116.9, clockArmed: true, clockSeconds: 26115.74, pictureBeginsLater: false) == 26116.9)
+    }
+
+    @Test("in front of a late first picture the clock stays, a gap further in still takes it along")
+    func clockStaysBeforeALateVideoStart() {
+        #expect(PausedFirstFrame.presentationAnchor(
+            framePTS: 3, clockArmed: true, clockSeconds: 0, pictureBeginsLater: true) == nil)
+        #expect(PausedFirstFrame.presentationAnchor(
+            framePTS: 0.083, clockArmed: true, clockSeconds: 0, pictureBeginsLater: true) == 0.083)
+        #expect(PausedFirstFrame.presentationAnchor(
+            framePTS: 1, clockArmed: true, clockSeconds: 0, pictureBeginsLater: true) == 1)
+        #expect(PausedFirstFrame.presentationAnchor(
+            framePTS: 15, clockArmed: true, clockSeconds: 12, pictureBeginsLater: false) == 15)
+    }
+
+    @Test("a source whose whole timeline starts late has no sound in front of its picture")
+    func clockMovesWhereTheWholeSourceStartsLate() {
+        #expect(PausedFirstFrame.presentationAnchor(
+            framePTS: 1.48, clockArmed: true, clockSeconds: 0, pictureBeginsLater: true,
+            sourceStartSeconds: 1.4) == 1.48)
+        #expect(PausedFirstFrame.presentationAnchor(
+            framePTS: 4.4, clockArmed: true, clockSeconds: 0, pictureBeginsLater: true,
+            sourceStartSeconds: 1.4) == nil)
     }
 
     @Test("a clock already at or past the frame presents it where it stands")
     func leavesAClockAtOrPastTheFrame() {
-        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: 10) == nil)
-        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: 12) == nil)
+        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: 10, pictureBeginsLater: false) == nil)
+        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: 12, pictureBeginsLater: false) == nil)
     }
 
     @Test("an unarmed or unreadable clock is left to the loop that arms it")
     func leavesAnUnarmedClock() {
-        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: false, clockSeconds: 0) == nil)
-        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: .nan) == nil)
-        #expect(PausedFirstFrame.presentationAnchor(framePTS: .nan, clockArmed: true, clockSeconds: 0) == nil)
+        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: false, clockSeconds: 0, pictureBeginsLater: false) == nil)
+        #expect(PausedFirstFrame.presentationAnchor(framePTS: 10, clockArmed: true, clockSeconds: .nan, pictureBeginsLater: false) == nil)
+        #expect(PausedFirstFrame.presentationAnchor(framePTS: .nan, clockArmed: true, clockSeconds: 0, pictureBeginsLater: false) == nil)
     }
 
     @MainActor
