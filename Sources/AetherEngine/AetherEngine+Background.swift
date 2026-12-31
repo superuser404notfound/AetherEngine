@@ -235,53 +235,66 @@ extension AetherEngine {
                     }) { "[AetherEngine] AVAudioSession interruption BEGAN reason=\(reason) resumeArmed=\(resumeArmed) \($0)" }
                 } else {
                     let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume)
-                    #if os(iOS)
-                    let backgroundSafe = Self.interruptionResumeIsBackgroundSafe(
-                        isBackgrounded: self.isBackgrounded,
-                        isAudioBackend: self.audioAVPlayerActive || self.audioHost != nil,
-                        backgroundPlaybackEnabled: self.backgroundPlaybackEnabled,
-                        hasSoftwareHost: self.softwareHost != nil,
-                        nativeSessionKeptForAudio: self.nativeSessionKeptForBackgroundAudio)
-                    #else
-                    let backgroundSafe = true
-                    #endif
-                    let deferredPlay = self.noteAudioInterruptionEnded()
-                    // After the resume below, which reactivates the session the rebuild then runs in.
-                    defer { self.settleBitstreamRetryAfterInterruption() }
-                    let firing = Self.interruptionEndShouldPlay(
-                        armed: self.resumeAfterInterruption, shouldResume: shouldResume,
-                        deferredPlay: deferredPlay, backgroundSafe: backgroundSafe)
-                    let pausesBefore = self.userPauseCount
-                    let loadBefore = self.loadGeneration
-                    let resumeArmed = self.resumeAfterInterruption
-                    AudioRouteDescription.log(category: .engine, read: {
-                        "\(AVAudioSession.sharedInstance().isOtherAudioPlaying)"
-                    }) { "[AetherEngine] AVAudioSession interruption ENDED shouldResume=\(shouldResume) otherAudio=\($0) resumeArmed=\(resumeArmed) autoResume=\(firing) deferredPlay=\(deferredPlay)" }
-                    if firing {
-                        self.resumeAfterInterruption = false
-                        // AE#549: the native path gets its session back from AVFoundation, the renderer
-                        // paths own theirs and nothing reactivated it for them. An interrupted session
-                        // that is not made active again stops the audio device, and with it the
-                        // synchronizer timebase every software and audio-only session reads as its
-                        // master clock: the field log resumed on paper (`autoResume=true`) and stood
-                        // still for two minutes. Awaited, so the session is active before play() runs.
-                        if self.softwareHost != nil || self.audioHost != nil {
-                            EngineLog.emit("[AetherEngine] AE#549: reactivating the renderer audio session before the resume",
-                                           category: .engine)
-                            await self.activateRendererAudioSession()
-                        } else if self.nativeHost != nil {
-                            // AE#1110: a host on the bare layer has no AVKit view to hand it back.
-                            await self.activateNativeAudioSession("interruption ended, before the resume")
-                        }
-                        // A pause pressed while the session was being reactivated wins.
-                        guard self.userPauseCount == pausesBefore, self.loadGeneration == loadBefore else { return }
-                        self.play()
-                    }
+                    await self.endAudioInterruption(shouldResume: shouldResume, by: "ENDED")
                 }
             }
         }
         retainLifecycleObserver(interruptionObserver)
         #endif
+    }
+
+    /// The interruption is over: by the system's ENDED, or because the HDMI output whose loss began it is
+    /// back (`noteHDMIOutput`). Plays when that is owed. `sessionIsActive`: the caller has activated the
+    /// session already.
+    func endAudioInterruption(shouldResume: Bool, by ending: String, sessionIsActive: Bool = false) async {
+        #if os(iOS)
+        let backgroundSafe = Self.interruptionResumeIsBackgroundSafe(
+            isBackgrounded: isBackgrounded,
+            isAudioBackend: audioAVPlayerActive || audioHost != nil,
+            backgroundPlaybackEnabled: backgroundPlaybackEnabled,
+            hasSoftwareHost: softwareHost != nil,
+            nativeSessionKeptForAudio: nativeSessionKeptForBackgroundAudio)
+        #else
+        let backgroundSafe = true
+        #endif
+        let deferredPlay = noteAudioInterruptionEnded()
+        // After the resume below, which reactivates the session the rebuild then runs in.
+        defer { settleBitstreamRetryAfterInterruption() }
+        let firing = Self.interruptionEndShouldPlay(
+            armed: resumeAfterInterruption, shouldResume: shouldResume,
+            deferredPlay: deferredPlay, backgroundSafe: backgroundSafe)
+        let pausesBefore = userPauseCount
+        let loadBefore = loadGeneration
+        let resumeArmed = resumeAfterInterruption
+        AudioRouteDescription.log(category: .engine, read: {
+            #if os(iOS) || os(tvOS)
+            return "\(AVAudioSession.sharedInstance().isOtherAudioPlaying)"
+            #else
+            return "n/a"
+            #endif
+        }) { "[AetherEngine] AVAudioSession interruption \(ending) shouldResume=\(shouldResume) otherAudio=\($0) resumeArmed=\(resumeArmed) autoResume=\(firing) deferredPlay=\(deferredPlay)" }
+        if firing {
+            resumeAfterInterruption = false
+            // AE#549: the native path gets its session back from AVFoundation, the renderer
+            // paths own theirs and nothing reactivated it for them. An interrupted session
+            // that is not made active again stops the audio device, and with it the
+            // synchronizer timebase every software and audio-only session reads as its
+            // master clock: the field log resumed on paper (`autoResume=true`) and stood
+            // still for two minutes. Awaited, so the session is active before play() runs.
+            if sessionIsActive {
+                // Nothing to hand back.
+            } else if softwareHost != nil || audioHost != nil {
+                EngineLog.emit("[AetherEngine] AE#549: reactivating the renderer audio session before the resume",
+                               category: .engine)
+                await activateRendererAudioSession()
+            } else if nativeHost != nil {
+                // AE#1110: a host on the bare layer has no AVKit view to hand it back.
+                await activateNativeAudioSession("interruption ended, before the resume")
+            }
+            // A pause pressed while the session was being reactivated wins.
+            guard userPauseCount == pausesBefore, loadGeneration == loadBefore else { return }
+            play()
+        }
     }
 
     // MARK: Owed background decision (audit CORE-2, LIF-101)

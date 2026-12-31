@@ -26,6 +26,7 @@ extension AetherEngine {
         ) else { return false }
         if playDeferredByInterruption {
             audioInterruptionActive = false
+            interruptionFromLostHDMI = false
             playDeferredByInterruption = false
             EngineLog.emit("[AetherEngine] play() pressed again during an interruption: reactivating the session, then playing", category: .engine)
             playAfterReactivatingSession()
@@ -64,6 +65,12 @@ extension AetherEngine {
     }
 
     func noteAudioInterruptionBegan() {
+        // A second BEGAN while one is active is someone else's (a call, another app's sound), so the
+        // output's return must not start playback under it. Unless the output dropped again since: then it
+        // belongs to that drop.
+        interruptionFromLostHDMI = hdmiOutputLost
+            && (!audioInterruptionActive || (interruptionFromLostHDMI && interruptionHDMILoss != hdmiLossCount))
+        interruptionHDMILoss = hdmiLossCount
         audioInterruptionActive = true
         nativeHost?.noteSystemStop()
         endFailureHold()
@@ -73,6 +80,7 @@ extension AetherEngine {
     /// The flag is cleared first so the resume that follows is not held by its own guard.
     func noteAudioInterruptionEnded() -> Bool {
         audioInterruptionActive = false
+        interruptionFromLostHDMI = false
         let deferred = playDeferredByInterruption
         playDeferredByInterruption = false
         return deferred

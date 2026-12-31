@@ -65,6 +65,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   audio renderer on the main actor, and the audio renderer alone takes about 50 ms, so animations missed a few frames.
   Both now run on a queue of their own. A rewind in a live DVR window still waits. See
   [architecture-software.md](docs/architecture-software.md#clock-and-transport). Covered by `SoftwareSeekFlushTests`.
+- **Playback goes on when an Apple TV gets its HDMI output back (by @playovahq).** When the output drops for a moment, for
+  example because another device on the same screen starts up, tvOS interrupts the audio session and never reports the end.
+  The software path then stood still until the host loaded again. The return of the output now ends that interruption, and
+  a session that was playing resumes. See [api.md › Background behaviour](docs/api.md#background-behaviour).
 - **Skipping in a Blu-ray film no longer freezes the picture on the Apple TV 4K (1st generation) (reported by DerPicknicker on
   Discord).** After a skip or a resume the sound went on and the picture stood still or stayed black, for up to 17 s.
   Most keyframes of such a film are not IDRs, and this device showed a picture only from certain later keyframes on.
