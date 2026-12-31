@@ -283,13 +283,14 @@ struct DoviComposedFrameRpuTests {
 
     // MARK: - Guard: the assertions can tell mode 2 from modes that keep the mapping
 
-    @Test("Mode 5 keeps the mapping and the EL, so the pinned assertions would catch a regression to it")
+    @Test("Mode 5 drops the EL but keeps the mapping, so the pinned assertions would catch a regression to it")
     func mode5FailsThePin() throws {
         let source = try #require(Self.snapshot(ofNAL: Self.felNAL))
         let m5 = try #require(Self.converted(Self.felNAL, mode: 5))
         let kept = try #require(Self.snapshot(ofNAL: m5))
-        #expect(kept.profile == 7)
-        #expect(!kept.carriesNoEnhancementLayer)
+        // libdovi 3.4 did not know mode 5 by its number and left the RPU as it was.
+        #expect(kept.profile == 8)
+        #expect(kept.carriesNoEnhancementLayer)
         #expect(!kept.isIdentityMapping, "mode 5 must not satisfy the identity-mapping assertion, or the pin proves nothing")
         // The DM survives mode 5 as well, so the mapping assertions are what separate the two modes.
         #expect(kept.blocks == source.blocks)

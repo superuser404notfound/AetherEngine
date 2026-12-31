@@ -1,12 +1,11 @@
 import Foundation
 import Dovi
 
-/// libdovi is built panic=abort and parses before it checks the CRC, so a corrupt RPU that
-/// reaches an `unimplemented!()` / `unreachable!()` branch (libdovi 3.4 has no `todo!()` on these
-/// paths) kills the process. Every RPU is CRC-checked here first; a
-/// payload with a bad CRC never reaches the Rust parser. A crafted RPU with a valid CRC can still
-/// reach a panic in the parser or, after `dovi_convert_rpu_with_mode`, in the writer;
-/// `reachesUnimplementedPath` refuses the ones that are known (see there).
+/// libdovi is built panic=abort, so a panic in it kills the process. Every RPU is CRC-checked here
+/// first, and `reachesUnimplementedPath` refuses the ones with a valid CRC that made libdovi 3.4 panic.
+/// libdovi 3.5 checks the CRC before it parses and returns errors on these paths: 13,600 damaged RPUs with
+/// a repaired CRC aborted 3.4 212 times and 3.5 not once. The checks stay as a second line, since a panic
+/// that both miss still ends the app.
 enum DoviRpuGuard {
 
     private static let crcTable: [UInt32] = (0..<256).map { i in
@@ -83,7 +82,7 @@ enum DoviRpuGuard {
         mutating func skipSE() -> Bool { ue() != nil }
     }
 
-    /// True when the RPU steers libdovi 3.4 into a panic, which aborts the process because the library is
+    /// True when the RPU steers libdovi 3.4 into a panic (3.5 returns errors instead), which aborts the process because the library is
     /// built panic=abort. Mirrors `RpuDataHeader::parse`, `RpuDataMapping::parse` and the DM payload far
     /// enough to see these, each of which parses and survives to the writer or aborts in the parser:
     ///
@@ -230,7 +229,7 @@ enum DoviRpuGuard {
                     case 8: if ![10, 12, 13, 19, 25].contains(length) { return true }
                     case 9: if ![1, 17].contains(length) { return true }
                     case 10: if ![5, 21].contains(length) { return true }
-                    case 3, 11, 254: break
+                    case 3, 11, 253, 254: break   // 253: filler bytes, readable since libdovi 3.5
                     default: return false   // libdovi errors on the rest
                     }
                 } else if ![1, 2, 4, 5, 6, 255].contains(level) { return false }

@@ -69,6 +69,18 @@ struct DoviRpuGuardTests {
         var cmv29Count: UInt64 = 0
         var cmv29Block: (length: UInt64, level: UInt64)?
         var cmv40Block: (length: UInt64, level: UInt64)?
+        /// Puts a level 253 block of four filler bytes in front of `cmv40Block`.
+        var fillerFirst = false
+    }
+
+    /// Zeros, except where libdovi wants more: a level 9 or 10 block with custom primaries names index 255
+    /// and has no zero coordinate. 3.5 checks that while parsing, 3.4 did when it wrote.
+    static func payloadByte(level: UInt64, length: UInt64, at i: UInt64) -> UInt64 {
+        switch (level, length) {
+        case (9, 17): i == 0 ? 255 : 1
+        case (10, 21): i < 4 ? 0 : i == 4 ? 255 : 1
+        default: 0
+        }
     }
 
     static func writeDM(_ w: inout BitWriter, _ dm: DMPayload) {
@@ -87,17 +99,21 @@ struct DoviRpuGuardTests {
             w.ue(1)
             while w.bits.count % 8 != 0 { w.bits.append(false) }
             w.ue(block.length); w.put(block.level, 8)
-            for _ in 0..<block.length { w.put(0, 8) }
+            for i in 0..<block.length { w.put(payloadByte(level: block.level, length: block.length, at: i), 8) }
             // No alignment after the block: the next list's count follows it bit for bit.
         } else {
             w.ue(dm.cmv29Count)
             while w.bits.count % 8 != 0 { w.bits.append(false) }
         }
         if let block = dm.cmv40Block {
-            w.ue(2)
+            w.ue(dm.fillerFirst ? 3 : 2)
             while w.bits.count % 8 != 0 { w.bits.append(false) }
+            if dm.fillerFirst {
+                w.ue(4); w.put(253, 8)
+                for _ in 0..<4 { w.put(0x55, 8) }
+            }
             w.ue(block.length); w.put(block.level, 8)
-            for _ in 0..<block.length { w.put(0, 8) }
+            for i in 0..<block.length { w.put(payloadByte(level: block.level, length: block.length, at: i), 8) }
             w.ue(2); w.put(254, 8)               // the required level 254 block
             for _ in 0..<2 { w.put(0, 8) }
         } else {
@@ -426,8 +442,8 @@ struct DoviRpuGuardTests {
           arguments: [(1, 9, true), (17, 9, true), (0, 9, false), (2, 9, false), (16, 9, false), (18, 9, false),
                       (5, 10, true), (21, 10, true), (0, 10, false), (4, 10, false), (6, 10, false), (20, 10, false)])
     func level9And10Lengths(length: Int, level: Int, valid: Bool) {
-        // `required_bits()` is `unreachable!()` for any other length, and the parser only compares the
-        // length with the block's own, so libdovi aborts after a clean parse.
+        // In libdovi 3.4 `required_bits()` is `unreachable!()` for any other length, and the parser only
+        // compares the length with the block's own, so it aborts after a clean parse.
         let nal = Self.craftUsePrev(cmv40Block: (UInt64(length), UInt64(level)))
         if valid {
             Self.expectAccepted(nal, "level \(level) length \(length)")
@@ -442,6 +458,17 @@ struct DoviRpuGuardTests {
     func level8Lengths(length: Int, valid: Bool) {
         let nal = Self.craftUsePrev(cmv40Block: (UInt64(length), 8))
         if valid { Self.expectAccepted(nal, "length \(length)") } else { Self.expectRejected(nal, "length \(length)") }
+    }
+
+    @Test("a level 253 block is read, converted and written, and does not end the check of the blocks behind it")
+    func level253() throws {
+        let pieces: [[Piece]] = [[.polynomial], [.mmr], [.mmr]]
+        func nal(_ length: UInt64) -> [UInt8] {
+            Self.craft(pieces: pieces, dm: DMPayload(cmv40Block: (length, 8), fillerFirst: true))
+        }
+        Self.expectAccepted(nal(10))
+        #expect(try #require(Self.convertedBytes(nal(10))).isEmpty == false)
+        Self.expectRejected(nal(11), "level 8 length 11 behind a level 253 block")
     }
 
     @Test("coefficient_data_type 1 (32-bit coefficients, no integer parts): the walk stays in step")

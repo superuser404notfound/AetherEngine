@@ -60,6 +60,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **`makeFrameExtractor(url:)` reuses the bytes the session already fetched.** With `sharesSourceBytes`, an extractor on
   the loaded URL (and with the same headers) reads what the session still holds instead of downloading it again. It also
   works when the host builds it before `load()`. Any other URL, and a one-request origin, keeps its own requests. See [api.md › sharesSourceBytes](docs/api.md#sharessourcebytes).
+- **LibDovi 2.4.0 (libdovi 3.5.0).** Damaged Dolby Vision metadata now gives an error where the old version could end the
+  app: 13,600 damaged samples ended 3.4 212 times and 3.5 not once. The engine already refused the known cases. Metadata
+  with a level 253 block, which 3.4 refused, is read too.
 - **FFmpegBuild 4.5.0.** H.266 (VVC) plays on the software path (decoder by @jstvn). `deinterlaceDecomb` keeps news
   tickers whole and combs less (AE#1501, by @classicjazz), and the GPU deinterlacers send both fields of a frame in one
   go (AE#1493, by @classicjazz). Software decoding on Intel Macs uses FFmpeg's assembly, up to 2.8 times fewer CPU

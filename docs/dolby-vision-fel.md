@@ -850,12 +850,14 @@ The inverse-NLQ table and the MMR coefficients are read from per-frame tables bo
 
 ### 6.3 Robustness
 
-**`DoviRpuGuard`** runs before libdovi, which is `panic=abort` and parses before it checks the CRC. It checks the RPU CRC (MPEG-2 CRC32 over the unescaped bytes) and pre-scans for the paths on which libdovi aborts:
+**`DoviRpuGuard`** runs before libdovi, which is `panic=abort`. It checks the RPU CRC (MPEG-2 CRC32 over the unescaped bytes) and pre-scans for the paths on which libdovi 3.4 aborted:
 
 - a polynomial piece with order 1 and linear interpolation (`unimplemented!` in the parser and the writer),
 - a reshaping curve that mixes polynomial and MMR pieces (it parses, then the writer indexes the polynomial list per piece out of bounds; mode 2 keeps the mapping of a MEL or residual-free RPU, only an FEL RPU's is dropped before the write),
 - pivot and block counts the payload cannot hold,
 - display-management block lengths the spec does not define.
+
+The engine has linked libdovi 3.5 since AetherEngine 8.0.0, which returns an error on these paths instead. Of 13,600 damaged RPUs with a repaired CRC, 3.4 aborted on 212 and 3.5 on none. The guard stays as a second line.
 
 This is a list of known paths, not a proof. Tests:
 
