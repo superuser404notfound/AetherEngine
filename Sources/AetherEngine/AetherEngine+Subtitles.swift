@@ -212,11 +212,15 @@ extension AetherEngine {
 
     /// Whether `selectSecondarySubtitleTrack(index:)` can show this track in the running session: a registered
     /// external file, or a track inside the source that the engine decodes itself. False for closed captions,
-    /// for tracks AVPlayer or a live playlist renders, and for an id that is not listed. The track already
-    /// showing as the primary one is not left out.
+    /// for tracks AVPlayer or a live playlist renders, for embedded tracks of an audio-only session and of a codec
+    /// without a decoder, and for an id that is not listed. The track already showing as the primary one is not
+    /// left out.
     public func canSelectSecondarySubtitleTrack(index: Int) -> Bool {
         if externalSubtitleRegistry[index] != nil { return true }
-        guard loadedURL != nil, let track = subtitleTracks.first(where: { $0.id == index }) else { return false }
+        guard loadedURL != nil, activeSubtitlePacketStore != nil,
+              let track = subtitleTracks.first(where: { $0.id == index }),
+              let codec = avcodec_descriptor_get_by_name(track.codec), avcodec_find_decoder(codec.pointee.id) != nil
+        else { return false }
         return !track.isExternal && !track.isNativelyRenderedSubtitle && !track.isClosedCaption
             && !Self.isLiveSubtitleRenditionTrackID(index)
     }
@@ -1812,7 +1816,7 @@ extension AetherEngine {
 
     /// The ids of the registered external subtitle tracks that read `url`, in registration order. More than one
     /// when a container is registered once per `sourceStreamIndex`. File URLs match in their standardized form,
-    /// others only when they are equal. Empty after `stop()` and for a new source.
+    /// others only when they are equal. A new source starts with the tracks its own load declares, `stop()` with none.
     public func externalSubtitleTrackIDs(for url: URL) -> [Int] {
         func key(_ url: URL) -> URL { url.isFileURL ? url.standardizedFileURL : url }
         let wanted = key(url)

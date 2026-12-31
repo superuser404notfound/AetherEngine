@@ -170,5 +170,11 @@ struct ProducerMarchCoverageTests {
         var left = VideoSegmentProvider.RequestRun()
         for index in [59, 60, 10, 60] { left.request(index) }
         #expect(!left.continues(60))
+
+        // AVPlayer dropped 60 for 62 and played on. A jump back there is no retry.
+        var dropped = VideoSegmentProvider.RequestRun()
+        for index in [59, 60, 62, 63, 64, 65] { dropped.request(index); if index != 60 { dropped.served(index) } }
+        dropped.request(60)
+        #expect(!dropped.continues(60))
     }
 }

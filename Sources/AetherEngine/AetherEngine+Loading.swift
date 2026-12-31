@@ -2603,6 +2603,10 @@ extension AetherEngine {
         let preferred = sharedOutputCoordinator.preferredSourceChannels ?? sourceChannels
         holdRendererChannelPreference()
         let mayRaise = channelRaiseIsSafe
+        if !mayRaise {
+            channelRaiseOwedToLoad = loadGeneration
+            raiseChannelPreferenceOnceSettled()
+        }
         await performRendererAudioSessionActivation {
             AetherEngine.applyRendererAudioSession(sourceChannels: preferred, mayRaise: mayRaise)
         }

@@ -1958,7 +1958,6 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         // A segment served from disk is part of the player's run too. Without it the restart for the next
         // one was published as a seek, and a host saw `isSeeking` while the picture played on.
         noteRequest(index)
-        noteServed(index)
         return url
     }
 
@@ -2039,6 +2038,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// AE#1211: the held-start offset is read here because these are the bytes AVPlayer now holds; the cache
     /// can re-adopt or evict the index before the placement is measured.
     func didServeMediaSegment(index: Int, delivered: Bool) {
+        // Only once the whole body is out: a progressive segment can be abandoned halfway, and AVPlayer then
+        // asks for it again.
+        if delivered { noteServed(index) }
         guard let segmentServedHandler else { return }
         segmentServedHandler(index, delivered, delivered ? cache.heldStartOffset(index) : nil,
                              delivered ? cache.openingVideoSeconds(index) : nil)
@@ -2361,9 +2363,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             SlowServeSignal(thresholdSeconds: slowServeThresholdSeconds, onSlow: $0)
         }
         defer { signal?.complete() }
-        let source = serveSource(at: index)
-        if source != nil { noteServed(index) }
-        return source
+        return serveSource(at: index)
     }
 
     // MARK: - Read-ahead restarts (AE#1217)
@@ -2386,18 +2386,20 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     struct RequestRun {
         private var last: Int?
         private var continuing = Set<Int>()
-        /// Asked for and not served yet. AVPlayer has two of these out at times, and its retry of the first
+        /// Asked for and not fully delivered yet. AVPlayer has two of these out at times, and its retry of the first
         /// looks like a jump back from the second (3 of 42 outage runs, AE#1496).
         private var open = Set<Int>()
 
         func continues(_ index: Int) -> Bool { continuing.contains(index) }
 
         mutating func request(_ index: Int) {
-            if open.contains(index) { return }
+            // Near the newest request only. One AVPlayer dropped stays open, and a jump back to it much later
+            // is a jump.
+            if let last, abs(index - last) <= 2, open.contains(index) { return }
             if let last, VideoSegmentProvider.requestContinuesRun(
                 index: index, previous: last, continuedBefore: continuing.contains(index)) {
                 // Bounded: only the requests still waiting on a restart decision matter.
-                if continuing.count > 32 { continuing.removeAll() }
+                if continuing.count > 32 { continuing.formIntersection([last, last - 1, last - 2]) }
                 continuing.insert(index)
             } else {
                 // The player went elsewhere. Coming back to a segment it left waiting is a jump again.

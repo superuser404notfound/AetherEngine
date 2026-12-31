@@ -95,6 +95,8 @@ extension AetherEngine {
     /// Whether an activation may raise the count itself. Any other route change does not hold it back: a title
     /// that starts behind a display mode switch gets its count before the first sample, not in the middle of it.
     var channelRaiseIsSafe: Bool {
+        // Lost, or back and not noticed yet: reading the route can take seconds.
+        if hdmiOutputLost { return false }
         guard let hdmiReturnedAt else { return true }
         let passed = Double(DispatchTime.now().uptimeNanoseconds - hdmiReturnedAt.uptimeNanoseconds) / 1_000_000_000
         return passed >= Self.channelRaiseSettleSeconds
@@ -103,7 +105,9 @@ extension AetherEngine {
     /// Rewrites the channel preference when the route or the source's channel count moved. Also run
     /// after an in-place live audio switch (AE#1100), which changes the source side without a load.
     func refreshRendererChannelPreference(reason: String, mayRaise: Bool = true) {
-        guard ownsChannelPreference else { return }
+        let isOwed = mayRaise && channelRaiseOwedToLoad == loadGeneration
+        if mayRaise { channelRaiseOwedToLoad = nil }
+        guard ownsChannelPreference || isOwed else { return }
         // Bitstream passthrough keeps "no preference" (`BitstreamOutput`); the MAT detour's own route
         // changes land here too.
         guard !bitstreamPassthroughCandidate() else { return }

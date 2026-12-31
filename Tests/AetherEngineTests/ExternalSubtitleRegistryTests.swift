@@ -61,13 +61,16 @@ struct ExternalSubtitleRegistryTests {
         defer { engine.stop() }
         engine.loadedURL = URL(string: "https://s/film.mkv")!
         engine.subtitleTracks = [
-            track(2, "subrip"), track(3, "hdmv_pgs_subtitle"), track(4, "eia_608"),
+            track(2, "subrip"), track(3, "hdmv_pgs_subtitle"), track(4, "eia_608"), track(5, "ttml"),
             track(AetherEngine.a53ClosedCaptionTrackID, "eia_608"),
             track(AetherEngine.cea708ClosedCaptionTrackIDBase + 2, "eia_708"),
             track(200_000, "webvtt", native: true),
             track(AetherEngine.liveSubtitleRenditionTrackIDBase, "webvtt"),
         ]
         let sidecar = engine.addExternalSubtitleTrack(makeTrack("a"))
+        // An audio-only session lists embedded subtitles and keeps no packets for them.
+        #expect(engine.subtitleTracks.map(\.id).filter { engine.canSelectSecondarySubtitleTrack(index: $0) } == [sidecar.id])
+        engine.softwareSubtitlePacketStore = SubtitlePacketStore()
         #expect(engine.subtitleTracks.map(\.id).filter { engine.canSelectSecondarySubtitleTrack(index: $0) }
                 == [2, 3, sidecar.id])
         #expect(!engine.canSelectSecondarySubtitleTrack(index: 9))

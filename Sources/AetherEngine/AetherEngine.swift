@@ -1699,6 +1699,9 @@ public final class AetherEngine: ObservableObject {
     var channelPreferenceRaise: Task<Void, Never>?
     /// When a lost HDMI output was last listed again, for an activation that falls into the time it needs to settle.
     var hdmiReturnedAt: DispatchTime?
+    /// The load whose activation was not allowed to raise the channel count. AVPlayer's audio path activates
+    /// too and does not own the preference afterwards, so the raise it is owed is remembered here.
+    var channelRaiseOwedToLoad: UInt64?
     /// The HDMI output went away and nothing took its place yet (tvOS). See `noteHDMIOutput`.
     var hdmiOutputLost = false
     /// How often the HDMI output went away, so an answer about one loss is not taken for the next.
