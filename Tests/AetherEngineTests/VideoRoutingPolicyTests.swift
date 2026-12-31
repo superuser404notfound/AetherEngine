@@ -234,7 +234,39 @@ struct VideoRoutingPolicyTests {
         #expect(VideoRoutingPolicy.routesH264AheadOfProbe(
             profile: 244, pixelFormat: AV_PIX_FMT_YUV444P.rawValue, nativeRendersNon420H264: false))
         #expect(!VideoRoutingPolicy.routesH264AheadOfProbe(
-            profile: 244, pixelFormat: AV_PIX_FMT_YUV444P.rawValue, nativeRendersNon420H264: true))
+            profile: 244, pixelFormat: AV_PIX_FMT_YUV444P.rawValue, nativeRendersNon420H264: true,
+            nativeRenders444H264: true))
+    }
+
+    /// The iPhone rule: 4:4:4 goes software although the probe says yes, 4:2:2 stays native.
+    @Test("H.264 4:4:4 alone goes software where only 4:4:4 does not render natively")
+    func only444SoftwareWhereOnly444DoesNotRender() {
+        func software(profile: Int32, _ format: AVPixelFormat?) -> Bool {
+            VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
+                codecID: AV_CODEC_ID_H264, dvProfile: nil, h264Profile: profile,
+                pixelFormat: format?.rawValue ?? -1, nativeRendersNon420H264: true,
+                nativeRenders444H264: false, canHardwareDecode: { true })
+        }
+        #expect(software(profile: 244, AV_PIX_FMT_YUV444P))
+        #expect(software(profile: 244, nil))
+        #expect(software(profile: 44 | 0x800, nil))
+        #expect(!software(profile: 244, AV_PIX_FMT_YUV420P))
+        #expect(!software(profile: 122, AV_PIX_FMT_YUV422P))
+        #expect(!software(profile: 122, nil))
+        #expect(!software(profile: 100, AV_PIX_FMT_YUV420P))
+        #expect(!software(profile: AV_PROFILE_UNKNOWN, nil))
+    }
+
+    @Test("a 4:4:4 stream the routing sent to software is not handed back to VideoToolbox")
+    func hwaccelRefuses444WhereNativeDoesNotRenderIt() {
+        func hardware(_ format: AVPixelFormat) -> Bool {
+            SoftwareVideoDecoder.usesVideoToolbox(
+                preferred: true, codecID: AV_CODEC_ID_H264, singleThreaded: false, h264Profile: 244,
+                pixelFormat: format.rawValue, nativeRendersNon420H264: true, nativeRenders444H264: false)
+        }
+        #expect(!hardware(AV_PIX_FMT_YUV444P))
+        #expect(hardware(AV_PIX_FMT_YUV420P))
+        #expect(hardware(AV_PIX_FMT_YUV422P))
     }
 
     @Test("4:2:0 H.264, an unknown profile, and HEVC keep the probe's answer")
@@ -253,10 +285,10 @@ struct VideoRoutingPolicyTests {
     func non420RuleOffWhereNativeRendersIt() {
         #expect(!VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
             codecID: AV_CODEC_ID_H264, dvProfile: nil, h264Profile: 244,
-            nativeRendersNon420H264: true, canHardwareDecode: { true }))
+            nativeRendersNon420H264: true, nativeRenders444H264: true, canHardwareDecode: { true }))
         #expect(VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
             codecID: AV_CODEC_ID_H264, dvProfile: nil, h264Profile: 244,
-            nativeRendersNon420H264: true, canHardwareDecode: { false }))
+            nativeRendersNon420H264: true, nativeRenders444H264: true, canHardwareDecode: { false }))
     }
 
     @Test("8-bit HEVC under PQ goes software only where the native path loses its chroma")

@@ -25,7 +25,7 @@ struct SoftwareDecoderVideoToolboxTests {
             nativeRendersNon420H264: false))
         #expect(SoftwareVideoDecoder.usesVideoToolbox(
             preferred: true, codecID: AV_CODEC_ID_H264, singleThreaded: false, h264Profile: profile,
-            nativeRendersNon420H264: true))
+            nativeRendersNon420H264: true, nativeRenders444H264: true))
         #expect(SoftwareVideoDecoder.usesVideoToolbox(
             preferred: true, codecID: AV_CODEC_ID_H264, singleThreaded: false, h264Profile: 100,
             nativeRendersNon420H264: false))

@@ -219,6 +219,7 @@ enum VideoRoutingPolicy {
         h264Profile: Int32 = AV_PROFILE_UNKNOWN,
         pixelFormat: Int32 = -1,
         nativeRendersNon420H264: Bool = VideoRoutingPolicy.nativeRendersNon420H264,
+        nativeRenders444H264: Bool = VideoRoutingPolicy.nativeRenders444H264,
         eightBitPQ: Bool = false,
         nativeRendersEightBitPQ: Bool = VideoRoutingPolicy.nativeRendersEightBitPQ,
         canHardwareDecode: () -> Bool
@@ -229,7 +230,8 @@ enum VideoRoutingPolicy {
         case AV_CODEC_ID_HEVC where !nativeRendersEightBitPQ && eightBitPQ:
             return true
         case AV_CODEC_ID_H264 where routesH264AheadOfProbe(
-            profile: h264Profile, pixelFormat: pixelFormat, nativeRendersNon420H264: nativeRendersNon420H264):
+            profile: h264Profile, pixelFormat: pixelFormat, nativeRendersNon420H264: nativeRendersNon420H264,
+            nativeRenders444H264: nativeRenders444H264):
             return true
         case AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1:
             return !canHardwareDecode()
@@ -240,11 +242,22 @@ enum VideoRoutingPolicy {
 
     /// Whether the native path puts H.264 High 4:2:2 / High 4:4:4 on screen in time. Measured false on an
     /// Apple TV 4K (A10X), although VideoToolbox builds a hardware session for the config record. Only tvOS
-    /// is ruled out; every other platform keeps the probe's answer, which is what the gate asked before.
+    /// is ruled out for both; iOS is ruled out for 4:4:4 alone (`nativeRenders444H264`). Everything else
+    /// keeps the probe's answer.
     #if os(tvOS)
     static let nativeRendersNon420H264 = false
     #else
     static let nativeRendersNon420H264 = true
+    #endif
+
+    /// The same question for 4:4:4 alone, which an iPhone does not show either. Measured on an iPhone SE
+    /// (A13, iOS 17.5): the probe answers yes for High 4:4:4 Predictive at 720x406, the item is
+    /// `readyToPlay`, no picture comes in 13 s, and a decode session given the first pictures refuses them with
+    /// -12909. H.264 4:2:2 plays natively on the same phone, so it keeps the probe's answer there.
+    #if os(tvOS) || (os(iOS) && !targetEnvironment(macCatalyst))
+    static let nativeRenders444H264 = false
+    #else
+    static let nativeRenders444H264 = true
     #endif
 
     /// Whether the native path shows 8-bit HEVC under PQ in its own colours. Measured false on
@@ -279,13 +292,26 @@ enum VideoRoutingPolicy {
         return described.pointee.comp.0.depth == 8
     }
 
-    /// Whether the tvOS rule sends this H.264 stream to software without asking the probe. The load uses it
+    /// Whether the tvOS / iOS rule sends this H.264 stream to software without asking the probe. The load uses it
     /// to skip the AE#348 re-ask after the panel settles, which only a probe answer needs.
     static func routesH264AheadOfProbe(
         profile: Int32, pixelFormat: Int32 = -1,
-        nativeRendersNon420H264: Bool = VideoRoutingPolicy.nativeRendersNon420H264
+        nativeRendersNon420H264: Bool = VideoRoutingPolicy.nativeRendersNon420H264,
+        nativeRenders444H264: Bool = VideoRoutingPolicy.nativeRenders444H264
     ) -> Bool {
-        !nativeRendersNon420H264 && h264ChromaIsNot420(profile: profile, pixelFormat: pixelFormat)
+        (!nativeRendersNon420H264 && h264ChromaIsNot420(profile: profile, pixelFormat: pixelFormat))
+            || (!nativeRenders444H264 && h264ChromaIs444(profile: profile, pixelFormat: pixelFormat))
+    }
+
+    /// Whether H.264 carries 4:4:4 chroma, read the way `h264ChromaIsNot420` reads it: the pixel format
+    /// first, and without one the profiles 244 and 44.
+    static func h264ChromaIs444(profile: Int32, pixelFormat: Int32 = -1) -> Bool {
+        if pixelFormat >= 0, let desc = av_pix_fmt_desc_get(AVPixelFormat(rawValue: pixelFormat)) {
+            return desc.pointee.nb_components >= 3
+                && desc.pointee.log2_chroma_w == 0 && desc.pointee.log2_chroma_h == 0
+        }
+        guard profile >= 0 else { return false }
+        return [244, 44].contains(profile & ~0x800)
     }
 
     /// Whether H.264 carries 4:2:2 or 4:4:4 chroma. The pixel format decides when the probe found one:

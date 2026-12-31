@@ -106,6 +106,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 - **Apple TV keeps Atmos when playback starts on centre dialogue.** The stereo check mistook the dialogue
   for silence and fell back to 5.1. The check now includes the centre channel in a 7.1 decode.
+- **H.264 4:4:4 films play on an iPhone (by @playovahq).** VideoToolbox answers that it can decode High 4:4:4 Predictive,
+  so the native path kept the film, reached `readyToPlay` and showed no picture. On iOS such a film now takes the
+  software path without asking, as it already does on tvOS. 4:2:2 plays natively there and keeps the probe's answer.
+  See [formats.md › High profiles](docs/formats.md#high-profiles-without-a-hardware-decoder).
 - **Playback no longer freezes minutes after a long source outage (AE#1494, reported and analysed by @samimt55).** With a
   deep buffer, the native path restarted its producer below the media it still held once the source was back. When it
   reached a segment it had to write again, nobody did, and the item failed about two minutes later. The engine now
