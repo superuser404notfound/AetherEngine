@@ -13,10 +13,10 @@ the public-API contract.
 ### Fixed
 
 - **A dead live channel on a server that answers slowly is given up on too (AE#1520, reported by @cmcpherson274).** 8.0.0 only
-  looked for more than ten connections within a second, and a server far away never gets there. Ten answers in a row that
+  looked for more than ten connections within a second, and a server far away never gets there. More than ten answers in a row that
   begin with the same bytes, hold 512 KB or less and arrive within 10 s now count as well.
-- **`playbackPhase` no longer reads `.playing` after the engine has given up on a live source (AE#1520, reported by
-  @cmcpherson274).** It reads `.stalled(reconnecting: false)` until a new source delivers.
+- **`playbackPhase` no longer reads `.playing` after a live source could not be reopened (AE#1520, reported by
+  @cmcpherson274).** Once the reopens are used up it reads `.stalled(reconnecting: false)` until a source delivers again.
 
 ## [8.0.0] - 2026-12-31
 

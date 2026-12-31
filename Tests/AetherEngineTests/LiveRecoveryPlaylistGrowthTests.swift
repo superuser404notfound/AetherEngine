@@ -88,6 +88,15 @@ struct LiveRecoveryPlaylistGrowthTests {
         try await waitFor { (engine.liveSegmentCountSnapshot ?? 0) > beforeLoss }
     }
 
+    private final class PhaseLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var phases: [ReaderNetworkPhase] = []
+        func note(_ phase: ReaderNetworkPhase) { lock.withLock { phases.append(phase) } }
+        func clear() { lock.withLock { phases.removeAll() } }
+        func contains(_ phase: ReaderNetworkPhase) -> Bool { lock.withLock { phases.contains(phase) } }
+        var last: ReaderNetworkPhase? { lock.withLock { phases.last } }
+    }
+
     @Test("an exhausted repeated source resumes into the same DVR when new media arrives", .timeLimit(.minutes(3)))
     func parkedReplayRecoveryResumesWithoutAppendingOldMedia() async throws {
         let observed = Observed()
@@ -101,6 +110,8 @@ struct LiveRecoveryPlaylistGrowthTests {
             })
         observed.watch(engine)
         engine.onLiveSourceReplayExhausted = { observed.noteSourceReset() }
+        let phases = PhaseLog()
+        engine.onNetworkPhaseChanged = { phases.note($0) }
         _ = try engine.start()
         defer { engine.stop() }
         let cache = try #require(engine.cache)
@@ -110,12 +121,16 @@ struct LiveRecoveryPlaylistGrowthTests {
         #expect(engine.liveSegmentCountSnapshot == originalCount,
                 "every repeated source must leave the admitted timeline unchanged")
         #expect(provider.liveProductionHalted)
+        #expect(phases.last == .exhausted)
         observed.admitNewMedia()
+        phases.clear()
         let resetsBeforeRetry = observed.sourceResets
         #expect(engine.retryLiveSourceRecovery())
         #expect(!provider.liveProductionHalted, "the retry lifts the halt before the reopen runs")
         #expect(engine.retryLiveSourceRecovery(), "duplicate host notification coalesces")
         try await waitFor { (engine.liveSegmentCountSnapshot ?? 0) > originalCount }
+        // This source has no AVIOReader to say that it delivers again (AE#1520).
+        #expect(phases.contains(.flowing), "the phase stays stalled over a running picture")
         #expect(engine.cache === cache)
         #expect(engine.provider === provider)
         // The new broadcast is finite and every later reopen repeats it, so a slow runner can see the

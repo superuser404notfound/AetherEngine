@@ -1584,6 +1584,9 @@ extension HLSVideoEngine {
             oldDem?.close()
             if freshReader != nil { oldReader?.close() }
             newProd.start()
+            // Only `AVIOReader` reports deliveries. The probe has just read from this source, so a source on
+            // a custom reader is up again, and nobody else would take the phase off `.exhausted` (AE#1520).
+            if !(dem.avioProvider is AVIOReader) { onNetworkPhaseChanged?(.flowing) }
             EngineLog.emit(
                 "[HLSVideoEngine] live reopen succeeded on attempt \(attempt): "
                 + "continuing at seg\(nextIndex) (outputEnd=\(String(format: "%.1f", outputEnd))s)",

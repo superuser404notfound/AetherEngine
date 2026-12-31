@@ -1144,10 +1144,10 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     private var previousLiveConnectionHead = Data()
     /// The ladder was charged for a flood, and nothing new has come since.
     private var liveFloodCharged = false
-    /// Connections in a row, the last ones first, that were as short as a dead channel's and began with the
+    /// When the last connections in a row started that were as short as a dead channel's and began with the
     /// same bytes as the one before. A server that answers slowly never starts ten within a second, so this
-    /// has its own, longer window. That window keeps a short "channel offline" clip in a loop playing: it is
-    /// asked for only as fast as it is watched.
+    /// has its own, longer window. A looped clip of this size looks the same from here and is given up on
+    /// too; a longer one is not.
     private var liveRepeatStarts: [DispatchTime] = []
     static let liveRepeatWindowSeconds = 10.0
     static let liveFloodConnections = 10
