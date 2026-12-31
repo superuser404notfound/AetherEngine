@@ -21,12 +21,19 @@ struct DeinterlaceHardwareTests {
         && DeinterlaceFilter.linkedHardwareFilters == DeinterlaceFilter.hardwareFilterNames
 
     /// AE#1413. The filters that know the option get it, and yadif, which would refuse it, does not.
-    /// The preference test below fails too when the linked build lacks the option, because the graph
-    /// then falls through to yadif.
     @Test func strictStillGoesToTheBwdifFilters() {
-        #expect(DeinterlaceFilter.stillOptions(for: "bwdif_videotoolbox") == ":strict_still=1")
-        #expect(DeinterlaceFilter.stillOptions(for: "bwdecomb_videotoolbox") == ":strict_still=1")
-        #expect(DeinterlaceFilter.stillOptions(for: "yadif_videotoolbox").isEmpty)
+        #expect(DeinterlaceFilter.stillOptions(for: "bwdif_videotoolbox", height: 1080) == ":strict_still=1")
+        #expect(DeinterlaceFilter.stillOptions(for: "bwdecomb_videotoolbox", height: 1080) == ":strict_still=1")
+        #expect(DeinterlaceFilter.stillOptions(for: "yadif_videotoolbox", height: 1080).isEmpty)
+    }
+
+    /// The gain is at 1080i. SD runs without the option and keeps the GPU time.
+    @Test func strictStillStaysOffForSD() {
+        for name in ["bwdif_videotoolbox", "bwdecomb_videotoolbox", "yadif_videotoolbox"] {
+            #expect(DeinterlaceFilter.stillOptions(for: name, height: 480).isEmpty)
+            #expect(DeinterlaceFilter.stillOptions(for: name, height: 576).isEmpty)
+        }
+        #expect(DeinterlaceFilter.stillOptions(for: "bwdif_videotoolbox", height: 578) == ":strict_still=1")
     }
 
     private func makeFrame(pts: Int64, height: Int32 = 64) -> UnsafeMutablePointer<AVFrame> {
@@ -169,6 +176,24 @@ struct DeinterlaceHardwareTests {
         try #require(small.ensureGraph(frame: smallFrame!, timeBase: timeBase))
         #expect(small.activeDeinterlace?.filter == "yadif_videotoolbox")
         #expect(small.failedHardwareFilters == ["bwdif_videotoolbox"])
+    }
+
+    /// AE#1413. The other tests use small frames, which get no `strict_still`. When the linked build
+    /// lacks the option, these graphs fall through to yadif.
+    @Test("AE#1413: the linked filters take strict_still on a 1080-line frame",
+          .enabled(if: DeinterlaceHardwareTests.bothFiltersLinked, "needs both GPU deinterlacers and a Metal device"))
+    func strictStillBuildsAt1080() throws {
+        for decomb in DeinterlaceFilter.decombAvailable ? [false, true] : [false] {
+            let filter = DeinterlaceFilter()
+            filter.config = DeinterlaceConfig(mode: .auto, fieldRate: .field, decomb: decomb)
+            defer { filter.teardown() }
+            var frame: UnsafeMutablePointer<AVFrame>? = makeFrame(pts: 0, height: 1080)
+            defer { av_frame_free(&frame) }
+            try #require(filter.ensureGraph(frame: frame!, timeBase: AVRational(num: 1, den: 30)))
+            #expect(filter.activeDeinterlace?.filter
+                    == (decomb ? DeinterlaceFilter.decombFilterName : "bwdif_videotoolbox"))
+            #expect(filter.failedHardwareFilters.isEmpty)
+        }
     }
 
     /// AE#1230: the opt-in filter in the linked build, on a GPU that runs it.
