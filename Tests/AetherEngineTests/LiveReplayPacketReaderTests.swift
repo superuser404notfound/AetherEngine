@@ -60,6 +60,32 @@ struct LiveReplayPacketReaderTests {
         #expect(output.map(\.stream) == input.map(\.stream))
     }
 
+    @Test("restarts that are all announced before the first step back keep every round", arguments: [2, 3])
+    func announcementsAheadOfThePackets(restarts: Int) throws {
+        let round = packets(0..<60)
+        let input = Array(repeating: round, count: restarts + 1).flatMap { $0 }
+        var delivered = 0
+        let looped = LiveReplayPacketReader(videoIndex: 0, audioIndex: 1, videoTimeBase: 0.1, audioTimeBase: 0.1,
+                                            announcedClockRestarts: { delivered > 20 ? restarts : 0 })
+        let output = try read(input, reader: looped) { delivered = $0 }
+        #expect(output.map(\.time) == input.map(\.time))
+        #expect(output.map(\.stream) == input.map(\.stream))
+    }
+
+    @Test("sound that steps back later than the picture does not spend the next round's announcement")
+    func soundStepsBackBehindThePicture() throws {
+        let video = { (range: Range<Int64>) in range.map { Sample(stream: 0, time: $0) } }
+        let audio = { (range: Range<Int64>) in range.map { Sample(stream: 1, time: $0) } }
+        let seam = video(0..<20) + audio(50..<60) + packets(0..<20).filter { $0.stream == 1 } + packets(20..<50)
+        let input = packets(0..<50) + video(50..<60) + seam + video(50..<60) + seam
+        var delivered = 0
+        let looped = LiveReplayPacketReader(videoIndex: 0, audioIndex: 1, videoTimeBase: 0.1, audioTimeBase: 0.1,
+                                            announcedClockRestarts: { delivered > 20 ? 2 : 0 })
+        let output = try read(input, reader: looped) { delivered = $0 }
+        #expect(output.map(\.time) == input.map(\.time))
+        #expect(output.map(\.stream) == input.map(\.stream))
+    }
+
     @Test("media delivered twice behind an announced restart is still removed")
     func replayAfterAnAnnouncedRound() throws {
         let round = packets(0..<200)

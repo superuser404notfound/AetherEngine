@@ -34,12 +34,36 @@ final class LiveReplayPacketReader: @unchecked Sendable {
     /// A channel that airs one recording over and over repeats it to the byte, behind a restart its playlist
     /// announces. Taken for a replay, whole rounds were held back and the picture stood still.
     private let announcedClockRestarts: () -> Int
-    private var seenClockRestarts = 0
-    private var noticedClockRestarts = 0
-    private var noticedAtSeconds = 0.0
+    private var videoRestarts = AnnouncedRestarts()
+    private var audioRestarts = AnnouncedRestarts()
     /// An announced restart whose clock goes on (an ad break) excuses no later step back. Longer than what the
     /// reader can hold between the announcement and the packets behind it.
     private static let announcementHoldsForSeconds = 60.0
+
+    /// The announcements one stream has met. The ingest counts a restart when it queues the segment, so several can
+    /// be known before the first step back is read. Each step spends one, and picture and sound step at different
+    /// packets, so each keeps its own count and measures time on its own clock.
+    private struct AnnouncedRestarts {
+        private(set) var spent = 0
+        private var noticed = 0
+        private var sinceSeconds = 0.0
+        var isPending: Bool { spent < noticed }
+
+        mutating func note(_ count: Int, at seconds: Double) {
+            if count != noticed {
+                noticed = count
+                sinceSeconds = seconds
+            } else if isPending, seconds - sinceSeconds > LiveReplayPacketReader.announcementHoldsForSeconds {
+                spent = noticed
+            }
+        }
+
+        /// What stays pending is measured from here, because the clock before the step is gone.
+        mutating func spendOne(at seconds: Double) {
+            spent += 1
+            sinceSeconds = seconds
+        }
+    }
 
     /// In front of the guard: what the source sends again from before a clock restart.
     private let programReplay: LiveProgramReplayFilter<UnsafeMutablePointer<AVPacket>>
@@ -73,7 +97,8 @@ final class LiveReplayPacketReader: @unchecked Sendable {
         }
     }
 
-    /// Only explicit positioning invalidates source history. Transport reconnects retain it.
+    /// Explicit positioning invalidates source history here, and an announced restart does in `read`.
+    /// Transport reconnects retain it.
     func reset() {
         free(pending); free(Array(ready.dropFirst(readyIndex)))
         pending.removeAll(); ready.removeAll(); readyIndex = 0; pendingBytes = 0
@@ -162,9 +187,8 @@ final class LiveReplayPacketReader: @unchecked Sendable {
                 signature = .init(stream: stream, dts: packet.pointee.dts, pts: packet.pointee.pts,
                     payload: UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)))
             }
-            if signature != nil { noteAnnouncedRestarts(at: seconds) }
-            if let stream, let signature, !guardState.isDroppingReplay, isAnnouncedRestart(stream, dts: signature.dts, timeBase: timeBase) {
-                seenClockRestarts = announcedClockRestarts()
+            if let stream, let signature,
+               beginsAnnouncedRound(stream, dts: signature.dts, seconds: seconds, timeBase: timeBase) {
                 if !pending.isEmpty {
                     pending.append(Pending(packet: packet, signature: signature, seconds: seconds, duplicate: false))
                     try finish(verified: false)
@@ -249,20 +273,19 @@ final class LiveReplayPacketReader: @unchecked Sendable {
         }
     }
 
-    private func noteAnnouncedRestarts(at seconds: Double) {
-        let restarts = announcedClockRestarts()
-        if restarts != noticedClockRestarts {
-            noticedClockRestarts = restarts
-            noticedAtSeconds = seconds
-        } else if restarts != seenClockRestarts, seconds - noticedAtSeconds > Self.announcementHoldsForSeconds {
-            seenClockRestarts = restarts
-        }
-    }
-
-    private func isAnnouncedRestart(_ stream: LivePacketReplayGuard.Stream, dts: Int64, timeBase: Double) -> Bool {
+    /// Whether this packet is the first behind a restart the playlist announced. The stream that steps back second
+    /// spends its announcement too, but the history was already cleared for that restart.
+    private func beginsAnnouncedRound(_ stream: LivePacketReplayGuard.Stream, dts: Int64, seconds: Double,
+                                      timeBase: Double) -> Bool {
         let frontier = stream == .video ? videoFrontier : audioFrontier
-        guard frontier != Int64.min, announcedClockRestarts() != seenClockRestarts else { return false }
-        return (Double(frontier) - Double(dts)) * timeBase >= HLSSegmentProducer.discontinuityBackwardThresholdSeconds
+        var restarts = stream == .video ? videoRestarts : audioRestarts
+        defer { if stream == .video { videoRestarts = restarts } else { audioRestarts = restarts } }
+        restarts.note(announcedClockRestarts(), at: seconds)
+        guard restarts.isPending, !guardState.isDroppingReplay, frontier != Int64.min,
+              (Double(frontier) - Double(dts)) * timeBase >= HLSSegmentProducer.discontinuityBackwardThresholdSeconds
+        else { return false }
+        restarts.spendOne(at: seconds)
+        return restarts.spent > (stream == .video ? audioRestarts : videoRestarts).spent
     }
 
     private func admit(_ entry: Pending) {

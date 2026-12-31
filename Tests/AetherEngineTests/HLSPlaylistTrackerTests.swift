@@ -78,6 +78,21 @@ final class HLSPlaylistTrackerTests: XCTestCase {
         let new = tracker.newSegments(in: playlist(sequence: 500, uris: ["x", "y", "z", "w", "v", "u"]))
         XCTAssertEqual(new.map(\.uri), ["w", "v", "u"])
         XCTAssertTrue(new[0].discontinuityBefore, "rejoin must be marked as a discontinuity")
+        XCTAssertEqual(new.map(\.isRejoin), [true, false, false], "the seam is the tracker's own, not the playlist's")
+    }
+
+    func testADiscontinuityThePlaylistDeclaresIsNotARejoin() {
+        var tracker = HLSPlaylistTracker(edgeOffset: 3, minJoinCoverageSeconds: 8)
+        _ = tracker.newSegments(in: playlist(sequence: 100, uris: ["a", "b", "c"]))
+        var refreshed = playlist(sequence: 101, uris: ["b", "c"])
+        refreshed = HLSMediaPlaylist(
+            targetDuration: 4, mediaSequence: 101,
+            segments: refreshed.segments + [HLSMediaSegment(uri: "d", duration: 4, discontinuityBefore: true)],
+            hasEndList: false, isEncrypted: false, hasUnsupportedEncryption: false, hasMap: false)
+        let new = tracker.newSegments(in: refreshed)
+        XCTAssertEqual(new.map(\.uri), ["d"])
+        XCTAssertTrue(new[0].discontinuityBefore)
+        XCTAssertFalse(new[0].isRejoin)
     }
 
     // MARK: - #199: MEDIA-SEQUENCE regression (encoder restart / looped test pool)
@@ -92,6 +107,7 @@ final class HLSPlaylistTrackerTests: XCTestCase {
         let rejoined = tracker.newSegments(in: playlist(sequence: 0, uris: ["x", "y", "z"]))
         XCTAssertEqual(rejoined.map(\.uri), ["x", "y", "z"], "third consecutive regression rejoins at the new edge")
         XCTAssertTrue(rejoined[0].discontinuityBefore, "reset rejoin must be marked as a discontinuity")
+        XCTAssertEqual(rejoined.map(\.isRejoin), [true, false, false])
         // Cursor continues normally on the new sequence axis.
         let next = tracker.newSegments(in: playlist(sequence: 1, uris: ["y", "z", "w"]))
         XCTAssertEqual(next.map(\.uri), ["w"])
