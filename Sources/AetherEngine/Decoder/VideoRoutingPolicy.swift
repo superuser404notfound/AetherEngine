@@ -256,6 +256,22 @@ enum VideoRoutingPolicy {
     static let nativeRendersEightBitPQ = true
     #endif
 
+    /// Whether AVPlayer on this hardware model shows H.264 only from the next IDR on. Read from the log of an
+    /// Apple TV 4K (1st generation, A10X, tvOS 26.6.1): a 1080p Blu-ray film resumed on four keyframes, and
+    /// one start had a picture at once, two got theirs 6 and 17 s into the sound, exactly at a later keyframe, and
+    /// one had none in 15 s (docs/measurements.md). That those keyframes were the IDRs is inferred. No other
+    /// model has been seen doing it.
+    static func nativeNeedsIDREntry(hardwareModel: String) -> Bool {
+        hardwareModel == "AppleTV6,2"
+    }
+
+    /// Whether an A10X is known to decode this H.264 on the CPU: up to 1080p30. Two 1080p24 films ran there at
+    /// 18 to 30% of the CPU; 50 and 60 fps and 2160p were never measured, and a picture that stutters all the way
+    /// through is worse than one that waits after a skip. An unknown rate counts as film.
+    static func cpuKeepsUpWithOpenEntryH264(width: Int32, height: Int32, frameRate: Double?) -> Bool {
+        width <= 1920 && height <= 1088 && (frameRate ?? 24) <= 30.5
+    }
+
     /// 8-bit samples tagged PQ. An unknown pixel format is not evidence of anything.
     static func isEightBitPQ(pixelFormat: Int32, transfer: AVColorTransferCharacteristic) -> Bool {
         guard transfer == AVCOL_TRC_SMPTE2084,

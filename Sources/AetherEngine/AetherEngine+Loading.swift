@@ -2878,7 +2878,8 @@ extension AetherEngine {
             option: loadedOptions.softwarePathHardwareDecode,
             softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale,
             softwareOnlyForVideoProcessing: sourceSoftwareOnlyForVideoProcessing,
-            softwareOnlyForEightBitPQ: sourceSoftwareOnlyForEightBitPQ)
+            softwareOnlyForEightBitPQ: sourceSoftwareOnlyForEightBitPQ,
+            hardwareNeedsIDREntry: sourceSoftwareForOpenEntryPoints)
         host.followsAbsentAudio = !(customReader is LiveIngestSourceInfo)
         host.onLiveAudioAnswer = { [weak self, weak host] answer in
             guard let self, let host, self.softwareHost === host else { return }
@@ -3775,12 +3776,15 @@ extension AetherEngine {
                     fieldOrder: codecpar.pointee.field_order,
                     spsIndicatesInterlaced: VideoRoutingPolicy.spsIndicatesInterlaced(codecParameters: codecpar))
                 // The outgoing title's answer, unless AVPlayer plays this one too.
+                sourceSoftwareForOpenEntryPoints = sourceSoftwareForOpenEntryPoints
+                    && codecpar.pointee.codec_id == AV_CODEC_ID_H264
                 sourceSoftwareOnlyForUpscale = sourceSoftwareOnlyForUpscale && !reopenedRequiresDeinterlaceWarmup
                     && [AV_CODEC_ID_H264, AV_CODEC_ID_HEVC].contains(codecpar.pointee.codec_id)
             } else {
                 sourceVideoStereoLayout = nil
                 sourceVideoScan = .unknown
                 sourceSoftwareOnlyForUpscale = false
+                sourceSoftwareForOpenEntryPoints = false
             }
         } else if !titleChanges, sourceVideoStereoLayout == nil, pendingFramePacking == nil,
                   let pre = customPreopened, let stream = pre.stream(at: pre.videoStreamIndex) {

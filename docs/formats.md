@@ -42,7 +42,7 @@ The audio columns describe the native path. The software host decodes every trac
 
 | Codec | Plays? | Route | Notes |
 | --- | --- | --- | --- |
-| H.264, progressive | Yes | Native | Software where VideoToolbox lacks the profile (High 4:2:2 / 4:4:4 / High 10), and High 4:2:2 / 4:4:4 on tvOS VOD ([why](#high-profiles-without-a-hardware-decoder)) |
+| H.264, progressive | Yes | Native | Software where VideoToolbox lacks the profile (High 4:2:2 / 4:4:4 / High 10), High 4:2:2 / 4:4:4 on tvOS VOD ([why](#high-profiles-without-a-hardware-decoder)), and open-GOP VOD on the Apple TV 4K (1st generation) ([why](#open-gop-h264-on-the-apple-tv-4k-1st-generation)) |
 | H.264, interlaced | Yes | Software, deinterlaced | On VOD the field order is checked first; progressive content goes back to native ([Interlaced H.264](#interlaced-h264)) |
 | H.264 MVC (3D Blu-ray, both views in one track) | Base view, 2D | Software | [3D Blu-ray MVC](#3d-blu-ray-mvc) |
 | HEVC Main / Main 10 | Yes | Native | HEVC Rext (4:2:2 / 4:4:4 / 12-bit) goes software where VideoToolbox has no decoder for it, and 8-bit under PQ on tvOS VOD ([why](#high-profiles-without-a-hardware-decoder)) |
@@ -255,6 +255,7 @@ Native AVPlayer path, VideoToolbox:
 | Interlaced H.264 | AVPlayer does not deinterlace, so 1080i / 576i broadcast would show combing (#107). Routed on the declared field order, checked against decoded frames on VOD (#232) | libavcodec + `DeinterlaceFilter` |
 | H.264 High 4:2:2 / 4:4:4 / High 10, HEVC Rext, where VideoToolbox lacks the profile | The native path reaches `readyToPlay` and renders nothing (`VTCapabilityProbe.canHardwareDecode`, VOD) | libavcodec |
 | H.264 High 4:2:2 / 4:4:4 on tvOS, VOD, without the probe | The native path shows the first picture only after tens of seconds ([High profiles without a hardware decoder](#high-profiles-without-a-hardware-decoder)) | libavcodec |
+| H.264 up to 1080p30 whose keyframes are not all IDRs, VOD, on the Apple TV 4K (1st generation) | After a resume or a skip the sound plays and the picture waits for the next IDR ([Open-GOP H.264](#open-gop-h264-on-the-apple-tv-4k-1st-generation)) | libavcodec |
 | 8-bit HEVC under PQ on tvOS, VOD, without the probe | The native path shows the picture green ([High profiles without a hardware decoder](#high-profiles-without-a-hardware-decoder)) | VideoToolbox |
 | H.264 with both MVC stereo views in one track | VideoToolbox is handed both views in one sample and renders nothing (#435) | libavcodec (base view) |
 | Dolby Vision Profile 7 FEL, opt-in | `preferDualLayerDolbyVision` with the `DualLayerDolbyVision` trait composes both layers here ([Profile 7](#profile-7)) | VideoToolbox, both layers, plus the Metal composer |
@@ -365,6 +366,19 @@ The routing gates remember a format a hardware session was built for, for the li
 **8-bit HEVC under PQ goes to software on tvOS, without the probe.** The probe answers yes and AVPlayer plays the file, but the whole picture is green: the luma is right and the chroma is lost ([measurements](measurements.md#8-bit-hevc-under-pq-on-tvos)). On the software host VideoToolbox still decodes it, and the colours are right. That host asks VideoToolbox for 10-bit buffers under every HDR transfer. That this is what keeps the chroma is inferred from the code: the depth of the delivered buffers was not measured. This is for on-demand sources only, like the rest of the gate. HLG was not measured and stays native, and so do iOS and macOS, where the same file is right (`nativeRendersEightBitPQ`). Dolby Vision Profile 5 stays native. The title loses what only AVPlayer gives, such as Atmos as a copied stream and native subtitle renditions.
 
 The probe only judges a config record that carries its parameter sets out of band (in the record itself). A source with in-band VPS/SPS/PPS only (`hev1`, `numOfArrays = 0`) gives VideoToolbox no SPS to build a session from. A failed session there says nothing about hardware support, so those sources keep the native path (AetherPlayer#2).
+
+#### Open-GOP H.264 on the Apple TV 4K (1st generation)
+
+On this Apple TV (A10X) an on-demand H.264 file with open GOPs plays on the software path. Every other device keeps it native.
+
+An IDR is a keyframe that clears everything before it, so any decoder can start there. Blu-ray films have only a few of them, about 12 s apart in the one sample we could count. Between them they use ordinary I pictures with a recovery point message, which containers also list as keyframes. Most Apple hardware starts on those. On the A10X the sound started and the picture stood still or stayed black until a later keyframe, for up to 17 s after a resume ([measurements](measurements.md#h264-resumes-without-a-picture-on-the-a10x)).
+
+- **The check.** At load the engine reads the first keyframes of the file, at most four, and stops after about 12 MB or 2 s (`H264EntryPointProbe`). One that is no IDR sends the film to software. Only IDRs, or a sample that ended too early, keep the native path.
+- **Who is asked.** Only `AppleTV6,2`, only seekable VOD up to 1080p and 30 fps, and only when nothing else has already chosen the software path. No other device reads anything extra.
+- **Decoding.** libavcodec on the CPU, even with `softwarePathHardwareDecode` on, because the hwaccel would ask the same decoder again.
+- **The limits.** A file that opens with four IDRs and has open GOPs later is not recognised and keeps the native path. So does 1080p50, 1080p60 and 2160p, because nobody has measured whether the A10X decodes those on the CPU in time. Switching to another title of a disc opened through a custom reader does not check the new title.
+
+The log says `H.264 entry points: openEntry(atKeyframe: 2)` and names the route it took.
 
 #### 3D Blu-ray MVC
 
