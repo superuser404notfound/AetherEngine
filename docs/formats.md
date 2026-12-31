@@ -1402,6 +1402,7 @@ So a stream-copied JOC session decodes its first muxed frames both ways on a sid
 
 - One object sample that is not zero decides for the objects. A healthy track decides on its first audible frame and its init stays as muxed.
 - About 1.5 s of audible core (peak at -60 dBFS or more) with every object sample at zero decides that the objects are silent. The init then goes out without `flag_ec3_extension_type_a` and `complexity_index_type_a`, and the track plays as its 5.1 core without Atmos.
+- Both decodes write 8 channels (7.1). In stereo the converter can leave out centre dialogue, so the probe can mistake audible objects for silence.
 - Anything else, a quiet opening that lasts 20 s of frames, no `ec+3` decoder, a decode error, keeps the extension, as every session did before.
 
 The first request for the init waits up to 1.5 s for that decision, and only a track that has not decided by then pays it. The form served first holds for the whole session, versioned inits included. When a probe had frames and its `ec+3` decoder still did not open by then, it stops, and later sessions in the process wait only 0.3 s until a probe opens the decoder again. Up to eight frames that fail to decode are skipped. On macOS the object decoder exists only once the process registered it, so the probe starts `AtmosDecoderPrimer`. The decoders are released as soon as the probe has decided.
@@ -1410,7 +1411,7 @@ When the init went out without the extension, `activeAudioDecoder` reads `Stream
 
 Two gaps remain. A verdict that lands after the init went out (a quiet opening or resume point that lasts past the wait) cannot change a VOD session, whose playlist is fixed. And the software host's compressed JOC route (`SoftwareEAC3Passthrough`, `objectAudioRendering` or the Profile 7 FEL route) hands the renderer the same object decoder without this check.
 
-Not verified on tvOS. There the change only touches a track whose objects the system decodes to silence anyway, but whether a receiver behind HDMI passthrough would have played it with its own decoder is not known.
+With the 7.1 check, a healthy track kept Atmos on tvOS 26.6.1. A track with truly silent objects has yet to be tested there. It is still unclear whether a receiver using its own decoder over HDMI passthrough could play objects that tvOS decodes as silence.
 
 **`dec3` / `dac3` from Matroska.** Matroska CodecPrivate does not usually carry the pre-parsed `dec3` / `dac3` box content the mov muxer needs at `avformat_write_header` time. So the muxer is configured with `+delay_moov` (alongside `+empty_moov+default_base_moof+frag_custom`):
 

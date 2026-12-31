@@ -71,6 +71,8 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   film whose video begins seconds after its audio had its stopped clock moved onto the first picture, so play went on
   from there and the sound before it was never heard. The clock now stays where the viewer put it.
 
+- **Apple TV keeps Atmos when playback starts on centre dialogue.** The stereo check mistook the dialogue
+  for silence and fell back to 5.1. The check now includes the centre channel in a 7.1 decode.
 - **Playback no longer freezes minutes after a long source outage (AE#1494, reported and analysed by @samimt55).** With a
   deep buffer, the native path restarted its producer below the media it still held once the source was back. When it
   reached a segment it had to write again, nobody did, and the item failed about two minutes later. The engine now

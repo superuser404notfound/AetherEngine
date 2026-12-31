@@ -1217,4 +1217,11 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(HLSSegmentProducer.LateAudioStart.minimumGapSeconds, 0.75)
         assertDocumented("first frame lies more than 0.75 s after the picture it was produced with", try documentation())
     }
+
+    // MARK: - Objects that decode to silence (docs/formats.md)
+
+    func testJOCProbeChannelCountMatchesDocumentation() throws {
+        XCTAssertEqual(EAC3JOCObjectsProbe.decodedChannelCount, 8)
+        assertDocumented("Both decodes write 8 channels (7.1)", try documentation())
+    }
 }
