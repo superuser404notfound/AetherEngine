@@ -2540,7 +2540,10 @@ extension AetherEngine {
         // published property cannot be relied on here.
         let entered = loadGeneration
         if let track = bitstreamTrack(audioSourceStreamIndex: audioSourceStreamIndex) {
-            await resolveBitstreamContinuousAudio()
+            let source = BitstreamPassthroughPolicy.source(of: track)
+            await resolveBitstreamContinuousAudio(trackCouldGo: source.map {
+                couldSendBitstream($0.id, profile: $0.profile, sampleRate: $0.rate)
+            } ?? false)
             await checkBitstreamTransport(for: bitstreamPolicy.candidate(for: track),
                                           sourceSampleRate: track.sampleRate > 0 ? track.sampleRate : 48_000)
             guard loadGeneration == entered else { return }
@@ -2653,10 +2656,22 @@ extension AetherEngine {
         return BitstreamOutput.lastKnownRouteIsHDMI
     }
 
+    /// Whether this load's options would send the codec if the route took it. `bitstreamPolicy` cannot say so
+    /// while the output reports MAT, where it is off.
+    func couldSendBitstream(_ codecID: AVCodecID, profile: Int32, sampleRate: Int) -> Bool {
+        BitstreamPassthroughPolicy(
+            codecs: loadedOptions.audioBitstreamPassthroughCodecs,
+            dtsHDOverHighBitRate: BitstreamPassthroughPolicy.dtsHDOverHighBitRateRequested(by: loadedOptions),
+            decodesDTSX: loadedOptions.audioBitstreamDecodesDTSX,
+            allowsEightChannels: BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions)
+        ).mightSend(codecID, profile: profile, sampleRate: sampleRate)
+    }
+
     /// The two questions `bitstreamPolicy` needs answered before a load reads it for `apar`.
     func askBitstreamRoute(for apar: UnsafeMutablePointer<AVCodecParameters>) async {
         let rate = Int(apar.pointee.sample_rate)
-        await resolveBitstreamContinuousAudio()
+        await resolveBitstreamContinuousAudio(trackCouldGo: couldSendBitstream(
+            apar.pointee.codec_id, profile: apar.pointee.profile, sampleRate: rate))
         await checkBitstreamTransport(
             for: bitstreamPolicy.candidate(for: apar.pointee.codec_id, profile: apar.pointee.profile, sampleRate: rate),
             sourceSampleRate: rate)
@@ -2665,12 +2680,14 @@ extension AetherEngine {
     /// Rules on Continuous Audio Connection for this load (`BitstreamOutput.continuousAudioIsOn`), before
     /// anything reads the policy. Not during the MAT detour, whose own link reads like the setting.
     /// Also reads the route the policy goes by, unless the caller just did.
-    func resolveBitstreamContinuousAudio(routeIsFresh: Bool = false) async {
+    /// `trackCouldGo`: whether waiting for a held MAT link is worth it. A track that decodes anyway asks once.
+    func resolveBitstreamContinuousAudio(routeIsFresh: Bool = false, trackCouldGo: Bool = true) async {
         let generation = loadGeneration
         // A title stopped during its Atmos clip leaves the output in MAT and its prepare unwinding. Without
         // the wait this load would skip the question below, read the 32 channels as the setting and decode.
         // The same for a replaced load that is still asking, which gives up within half a second.
-        let deadline = Date().addingTimeInterval(3)
+        // Another engine's check can be ahead of that one on the shared queue, hence more than its own 3.5 s.
+        let deadline = Date().addingTimeInterval(5)
         while loadedOptions.sendsAnyBitstream, Date() < deadline,
               (bitstreamPrepareInFlight && bitstreamPrepareGeneration != generation)
                 || (bitstreamContinuousAudioCheckRunning && bitstreamContinuousAudioCheckGeneration != generation) {
@@ -2688,14 +2705,15 @@ extension AetherEngine {
             bitstreamContinuousAudioCheckRunning = false
             bitstreamContinuousAudioCheckedAt = Date()
         }
-        // Bursts already on their way are lost in MAT, whatever holds it, so a playing session asks once.
-        let tries = sessionSendsBitstream ? 1 : BitstreamOutput.matLeaveTries
+        // Bursts already on their way are lost in MAT, whatever holds it, so a playing session asks once. So does
+        // a load that has its answer: the activation behind it and the end of an interruption must not wait again.
+        let waits = trackCouldGo && !sessionSendsBitstream && bitstreamContinuousAudio == nil
+        let tries = waits ? BitstreamOutput.matLeaveTries : 1
         if tries > 1 { releaseEmptiedPlayerHoldingMAT() }
+        let stillCurrent: @MainActor @Sendable () -> Bool = { [weak self] in self?.loadGeneration == generation }
         let result = OSAllocatedUnfairLock(initialState: false)
         await performRendererAudioSessionActivation {
-            let on = await BitstreamOutput.continuousAudioIsOn(tries: tries) { [weak self] in
-                self?.loadGeneration == generation
-            }
+            let on = await BitstreamOutput.continuousAudioIsOn(tries: tries, stillCurrent: stillCurrent)
             result.withLock { $0 = on }
         }
         guard loadGeneration == generation else { return }
@@ -2704,14 +2722,17 @@ extension AetherEngine {
 
     /// A title loaded straight over another keeps the native player for AVKit, emptied. One that played Atmos
     /// holds tvOS in MAT for as long as it exists (AE#1081), and the load would read that as the setting,
-    /// decode, and keep the same player for the title after it. Only while the output reports MAT, so every
-    /// other switch keeps its player.
+    /// decode, and keep the same player for the title after it. Only for a track that could go as bursts, and
+    /// while the output reports MAT, so other switches keep their player. With Continuous Audio on that is
+    /// every such title, since nothing tells the two apart before the player is gone.
     private func releaseEmptiedPlayerHoldingMAT() {
         guard let host = nativeHost, host.avPlayer.currentItem == nil, !pendingInPlaceItemHandover,
               BitstreamOutput.reportsMoreThanEightChannels else { return }
         EngineLog.emit("[Passthrough] releasing the previous title's player, the output is still in Dolby MAT",
                        category: .engine)
         host.tearDown()
+        // A bound view keeps the layer until the next host attaches, and the layer keeps the player.
+        host.playerLayer.player = nil
         nativeHost = nil
         currentAVPlayer = nil
     }

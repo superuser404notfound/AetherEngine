@@ -1578,7 +1578,7 @@ final class AudioOutput: @unchecked Sendable {
     }
 }
 
-/// Why the bursts went to the renderer after all (`AudioOutput.onBurstOutputFailed`).
+/// Why the bursts lost Remote IO (`AudioOutput.onBurstOutputFailed`).
 struct BurstOutputFailure: Sendable, Equatable {
     enum Kind: Sendable, Equatable {
         case didNotStart, lost

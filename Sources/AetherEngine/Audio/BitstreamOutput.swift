@@ -41,8 +41,7 @@ enum BitstreamOutput {
 
     /// How long the MAT detour plays. On the renderer 1 s worked once, 2 s and 6 s every time. Through
     /// Remote IO with zeros in front there is none: the detour was measured against the renderer's
-    /// path, and it cost 4 s of every start. What Remote IO needs is the HDMI clock (`reachHDMIClock`). It is decided before Remote IO is built, so a session whose
-    /// Remote IO then fails to start plays its stereo bursts on the renderer without the detour. AETHER_BITSTREAM_MAT_DETOUR=<detour ms>,<settle ms> sets
+    /// path, and it cost 4 s of every start. What Remote IO needs is the HDMI clock (`reachHDMIClock`). AETHER_BITSTREAM_MAT_DETOUR=<detour ms>,<settle ms> sets
     /// both for a receiver test (4000,2000 is the renderer's pair).
     @MainActor static var resetSeconds: Double = detourOverride?.detour ?? (stereoOnRemoteIO ? 0 : rendererDetourSeconds)
     /// The pause before the first stereo burst: after the detour 1 s and 3 s worked, none did not. Without

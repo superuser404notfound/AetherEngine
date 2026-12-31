@@ -446,7 +446,7 @@ final class SoftwarePlaybackHost {
     var objectAudioRendering: ObjectAudioRendering = .off
     /// `LoadOptions.audioBitstreamPassthroughCodecs`.
     var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
-    /// Told when the bursts fell back to the renderer (`AudioOutput.onBurstOutputFailed`).
+    /// Told when the bursts lost Remote IO (`AudioOutput.onBurstOutputFailed`).
     var bitstreamOutputFailed: (@Sendable (BurstOutputFailure) -> Void)? {
         didSet { audioOutput?.onBurstOutputFailed = bitstreamOutputFailed }
     }

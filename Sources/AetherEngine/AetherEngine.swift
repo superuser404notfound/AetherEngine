@@ -3519,6 +3519,7 @@ public final class AetherEngine: ObservableObject {
     /// Remote IO failures under bursts for one source (`noteBitstreamOutputFailure`). Not cleared per load,
     /// since the rebuild it asks for is a load of the same source.
     var bitstreamOutputFailures: (source: String, count: Int)?
+    var bitstreamOutputFailedAt: ContinuousClock.Instant?
     /// An interruption took Remote IO from the bursts; its end rebuilds them (`noteBitstreamOutputFailure`).
     var bitstreamRemoteIORetryOwed = false
     /// When this engine last asked tvOS for an eight-channel transport or prepared one. A media services
@@ -7033,7 +7034,9 @@ public final class AetherEngine: ObservableObject {
             let audioPar = (probeOpened && resolvedInitialAudio >= 0)
                 ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
             let audioRate = Int(audioPar?.pointee.sample_rate ?? 0)
-            await resolveBitstreamContinuousAudio()
+            await resolveBitstreamContinuousAudio(trackCouldGo: audioPar.map {
+                couldSendBitstream($0.pointee.codec_id, profile: $0.pointee.profile, sampleRate: audioRate)
+            } ?? false)
             await checkBitstreamTransport(
                 for: bitstreamPolicy.candidate(for: audioPar?.pointee.codec_id ?? AV_CODEC_ID_NONE,
                                                profile: audioPar?.pointee.profile ?? AV_PROFILE_UNKNOWN,

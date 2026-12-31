@@ -681,7 +681,14 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
             // set on the running unit (AE#1302, JordanDelorme). Runs on a background queue, never the main one.
             usleep(60_000)
             AudioOutputUnitStop(unit)
-            setMediaClock(unit)
+            if !setMediaClock(unit) {
+                // Then nothing got it the HDMI clock, so it plays only if that runs anyway.
+                #if os(tvOS)
+                os_unfair_lock_lock(lock)
+                clockGuard = BurstClockGuard()
+                os_unfair_lock_unlock(lock)
+                #endif
+            }
             status = AudioOutputUnitStart(unit)
         }
         #endif
@@ -732,11 +739,11 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
 
     #if BitstreamMediaClock
     /// Names the HDMI output as Remote IO's media clock device (property 2024). Undocumented, so a refusal
-    /// is only logged: the bursts then play on the time-sync clock as before.
-    private func setMediaClock(_ unit: AudioUnit) {
+    /// is logged and returned: the bursts then stay silent unless the HDMI clock runs (`BurstClockGuard`).
+    private func setMediaClock(_ unit: AudioUnit) -> Bool {
         guard let uid = AVAudioSession.sharedInstance().currentRoute.outputs.first?.uid else {
             EngineLog.emit("[RemoteIOBurst] media clock not set: no output in the route", category: .swPlayback)
-            return
+            return false
         }
         // The property value is the CFStringRef itself, 8 bytes. `mediaClockUID` holds the reference.
         let value = uid as CFString
@@ -747,6 +754,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         EngineLog.emit("[RemoteIOBurst] media clock device "
                        + (status == noErr ? "set to the route's output" : "refused (\(status)), staying on the time-sync clock"),
                        category: .swPlayback)
+        return status == noErr
     }
     #endif
 }

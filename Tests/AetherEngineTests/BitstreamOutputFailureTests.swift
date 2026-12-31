@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import AetherLibavcodec
 @testable import AetherEngine
 
 @MainActor
@@ -40,6 +41,11 @@ struct BitstreamOutputFailureTests {
         engine.bitstreamOutputFailures = ("aether-custom://another", 2)
         #expect(engine.bitstreamPolicy.enabled, "another source starts over")
 
+        // Waiting for a held MAT link only pays for a track the options send.
+        #expect(engine.couldSendBitstream(AV_CODEC_ID_EAC3, profile: AV_PROFILE_UNKNOWN, sampleRate: 48_000))
+        #expect(!engine.couldSendBitstream(AV_CODEC_ID_AAC, profile: AV_PROFILE_UNKNOWN, sampleRate: 48_000))
+        #expect(!engine.couldSendBitstream(AV_CODEC_ID_TRUEHD, profile: AV_PROFILE_UNKNOWN, sampleRate: 48_000))
+
         // A rebuild onto another transport must not ask for the refused one again, or it never ends.
         let eight = SpdifMuxer.Codec.dtsHDHighBitRate.transport(sourceSampleRate: 48_000)
         engine.bitstreamRefusedForRebuild = [eight]
@@ -65,6 +71,9 @@ struct BurstOutputFailureKindTests {
         #expect(AetherEngine.bitstreamFailureCount(after: nil, on: "a") == 1)
         #expect(AetherEngine.bitstreamFailureCount(after: ("a", 1), on: "a") == 2)
         #expect(AetherEngine.bitstreamFailureCount(after: ("a", 2), on: "b") == 1)
+        #expect(AetherEngine.bitstreamFailureCount(after: ("a", 1), on: "a", since: .seconds(20)) == 2)
+        #expect(AetherEngine.bitstreamFailureCount(after: ("a", 1), on: "a", since: .seconds(3600)) == 1,
+                "a rebuild that played for an hour worked")
     }
 }
 

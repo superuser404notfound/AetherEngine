@@ -510,7 +510,7 @@ final class AudioPlaybackHost {
     /// track is delivered. `.off` keeps the PCM decode every audio-only session had.
     var objectAudioRendering: ObjectAudioRendering = .off
     var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
-    /// Told when the bursts fell back to the renderer (`AudioOutput.onBurstOutputFailed`).
+    /// Told when the bursts lost Remote IO (`AudioOutput.onBurstOutputFailed`).
     var bitstreamOutputFailed: (@Sendable (BurstOutputFailure) -> Void)? {
         didSet { audioOutput?.onBurstOutputFailed = bitstreamOutputFailed }
     }

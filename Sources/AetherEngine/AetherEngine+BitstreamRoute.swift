@@ -134,16 +134,27 @@ extension AetherEngine {
             reconcileBitstreamRoute(reason: "\(failure.reason), rebuilding")
             return
         }
-        let count = Self.bitstreamFailureCount(after: bitstreamOutputFailures, on: source)
+        let now = ContinuousClock.now
+        let count = Self.bitstreamFailureCount(after: bitstreamOutputFailures, on: source,
+                                               since: bitstreamOutputFailedAt.map { now - $0 })
+        bitstreamOutputFailedAt = now
         bitstreamOutputFailures = (source, count)
         if count == 1 { bitstreamTransportChangedUnderHost = true }
         reconcileBitstreamRoute(reason: count == 1 ? "\(failure.reason), trying Remote IO again"
                                                    : "\(failure.reason) again, decoding this source")
     }
 
-    /// The count after one more counted failure on `source`: up by one on the same source, 1 on another.
-    nonisolated static func bitstreamFailureCount(after previous: (source: String, count: Int)?, on source: String) -> Int {
-        previous?.source == source ? (previous?.count ?? 0) + 1 : 1
+    /// A rebuild that then played this long worked. Without it, two sleeps during a long film, each of which
+    /// takes the HDMI clock, would leave the rest of it decoded.
+    nonisolated static let bitstreamFailureForgottenAfter: Duration = .seconds(300)
+
+    /// The count after one more counted failure on `source`: up by one on the same source, 1 on another or
+    /// when the last one is long past.
+    nonisolated static func bitstreamFailureCount(
+        after previous: (source: String, count: Int)?, on source: String, since: Duration? = nil
+    ) -> Int {
+        guard let previous, previous.source == source, (since ?? .zero) < bitstreamFailureForgottenAfter else { return 1 }
+        return previous.count + 1
     }
 
     /// The interruption that took Remote IO ended: the bursts get a fresh one at the playhead.
