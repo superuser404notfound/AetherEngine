@@ -551,6 +551,10 @@ final class SoftwarePlaybackHost {
     /// `Demuxer.seekBounded(to:anchorStreamIndex:timeout:on:isSuperseded:)` for why the main actor is
     /// the wrong thread for it. Serial and separate from `demuxQueue`, whose block never returns.
     private let seekQueue = DispatchQueue(label: "engine.sw.seek", qos: .userInitiated)
+    /// Runs the flushes of a seek (`flushForSeek`). Serial, so a replaced seek's flush cannot land after
+    /// a newer seek's and discard packets of its position. Apart from `seekQueue`, where a newer seek's
+    /// flush would wait behind a reposition that is still running.
+    private let flushQueue = DispatchQueue(label: "engine.sw.seek-flush", qos: .userInitiated)
 
     /// Bound foreground VOD positioning independently of speculative side-reader work.
     /// Index-less containers can require several remote keyframe probes; cloud-mounted
@@ -1262,7 +1266,7 @@ final class SoftwarePlaybackHost {
 
     /// AE#491: the generation the packet now in the decoder was read under. The decoder callback
     /// compares it against the live one, because a flush cannot reach a frame that is already
-    /// inside the decoder: `videoDecoder.flush()` runs on the actor while the demux thread sits in
+    /// inside the decoder: `videoDecoder.flush()` runs on `flushQueue` while the demux thread sits in
     /// `decode(packet:)`, and the hardware decoder answers on its own thread later still. A frame
     /// that comes out under a newer generation belongs to the position the seek left behind, and
     /// handing it over makes it the renderer's newest timestamp - the frame after it then reports
@@ -2937,6 +2941,7 @@ final class SoftwarePlaybackHost {
             videoSessionRecoveryOwed = false
             return false
         }
+        joinSeekFlush()
         guard hw.rebuildSession() else {
             videoSessionRecoveryOwed = true
             return false
@@ -3062,6 +3067,7 @@ final class SoftwarePlaybackHost {
     /// flush, so no delta frame is handed over between the two, and again after it, so a keyframe handed
     /// over in between and discarded by the flush does not end the wait.
     private func flushVideoForRecovery(removingDisplayedImage: Bool) {
+        joinSeekFlush()
         keyframeLedger.requireKeyframe()
         // Before the first sample arms it the clock reads 0, which is ahead of a live start below zero.
         let clock = isLive && !clockArmed ? nil : audioOutput?.currentTimeSeconds
@@ -3281,12 +3287,34 @@ final class SoftwarePlaybackHost {
         return seconds + snapped - sourceSeconds
     }
 
+    /// Empties the decoders, the picture stage and the audio renderer for a seek. Each step can wait: for
+    /// the decode in progress, for frames on the GPU, for the system's audio queue (about 50 ms on a Mac).
+    nonisolated private static func flushForSeek(
+        videoDecoder: any VideoDecodingPipeline, framePipeline: PipelinedFrameStage?,
+        audioDecoder: (any SoftwareAudioProducing)?, audioOutput: AudioOutput?,
+        isSuperseded: () -> Bool = { false }
+    ) {
+        guard !isSuperseded() else { return }
+        videoDecoder.flush()
+        framePipeline?.settle()
+        audioDecoder?.flush()
+        guard !isSuperseded() else { return }
+        audioOutput?.flush()
+    }
+
+    /// Waits for a seek's flush that is still running, before the decoder is flushed, rebuilt or closed here.
+    private func joinSeekFlush() {
+        flushQueue.sync {}
+    }
+
     /// #254: the demuxer reposition is awaited off the main actor. It used to run inline here, and
     /// because `Demuxer.readPacket` holds the access lock across the whole `av_read_frame`, a seek
     /// issued while the demux loop sat in a slow remote read parked the main thread for the length of
-    /// that read (App Hangs of 4.4 s and 5.2 s in the field on a WAN source).
+    /// that read (App Hangs of 4.4 s and 5.2 s in the field on a WAN source). The flushes in front of it
+    /// are awaited the same way, except on a DVR session, whose feeder does not stop for the seek window.
     @discardableResult
     func seek(to seconds: Double) async -> Demuxer.RepositionOutcome {
+        let entered = DispatchTime.now().uptimeNanoseconds
         guard !stopRequested else { return .superseded }
         guard failure == nil, let dem = demuxer else { return .stalled }
         // Stop loop + bump generation to invalidate in-flight packets. Captured right after, so the
@@ -3326,15 +3354,39 @@ final class SoftwarePlaybackHost {
         // pre-seek clock. Keep that order if either step moves. (The clock sample is not atomic either,
         // see where `setRenderClock` is called; a skewed sample corrects itself within one sweep.)
         #endif
-        videoDecoder.flush()
+        let rewindRing = isLive ? dvrRing : nil
+        if rewindRing != nil {
+            Self.flushForSeek(videoDecoder: videoDecoder, framePipeline: framePipeline,
+                              audioDecoder: audioDecoder, audioOutput: audioOutput)
+        } else {
+            // Publish the target and hold it across the awaits, so the scrub clock snaps the way the native
+            // path's optimistic publish does instead of drifting on the stale synchronizer anchor.
+            currentTime = seconds
+            seekInFlight = true
+
+            let (decoder, pipeline, audio, output) = (videoDecoder, framePipeline, audioDecoder, audioOutput)
+            let suspended = DispatchTime.now().uptimeNanoseconds
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                flushQueue.async { [weak self] in
+                    Self.flushForSeek(videoDecoder: decoder, framePipeline: pipeline,
+                                      audioDecoder: audio, audioOutput: output) {
+                        self?.seekGeneration != generation || (self?.stopRequested ?? true)
+                    }
+                    continuation.resume()
+                }
+            }
+            guard seekGeneration == generation, !stopRequested else { return .superseded }
+            let resumed = DispatchTime.now().uptimeNanoseconds
+            EngineLog.emit(
+                "[SWHost] seek: main actor held \(String(format: "%.1f", Double(suspended - entered) / 1e6)) ms, "
+                + "flushes took \(String(format: "%.1f", Double(resumed - suspended) / 1e6)) ms off it",
+                category: .swPlayback)
+        }
         onA53CaptionsRepositioned?()
-        settleFramePipeline()
-        audioDecoder?.flush()
         // Hold the last frame through the seek (don't blank the display) so the viewer sees the previous
         // frame until the post-seek frame decodes, instead of a black flash (issue #90). Stop/teardown and
         // background-return still clear via the default.
         renderer.flush(removingDisplayedImage: false)
-        audioOutput?.flush()
         // AE#479: the flush just emptied the queue the diag marker describes, and the pump learns of
         // this seek only at its next iteration, which a paused landing reaches only for the landed
         // frame (AE#1023) and otherwise not until play().
@@ -3342,16 +3394,11 @@ final class SoftwarePlaybackHost {
         keyframeLedger.reset()
 
         // Live source is forward-only; DVR rewind reseeds decoders from the ring without touching the live demuxer's read position.
-        if isLive, let ring = dvrRing {
-            await seekLiveDVR(to: seconds, ring: ring, wasPlaying: wasPlaying)
+        if let rewindRing {
+            await seekLiveDVR(to: seconds, ring: rewindRing, wasPlaying: wasPlaying)
             noteSeekSettled(generation)
             return .landed
         }
-
-        // Publish the target and hold it across the await, so the scrub clock snaps the way the native
-        // path's optimistic publish does instead of drifting on the stale synchronizer anchor.
-        currentTime = seconds
-        seekInFlight = true
 
         // AE#491: armed BEFORE the reposition, not after it. The flushes above emptied both queues,
         // but the reposition is awaited and the decode thread runs under it, so a frame from a
@@ -3786,6 +3833,7 @@ final class SoftwarePlaybackHost {
         audioOutput = nil
         audioDecoder?.close()
         audioDecoder = nil
+        joinSeekFlush()
         videoDecoder.close()
         settleFramePipeline()
         renderer.flush()

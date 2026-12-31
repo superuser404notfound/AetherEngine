@@ -61,6 +61,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **A seek on the software path no longer stalls the app's interface (#254).** Every seek emptied the decoders and the
+  audio renderer on the main actor, and the audio renderer alone takes about 50 ms, so animations missed a few frames.
+  Both now run on a queue of their own. A rewind in a live DVR window still waits. See
+  [architecture-software.md](docs/architecture-software.md#clock-and-transport). Covered by `SoftwareSeekFlushTests`.
 - **Skipping in a Blu-ray film no longer freezes the picture on the Apple TV 4K (1st generation) (reported by DerPicknicker on
   Discord).** After a skip or a resume the sound went on and the picture stood still or stayed black, for up to 17 s.
   Most keyframes of such a film are not IDRs, and this device showed a picture only from certain later keyframes on.

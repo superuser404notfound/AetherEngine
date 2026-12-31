@@ -239,7 +239,7 @@ Observing it also turns a mid-session reroute into an event instead of a log lin
 | `AetherEngine` facade, `player.clock`, `diagnostics` | Main actor | Load and routing, transport, published state, Now Playing. |
 | `HLSSegmentProducer` (native) | Its own thread, `AetherEngine.HLSSegmentProducer.pump` | Demux loop: reads packets, cuts and muxes segments into the cache. |
 | `HLSLocalServer` (native) | An accept thread plus one thread per connection | Serves the playlists and segments to AVPlayer. |
-| `SoftwarePlaybackHost` (software) | Serial queues `engine.sw.demux` (read loop), `engine.sw.feed` (live DVR feeder), `engine.sw.seek` (demuxer repositioning) | Reads, decodes and feeds the renderers. |
+| `SoftwarePlaybackHost` (software) | Serial queues `engine.sw.demux` (read loop), `engine.sw.feed` (live DVR feeder), `engine.sw.seek` (demuxer repositioning), `engine.sw.seek-flush` (a seek's decoder and audio flushes) | Reads, decodes and feeds the renderers. |
 | `SoftwarePacketReadAhead` (software VOD) | Its own thread, with a priority that changes inside the loop | Fills the compressed packet cache (compressed packets read ahead of the decoder). See [Producer thread priority](architecture-software.md#producer-thread-priority). |
 | `AudioPlaybackHost` (audio-only) | Serial queue `engine.audio.demux` | Demux and decode loop. |
 | `AVIOReader`, held connections, prewarm | Their own serial URLSession delegate queues | Deliver source bytes. See [Byte-reader callback scheduling](#byte-reader-callback-scheduling). |

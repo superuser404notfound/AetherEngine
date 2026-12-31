@@ -83,8 +83,8 @@ final class PipelinedFrameStage: @unchecked Sendable {
     /// Two frames in flight: the A12 measurement above.
     static let defaultDepth = 2
     /// How long `settle()` waits for the frames in flight before it gives up (logged). The host calls it
-    /// on the main actor in seek and stop, so it stays short; a frame that misses it is still dropped by
-    /// its generation after a seek.
+    /// on the main actor in stop, a DVR rewind and the video recoveries, so it stays short; a frame that
+    /// misses it is still dropped by its generation after a seek.
     static let settleTimeout = 0.5
 
     let depth: Int
