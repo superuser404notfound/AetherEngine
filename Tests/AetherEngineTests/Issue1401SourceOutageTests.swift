@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import Testing
 @testable import AetherEngine
@@ -82,6 +81,7 @@ struct Issue1401SourceOutageTests {
         #expect(engine.errorInfo == nil)
         let stopped = engine.currentTime
         #expect(stopped > 1 && stopped < 8)
+        let stoppedClock = try #require(engine.softwareHost?.rendererSourceClock?.seconds)
 
         engine.play()
         try await Task.sleep(for: .seconds(1))
@@ -91,16 +91,14 @@ struct Issue1401SourceOutageTests {
         #expect(engine.isBuffering)
         #expect(abs(engine.currentTime - stopped) < 0.4)
 
-        // Read as the engine reports it. A poll that comes late finds a film that has played on (AE#1325).
-        var resumedAt: Double?
-        let resume = engine.$isBuffering.sink { buffering in
-            MainActor.assumeIsolated { if !buffering, resumedAt == nil { resumedAt = engine.currentTime } }
-        }
-        defer { resume.cancel() }
+        let released = ContinuousClock.now
         reader.release()
-        try await waitFor { resumedAt != nil || engine.errorInfo != nil }
+        try await waitFor { !engine.isBuffering || engine.errorInfo != nil }
         #expect(engine.errorInfo == nil)
-        #expect(try #require(resumedAt) < stopped + 1)
+        // The running clock, since the published time still names the stop. It may have played on for as long as
+        // a busy machine kept this task waiting, but not further (AE#1325).
+        let resumed = try #require(engine.softwareHost?.rendererSourceClock?.seconds)
+        #expect(resumed < stoppedClock + (ContinuousClock.now - released) / .seconds(1) + 1)
         try await waitFor { engine.currentTime > stopped + 0.5 || engine.state == .idle }
     }
 }

@@ -470,10 +470,12 @@ struct LiveLoopbackRecoveryTests {
         // HOLD-BACK, so the swap carries the place it held. The field shape (12:00:20.325).
         feed.release(upTo: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 12.5))
         // The engine asks every 3 s whether the source cuts again, and an answer that a busy machine reads late
-        // finds it silent once more. So another second follows whenever the swap has not come.
+        // finds it silent once more. So another segment follows whenever the swap has not come, a whole 2 s GOP
+        // each time, since less cuts nothing. Two at most: more would clear HOLD-BACK, and the swap would go live.
         var fed = 12.5
         while try await !waitFor(upTo: .seconds(8), { host.itemGeneration != item }) {
-            fed += 1.5
+            guard fed < 16.5 else { continue }
+            fed += 2
             feed.release(upTo: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: fed))
         }
         // The mark turns into the pending catch-up once the fresh item plays.

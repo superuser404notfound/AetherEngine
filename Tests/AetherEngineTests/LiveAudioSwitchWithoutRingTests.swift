@@ -181,7 +181,8 @@ struct LiveAudioSwitchWithoutRingTests {
 
         engine.selectAudioTrack(index: second)
         try await waitFor { engine.activeAudioTrackIndex == second || engine.errorInfo != nil }
-        guard engine.errorInfo != nil || engine.currentTime < 3 else { return false }
+        // The running clock: the published time is only as fresh as the main actor's last turn.
+        guard try engine.errorInfo != nil || #require(host.rendererSourceClock?.seconds) < 3 else { return false }
         try await waitFor { delivered.value >= 62 || engine.errorInfo != nil }
 
         #expect(engine.errorInfo == nil)
