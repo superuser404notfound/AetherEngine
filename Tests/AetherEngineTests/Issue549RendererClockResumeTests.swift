@@ -74,7 +74,9 @@ struct Issue549RendererClockResumeTests {
         #expect(from(10.9, rate: 2, elapsed: 0.5) == 10.9)
         // A clock that waits for its start, or stalled, still stands on the anchor.
         #expect(from(10, elapsed: 0.5) == 10)
-        #expect(from(3.3, elapsed: AudioOutput.anchorSettles) == 3.3)
+        // Later a read ahead of the anchor counts. One behind it is still the time before the start.
+        #expect(from(14, elapsed: AudioOutput.anchorSettles) == 14)
+        #expect(from(3.3, elapsed: 60) == 10)
     }
 
     @Test("a pause or a play right after a paused seek keeps the seek's position")

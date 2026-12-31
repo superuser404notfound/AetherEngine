@@ -116,13 +116,17 @@ final class AudioOutput: @unchecked Sendable {
     }
 
     /// `read`, unless the clock cannot be there yet: a stopped clock stands on its anchor, and one that was
-    /// just started is between the anchor and what its rate covers. Past `anchorSettles` the read is right.
+    /// just started is between the anchor and what its rate covers. Past `anchorSettles` a read ahead of the
+    /// anchor is right. One behind it never is, since a clock only runs forward from there: on a starved CI
+    /// runner the synchronizer had not taken the anchor over after a second, and the pause wrote its old time
+    /// back (AE#1325).
     static func clockTime(read: CMTime, anchor: CMTime, rate: Float, elapsed: Double) -> CMTime {
         guard anchor.isNumeric else { return read }
         if rate == 0 { return anchor }
-        guard elapsed < anchorSettles, read.isNumeric else { return read }
+        guard read.isNumeric else { return read }
         let moved = CMTimeSubtract(read, anchor).seconds
-        return moved < -anchorSlack || moved > Double(rate) * elapsed + anchorSlack ? anchor : read
+        if moved < -anchorSlack { return anchor }
+        return elapsed < anchorSettles && moved > Double(rate) * elapsed + anchorSlack ? anchor : read
     }
 
     static let anchorSettles = 1.0
