@@ -82,7 +82,11 @@ enum DolbyDialnorm {
             // With that part back at zero, the second one at the end of the frame still holds.
             checksumAt = 2
             for _ in 0..<(16 + head.count * 8) {
-                remainder = remainder & 1 == 1 ? (remainder ^ 0x8005) >> 1 | 0x8000 : remainder >> 1
+                if remainder & 1 == 1 {
+                    remainder = (remainder ^ 0x8005) >> 1 | 0x8000
+                } else {
+                    remainder >>= 1
+                }
             }
         }
         frame[checksumAt] ^= UInt8(remainder >> 8)
@@ -93,12 +97,22 @@ enum DolbyDialnorm {
     /// One byte through x^16 + x^15 + x^2 + 1.
     private static func shiftedIn(_ byte: UInt8, _ remainder: UInt16) -> UInt16 {
         var value = remainder ^ UInt16(byte) << 8
-        for _ in 0..<8 { value = value & 0x8000 != 0 ? value << 1 ^ 0x8005 : value << 1 }
+        for _ in 0..<8 {
+            let carries = value & 0x8000 != 0
+            value <<= 1
+            if carries { value ^= 0x8005 }
+        }
         return value
     }
 
     private static func bits(_ frame: UnsafeMutableBufferPointer<UInt8>, at position: Int, count: Int) -> Int {
-        (position..<position + count).reduce(0) { $0 << 1 | Int(frame[$1 >> 3] >> (7 - ($1 & 7)) & 1) }
+        // Written out in steps, the one-line reduce was too much for Xcode 26's type checker.
+        var value = 0
+        for bit in position..<position + count {
+            let shifted = frame[bit >> 3] >> UInt8(7 - (bit & 7))
+            value = value << 1 | Int(shifted & 1)
+        }
+        return value
     }
 
     private static func setUnattenuated(_ frame: UnsafeMutableBufferPointer<UInt8>, at position: Int) {
