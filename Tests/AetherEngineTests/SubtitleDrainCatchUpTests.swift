@@ -41,7 +41,7 @@ struct SubtitleDrainCatchUpTests {
         stream.pointee.codecpar.pointee.codec_type = AVMEDIA_TYPE_SUBTITLE
         stream.pointee.codecpar.pointee.codec_id = AV_CODEC_ID_SUBRIP
 
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.clearSubtitle() }
         engine.loadedURL = URL(string: "https://example.invalid/movie.mkv")!
         let store = SubtitlePacketStore()

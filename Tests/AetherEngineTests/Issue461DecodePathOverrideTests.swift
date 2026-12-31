@@ -78,7 +78,7 @@ struct Issue461ComposesWithReloadTests {
 
     @Test("a correction that only changes the decode path reaches the session")
     func correctionInstallsTheDecodePath() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions())
         var corrected = engine.loadedOptions
         corrected.preferredDecodePath = .software

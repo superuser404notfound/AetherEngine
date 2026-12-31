@@ -30,7 +30,7 @@ struct Issue1420LastFramesTests {
     @MainActor
     @Test("a file without sound ends on its last frame")
     func silentFileReachesItsLastFrame() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let data = OneSecondGOPFixture.data
         try await engine.load(source: .custom(ProbeRecordingReader(data: data), formatHint: "mp4"),

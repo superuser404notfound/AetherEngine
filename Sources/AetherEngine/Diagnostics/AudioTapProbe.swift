@@ -100,7 +100,7 @@ public enum AudioTapProbe {
     public static func runSoftware(url: URL, durationSeconds: Double,
                                    outPath: String,
                                    channels: AudioTapChannels = .downmix) async throws -> SoftwareTapReport {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         try await engine.load(url: url)
         guard engine.playbackBackend == .software else {
             throw ProbeError.notSoftwareRouted(engine.playbackBackend.rawValue)

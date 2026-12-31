@@ -189,7 +189,7 @@ struct Issue378SourceRefusedTests {
     @MainActor
     @Test("a refused open publishes sourceRefused with the status; any other open failure stays sourceOpenFailed")
     func loadFailurePublishesTheStatus() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
 
         engine.publishLoadFailure(AVIOReaderError.httpStatus(403))
         let refused = try #require(engine.errorInfo)
@@ -216,7 +216,7 @@ struct Issue378SourceRefusedTests {
     @MainActor
     @Test("a metered open publishes sourceRateLimited, not sourceRefused, and keeps the status")
     func rateLimitedOpenPublishesTheMeteredKind() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
 
         for status in [429, 503, 509] {
             engine.publishLoadFailure(AVIOReaderError.httpStatus(status))

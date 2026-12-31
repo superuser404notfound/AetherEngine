@@ -71,7 +71,7 @@ struct Issue232InterlaceProbeTests {
             .appendingPathComponent("deinterlace-demand-\(UUID().uuidString).mp4")
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.autoplay = false
@@ -90,7 +90,7 @@ struct Issue232InterlaceProbeTests {
     func customReloadUsesTitleIdentity(changesTitle: Bool) async throws {
         let bytes = try #require(Data(base64Encoded: Self.declaredTTProgressiveBase64,
                                      options: .ignoreUnknownCharacters))
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.autoplay = false
@@ -121,7 +121,7 @@ struct Issue232InterlaceProbeTests {
     func customBackgroundReloadRetainsWarmupDecision(interlaced: Bool, hasDiscTitle: Bool) async throws {
         let fixture = interlaced ? Self.interlacedBase64 : Self.declaredTTProgressiveBase64
         let bytes = try #require(Data(base64Encoded: fixture, options: .ignoreUnknownCharacters))
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.autoplay = false
@@ -146,7 +146,7 @@ struct Issue232InterlaceProbeTests {
           .timeLimit(.minutes(3)), arguments: [false, true])
     @MainActor
     func freshCustomLoadDiscardsParkedWarmupDecision(initiallyInterlaced: Bool) async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.autoplay = false

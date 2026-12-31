@@ -266,7 +266,7 @@ struct SharedOutputCoordinatorTests {
 
     @Test("renderer activation belongs to the host when disabled", .timeLimit(.minutes(3)))
     func rendererActivationOwnership() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let probe = ConfigurationProbe()
         #expect(engine.rendererAudioSessionActivationEnabled)
         engine.rendererAudioSessionActivationEnabled = false

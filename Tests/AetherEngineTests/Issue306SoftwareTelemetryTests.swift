@@ -15,7 +15,7 @@ import AVFoundation
 struct Issue306SoftwareTelemetryTests {
 
     private func makeSoftwareEngine() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .software
         return engine
     }
@@ -173,7 +173,7 @@ struct Issue306SoftwareTelemetryTests {
     /// native tick leaves them nil whatever the software read would have returned.
     @Test("a native tick leaves the software fields nil")
     func nativeTickLeavesSoftwareFieldsNil() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .native
         engine.currentAVPlayer = AVPlayer(
             playerItem: AVPlayerItem(url: URL(fileURLWithPath: "/nonexistent-306.mp4")))

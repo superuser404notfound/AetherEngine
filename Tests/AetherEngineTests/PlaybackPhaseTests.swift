@@ -115,7 +115,7 @@ struct PlaybackPhaseEngineTests {
 
     @Test("phase starts idle and follows state/buffer/stall/seek transitions")
     func followsInputs() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.playbackPhase == .idle)
 
         engine.state = .loading
@@ -146,7 +146,7 @@ struct PlaybackPhaseEngineTests {
 
     @Test("setReaderNetworkPhase clears back to a non-stalled phase")
     func stallClears() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .playing
         engine.hasTransportRolled = true
         engine.setReaderNetworkPhase(.reconnecting)
@@ -159,7 +159,7 @@ struct PlaybackPhaseEngineTests {
     /// exhausted state has to survive the handover and be cleared by the NEW reader's first real progress.
     @Test("an exhausted ladder holds the phase until a reader delivers again")
     func exhaustedHeldAcrossReaderHandover() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .playing
         engine.hasTransportRolled = true
 

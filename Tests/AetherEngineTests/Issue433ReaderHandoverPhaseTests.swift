@@ -79,7 +79,7 @@ struct Issue433ReaderHandoverPhaseTests {
     @MainActor
     @Test("the replacement reader clears the phase the dying one left behind")
     func replacementReaderClearsTheStall() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .playing
         // AE#440: the session in this report was playing a picture, so its transport had rolled.
         engine.hasTransportRolled = true

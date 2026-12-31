@@ -97,7 +97,7 @@ struct Issue1059ScrubDecoderBudgetTests {
     @Test("releaseScrubPreviewDecoders closes every decoder and keeps the extractors")
     @MainActor
     func engineReleasesEveryDecoder() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let data = try LongGOPTransportStreamFixture.data()
         for segmentIndex in 0..<2 {
             let extractor = FrameExtractor(residentReader: DataIOReader(data: data), formatHint: "mpegts",
@@ -121,7 +121,7 @@ struct Issue1059ScrubDecoderBudgetTests {
     @Test("The budget closes older decoders before a new one opens")
     @MainActor
     func budgetClosesOlderDecodersBeforeIncoming() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let data = try LongGOPTransportStreamFixture.data()
         var extractors: [FrameExtractor] = []
         for segmentIndex in 0..<3 {

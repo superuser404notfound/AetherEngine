@@ -57,6 +57,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Changed
 
+- **`AetherEngine()` no longer throws.** Nothing in it could fail, so `try`, `do`/`catch` and the fallback for a missing
+  engine can go. `try AetherEngine()` still compiles, with a warning about the unneeded `try`. Asked for by @jihongboo in
+  [discussion #1424](https://github.com/superuser404notfound/AetherEngine/discussions/1424), where @vynazevedo traced it back to the old Metal renderer.
 - **`makeFrameExtractor(url:)` reuses the bytes the session already fetched.** With `sharesSourceBytes`, an extractor on
   the loaded URL (and with the same headers) reads what the session still holds instead of downloading it again. It also
   works when the host builds it before `load()`. Any other URL, and a one-request origin, keeps its own requests. See [api.md › sharesSourceBytes](docs/api.md#sharessourcebytes).

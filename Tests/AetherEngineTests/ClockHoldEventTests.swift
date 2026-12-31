@@ -15,7 +15,7 @@ struct ClockHoldEventTests {
 
     @Test("A hold and its release publish the level and one event each")
     func holdAndRelease() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var events: [ClockHoldEvent] = []
         let sink = engine.clockHoldEvents.sink { events.append($0) }
         defer { sink.cancel() }
@@ -28,7 +28,7 @@ struct ClockHoldEventTests {
 
     @Test("A report that arrives behind a newer one is dropped")
     func staleReportsAreDropped() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var events: [ClockHoldEvent] = []
         let sink = engine.clockHoldEvents.sink { events.append($0) }
         defer { sink.cancel() }
@@ -43,7 +43,7 @@ struct ClockHoldEventTests {
 
     @Test("The end of a session releases a hold the host can no longer report")
     func sessionEndReleases() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var events: [ClockHoldEvent] = []
         let sink = engine.clockHoldEvents.sink { events.append($0) }
         defer { sink.cancel() }

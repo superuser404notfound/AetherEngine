@@ -49,7 +49,7 @@ struct LongGOPLiveStartupTests {
         let directory = try #require(ProcessInfo.processInfo.environment["AETHER_LONG_GOP_FIXTURES"])
         let path = URL(fileURLWithPath: directory).appendingPathComponent("gop-\(gopSeconds).ts")
         let reader = PacedReader(data: try Data(contentsOf: path), preroll: Double(gopSeconds - 3))
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let log = EngineLogCapture()
         defer { engine.stop(); log.end() }
         var options = LoadOptions(isLive: true, dvrWindowSeconds: 60, liveJoinProfile: .fastZap,

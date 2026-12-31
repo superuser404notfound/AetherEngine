@@ -5,7 +5,7 @@ import AetherEngine
 @MainActor
 struct PublicDolbyVisionSourceCapabilityTests {
     @Test func publicDefaults() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let compatibility: Int? = engine.sourceDVBLCompatID
         let presentable: Bool = engine.sourceDolbyVisionBaseLayerPresentable
         #expect(compatibility == nil)

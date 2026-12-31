@@ -413,7 +413,7 @@ struct VarispeedTests {
     @MainActor
     @Test("The factor is clamped, works with nothing loaded, and stop() returns it to 1")
     func engineKeepsTheFactor() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.supportsVarispeed)
         engine.setVarispeed(0)
         #expect(engine.desiredVarispeed == AetherEngine.varispeedRange.lowerBound)

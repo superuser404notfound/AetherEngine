@@ -288,13 +288,7 @@ private func liveSmokeTest(url: URL, seconds playSeconds: Double,
                            reportCacheBytes: Bool = false,
                            checkMonotonic: Bool = false,
                            startPosition: Double? = nil) async -> Int32 {
-    let engine: AetherEngine
-    do {
-        engine = try AetherEngine()
-    } catch {
-        print("VERDICT: live FAIL: engine init error: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
 
     var options = LoadOptions(isLive: true)
     options.suppressDisplayCriteria = true
@@ -481,13 +475,7 @@ private func liveSmokeTest(url: URL, seconds playSeconds: Double,
 @MainActor
 private func liveReloadTest(url: URL, seconds playSeconds: Double,
                             dvrWindow: Double) async -> Int32 {
-    let engine: AetherEngine
-    do {
-        engine = try AetherEngine()
-    } catch {
-        print("VERDICT: live-reload FAIL: engine init error: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
 
     var options = LoadOptions(isLive: true)
     options.suppressDisplayCriteria = true
@@ -569,13 +557,7 @@ private func liveReloadTest(url: URL, seconds playSeconds: Double,
 @MainActor
 private func liveRewindTest(url: URL, seconds playSeconds: Double,
                             dvrWindow: Double) async -> Int32 {
-    let engine: AetherEngine
-    do {
-        engine = try AetherEngine()
-    } catch {
-        print("VERDICT: live FAIL: engine init error: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
 
     var options = LoadOptions(isLive: true)
     options.suppressDisplayCriteria = true
@@ -859,13 +841,7 @@ private func liveFreezeTest(url: URL, seconds playSeconds: Double, dvrWindow: Do
     let prior = EngineLog.handler
     EngineLog.handler = { line in counters.note(line); prior?(line) }
 
-    let engine: AetherEngine
-    do {
-        engine = try AetherEngine()
-    } catch {
-        print("VERDICT: live-freeze FAIL: engine init error: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
 
     var options = LoadOptions(isLive: true)
     options.suppressDisplayCriteria = true
@@ -1176,13 +1152,7 @@ private func liveRewindHoldTest(url: URL, seconds playSeconds: Double, dvrWindow
     EngineLog.handler = { line in slides.note(line); prior?(line) }
     defer { EngineLog.handler = prior }
 
-    let engine: AetherEngine
-    do {
-        engine = try AetherEngine()
-    } catch {
-        print("VERDICT: live-rewind-hold FAIL: engine init error: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
 
     var options = LoadOptions(isLive: true)
     options.suppressDisplayCriteria = true

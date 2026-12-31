@@ -69,7 +69,7 @@ struct RebuildCarriesStashedSeekTests {
     @MainActor
     @Test("a host seek during load opens the ticket the rebuild keys on")
     func hostSeekOpensTicket() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.hostSeekStashedDuringLoad)
         engine.state = .loading
         await engine.seek(to: 15.25)
@@ -79,7 +79,7 @@ struct RebuildCarriesStashedSeekTests {
     @MainActor
     @Test("a teardown that keeps the stash rejects nothing and never drops isSeeking")
     func teardownKeepsTheStash() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .loading
         var events: [SeekEvent] = []
         var seekingSeen: [Bool] = []
@@ -100,7 +100,7 @@ struct RebuildCarriesStashedSeekTests {
     @MainActor
     @Test("a teardown that does not keep the stash rejects it, as before")
     func teardownRejectsUnkeptStash() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .loading
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
@@ -121,7 +121,7 @@ struct RebuildCarriesStashedSeekTests {
     @MainActor
     @Test("the kept stash replays once the rebuild settles")
     func keptStashReplaysOnSettle() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .loading
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
@@ -143,7 +143,7 @@ struct RebuildCarriesStashedSeekTests {
     @MainActor
     @Test("a rebuild that dies after the teardown still rejects the kept stash")
     func keptStashDiscardedOnFailure() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .loading
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }

@@ -14,7 +14,7 @@ struct LiveAudioProgressTests {
     @Test(arguments: [0, 1 << 20])
     func test_livePlayback_smallDiskCacheBudget_deliversAudio(budget: Int) async throws {
         // Arrange
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let delivered = ProbeTestBox(0)
         defer { engine.stop() }
         var options = LoadOptions(isLive: true, autoplay: false, preferredDecodePath: .software)
@@ -77,7 +77,7 @@ struct LiveAudioProgressTests {
     func test_audioDelivery_closedVideoGate_deliversSubsequentAudio() async throws {
         // Arrange - close video readiness before the demux loop starts.
         let reader = ProbeRecordingReader(data: try LongGOPTransportStreamFixture.data())
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let ready = ProbeTestBox(false)
         let delivered = ProbeTestBox(0)
         defer {
@@ -109,7 +109,7 @@ struct LiveAudioProgressTests {
     @Test(arguments: [true, false])
     func test_backgroundAudio_fullParkedVideoQueue_resumesAudioDelivery(isLive: Bool) async throws {
         // Arrange - reach the packet cap with video readiness held closed.
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let ready = ProbeTestBox(false)
         let delivered = ProbeTestBox(0)
         defer {
@@ -180,7 +180,7 @@ struct LiveAudioProgressTests {
             },
             afterCancel: { sourceGate.open() }
         )
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer {
             sourceGate.open()
             ready.update { $0 = true }
@@ -243,7 +243,7 @@ struct LiveAudioProgressTests {
             },
             afterCancel: { sourceGate.open() }
         )
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer {
             sourceGate.open()
             engine.stop()
@@ -343,7 +343,7 @@ struct LiveAudioProgressTests {
     @Test(arguments: [-0.5, 0.5])
     func test_audioDelay_smallSignedOffset_keepsDirectLiveRoute(delay: Double) async throws {
         // Arrange - request a supported signed offset before playback starts.
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let delivered = ProbeTestBox(0)
         defer { engine.stop() }
         engine.softwareHostLoadedForTesting = { host in
@@ -379,7 +379,7 @@ struct LiveAudioProgressTests {
     @Test(arguments: [true, false])
     func test_liveRing_existingFeeder_doesNotCreateDirectSource(advertisesDVR: Bool) async throws {
         // Arrange - a cushion retains a ring even though its public rewind window stays absent.
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(isLive: true, autoplay: false, preferredDecodePath: .software)
         if advertisesDVR {
@@ -407,7 +407,7 @@ struct LiveAudioProgressTests {
     @Test
     func test_finiteLive_sourceEnds_drainsBeforeEnding() async throws {
         // Arrange - the synthetic source contains 32 seconds of audio and video.
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         try await engine.load(
             source: .custom(
@@ -457,7 +457,7 @@ struct LiveAudioProgressTests {
     @Test
     func test_finiteLive_rendererStopsTakingFrames_endsPastTheParkedTail() async throws {
         // Arrange - the 32 s source, with a renderer that can be closed for good.
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let closed = ProbeTestBox(false)
         engine.softwareHostLoadedForTesting = { host in
@@ -493,7 +493,7 @@ struct LiveAudioProgressTests {
     func test_clockArming_declaredAudioNeverArrives_armsFromParkedVideo() async throws {
         // Arrange - retain the audio declaration while removing only its transport payload.
         let data = try await BlockingWork.detached { try Self.fixtureWithoutAudio() }.value
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let delivered = ProbeTestBox(0)
         let ready = ProbeTestBox(false)
         defer {
@@ -528,7 +528,7 @@ struct LiveAudioProgressTests {
     func test_liveJoin_audioBeforeFirstKeyframe_dropsLeadingAudio() async throws {
         // Arrange - move one intact audio PES ahead of video and measure its source timestamps.
         let fixture = try await BlockingWork.detached { try Self.fixtureWithLeadingAudio() }.value
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let deliveredPTS = ProbeTestBox<[Double]>([])
         defer { engine.stop() }
         engine.softwareHostLoadedForTesting = { host in

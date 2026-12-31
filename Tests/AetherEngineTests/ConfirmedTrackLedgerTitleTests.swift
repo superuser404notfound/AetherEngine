@@ -20,7 +20,7 @@ struct ConfirmedTrackLedgerTitleTests {
     }
 
     private static func discEngine(title: Int?) throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://nas.local/movie.iso")!
         engine.activeDiscTitleID = title
         engine.ledgerDiscTitleID = title
@@ -85,7 +85,7 @@ struct ConfirmedTrackLedgerTitleTests {
 
     @Test("two custom loads keep separate ledgers")
     func customLoadsDoNotShareALedger() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: .custom(DataIOReader(data: try ProbeTestFixtures.combined()), formatHint: "mp4"))
         let first = try #require(engine.trackLedgerSource)

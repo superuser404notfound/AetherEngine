@@ -138,7 +138,7 @@ struct DiscChapterSeekTargetEngineTests {
 
     @Test("The engine's software state gives the title-relative start when the zero took the container start")
     func engineStateGivesTitleRelativeStart() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .software
         engine.sourceStartSeconds = 600
         engine.softwareClockSessionZero = 600
@@ -151,7 +151,7 @@ struct DiscChapterSeekTargetEngineTests {
 
     @Test("selectChapter seeks to the title-relative chapter start on a software title")
     func selectChapterDrivesTheHelper() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .software
         engine.sourceStartSeconds = 600
         engine.softwareClockSessionZero = 600

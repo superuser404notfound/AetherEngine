@@ -154,7 +154,7 @@ struct Issue464RebuildCallSiteTransportTests {
 
     @Test("an audio-track rebuild of a paused session leaves it paused")
     func audioSwitchKeepsAPausedSessionPaused() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: Self.customSource())
         engine.pause()
@@ -172,7 +172,7 @@ struct Issue464RebuildCallSiteTransportTests {
 
     @Test("a rebuild stacked behind that audio switch reads the paused transport, not the mount flag")
     func stackedRebuildReadsThePausedTransport() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: Self.customSource())
         engine.pause()
@@ -201,7 +201,7 @@ struct Issue464RebuildCallSiteTransportTests {
 
     @Test("a mount with autoplay off stays paused across a custom-source reload")
     func pausedMountStaysPausedAcrossACustomReload() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: Self.customSource(), options: LoadOptions(autoplay: false))
         try await waitFor { engine.state == .paused }
@@ -234,7 +234,7 @@ struct Issue464RebuildCallSiteTransportTests {
 
     @Test("a pause pressed during an audio rebuild of a playing session holds")
     func pauseDuringAudioRebuildHolds() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: Self.customSource())
         #expect(engine.state == .playing)
@@ -251,7 +251,7 @@ struct Issue464RebuildCallSiteTransportTests {
 
     @Test("a play pressed during a reload of a paused session holds")
     func playDuringReloadHolds() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: Self.customSource())
         engine.pause()
@@ -271,7 +271,7 @@ struct Issue464RebuildCallSiteTransportTests {
             .appendingPathComponent("ae711-intent-\(UUID().uuidString).mp4")
         try ProbeTestFixtures.hdr10Plus().write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(url: file)
         #expect(engine.state == .playing)
@@ -287,7 +287,7 @@ struct Issue464RebuildCallSiteTransportTests {
 
     @Test("outside a rebuild a press parks nothing for the next one")
     func pressOutsideARebuildParksNothing() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.transportIntentUnderReconstruction = nil
         engine.pause()
@@ -301,7 +301,7 @@ struct Issue464RebuildCallSiteTransportTests {
 
     @Test("a playing session still comes back playing")
     func playingSessionComesBackPlaying() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: Self.customSource())
         #expect(engine.state == .playing)

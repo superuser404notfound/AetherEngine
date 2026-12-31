@@ -12,7 +12,7 @@ import AVFoundation
 struct RouteRemovalPauseTests {
 
     private func engine(software: Bool = true, state: PlaybackState = .playing) throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         if software { engine.softwareHost = SoftwarePlaybackHost(videoGravity: .resizeAspect) }
         engine.state = state
         return engine

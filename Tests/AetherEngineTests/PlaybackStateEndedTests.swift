@@ -24,7 +24,7 @@ struct PlaybackStateEndedTests {
     @MainActor
     @Test("seek(to:) is a no-op in .ended (terminal, like .idle)")
     func seekIgnoredWhenEnded() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .ended
         await engine.seek(to: 42)
         // A guard miss would flip .ended -> .seeking/.playing; the state must stay terminal.
@@ -34,7 +34,7 @@ struct PlaybackStateEndedTests {
     @MainActor
     @Test("togglePlayPause() is a no-op in .ended")
     func togglePlayPauseIgnoredWhenEnded() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .ended
         engine.togglePlayPause()
         #expect(engine.state == .ended)

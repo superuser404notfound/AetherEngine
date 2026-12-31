@@ -11,13 +11,7 @@ private func dualSubsRun(path: String, primaryIndex: Int, secondaryIndex: Int, s
     print("  file=\(path) primary=\(primaryIndex) secondary=\(secondaryIndex) seek=\(seekTo.map { String($0) } ?? "none")")
 
     let url = URL(fileURLWithPath: path)
-    let engine: AetherEngine
-    do {
-        engine = try AetherEngine()
-    } catch {
-        print("VERDICT: dualsubs FAIL: engine init error: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
     defer { engine.stop() }
 
     do {

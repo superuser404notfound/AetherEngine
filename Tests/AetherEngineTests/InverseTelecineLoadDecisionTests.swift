@@ -19,7 +19,7 @@ struct InverseTelecineLoadDecisionTests {
 
     private func load(_ data: Data, mode: InverseTelecineMode = .auto) async throws -> (AetherEngine, URL) {
         let file = try writeFixture(data)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.autoplay = false
         options.inverseTelecine = mode
@@ -61,7 +61,7 @@ struct InverseTelecineLoadDecisionTests {
 
     @Test("a custom-source rebuild keeps the decision")
     func customSourceRebuildKeepsIt() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.autoplay = false
@@ -83,7 +83,7 @@ struct InverseTelecineLoadDecisionTests {
 
     @Test("a custom-source title switch samples the new title instead of inheriting the decision")
     func customTitleSwitchDecidesAfresh() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.autoplay = false
@@ -121,7 +121,7 @@ struct InverseTelecineLoadDecisionTests {
     @Test("an audio-only load is never sampled")
     func audioOnlyIsNotSampled() async throws {
         let file = try writeFixture(TelecineCadenceFixtures.telecinedFilm)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop(); try? FileManager.default.removeItem(at: file) }
         var options = LoadOptions()
         options.autoplay = false
@@ -181,7 +181,7 @@ struct InverseTelecineLoadDecisionTests {
 
     @Test("H.264 on the way to an AirPlay receiver ignores a carried film decision (AE#1348)")
     func nativeRouteIgnoresTheCarryover() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.inverseTelecineCarryover = true
@@ -197,7 +197,7 @@ struct InverseTelecineLoadDecisionTests {
 
     @Test("forced H.264 without one interlaced frame keeps the source rate (AE#1348)")
     func forceNeedsInterlacedH264Frames() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.inverseTelecine = .force

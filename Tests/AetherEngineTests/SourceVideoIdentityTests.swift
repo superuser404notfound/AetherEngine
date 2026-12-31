@@ -80,7 +80,7 @@ struct SourceVideoIdentityTests {
     @Test("a fresh engine publishes no source identity")
     @MainActor
     func freshEngineHasNoIdentity() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.sourceVideoCodecName == nil)
         #expect(engine.sourceContainerFormat == nil)
         #expect(engine.sourceVideoWidth == 0)

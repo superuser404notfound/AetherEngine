@@ -12,7 +12,7 @@ struct Issue496PrefetchCancelReasonTests {
 
     @MainActor
     private func engineWithLivePrefetcher() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://s/movie.mov")!
         engine.softwareSubtitlePacketStore = SubtitlePacketStore()
         engine.subtitleDrainTargets[.primary] = 2
@@ -59,7 +59,7 @@ struct Issue496PrefetchCancelReasonTests {
     @MainActor
     @Test("a cancel with no prefetcher running claims no reason, so the field never reads a stale one")
     func noRunningTaskRecordsNothing() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.subtitleDrainTargets[.primary] = 2
         engine.clearSubtitleDrainTarget(channel: .primary, reason: .sidecarSelected)
         #expect(engine.lastSubtitleDrainStopReason == nil)

@@ -29,7 +29,7 @@ struct ExternalNativeSubtitleTests {
 
     @Test("finished external store backfills the overlay instantly on select")
     func instantBackfill() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let info = engine.addExternalSubtitleTrack(
             ExternalSubtitleTrack(url: URL(string: "https://s/x.srt")!, language: "de"))
         let store = NativeSubtitleCueStore()
@@ -47,7 +47,7 @@ struct ExternalNativeSubtitleTests {
 
     @Test("an unfinished store does not short-circuit; the sidecar decode runs")
     func unfinishedStoreDecodes() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let info = engine.addExternalSubtitleTrack(
             ExternalSubtitleTrack(url: URL(string: "https://s/x.srt")!, language: "de"))
         let store = NativeSubtitleCueStore()
@@ -63,7 +63,7 @@ struct ExternalNativeSubtitleTests {
 
     @Test("styled-ASS preference skips the plain-text store backfill")
     func assSkipsBackfill() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(preserveASSMarkup: true))
         let info = engine.addExternalSubtitleTrack(
             ExternalSubtitleTrack(url: URL(string: "https://s/x.ass")!, language: "de"))

@@ -334,7 +334,7 @@ struct EngineNetworkProxyTests {
         let proxy = try #require(LoopbackSOCKS5Proxy())
         defer { proxy.stop() }
         let master = try Self.url("/master.m3u8", port: origin.port)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
 
         // Outside the list there is nothing to stand in for: AVPlayer gets the origin as before.
         let uncovered = try await engine.prepareRemoteHLSStandIn(

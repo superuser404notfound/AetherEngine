@@ -567,7 +567,7 @@ struct AirPlayTranscodeLoadTests {
     func playsSeeksAndPauses() async throws {
         AetherEngine.forceAirPlayTranscodeRouteForTesting = true
         defer { AetherEngine.forceAirPlayTranscodeRouteForTesting = false }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         var options = LoadOptions()
@@ -606,7 +606,7 @@ struct AirPlayTranscodeLoadTests {
     func theSwapOntoAReceiverArmsTheStartWatch() async throws {
         AetherEngine.forceAirPlayTranscodeRouteForTesting = true
         defer { AetherEngine.forceAirPlayTranscodeRouteForTesting = false }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         var options = LoadOptions()
@@ -633,7 +633,7 @@ struct AirPlayTranscodeLoadTests {
           .enabled(if: fixtureExists("transcode-vp9.webm") && hardwareEncodes(.hevc),
                    "run Scripts/fetch-fixtures.sh; needs a hardware HEVC encoder"))
     func staysOnTheSoftwareHostWithoutAReceiver() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         var options = LoadOptions()

@@ -33,7 +33,7 @@ struct SubtitleFrameCompositorTests {
     @MainActor
     @Test("software subtitle preference survives PiP transitions and rejects invalid values")
     func delayPreference() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setSoftwareSubtitleDelay(1.5)
         engine.pictureInPictureActive = true
         engine.pictureInPictureActive = false
@@ -576,7 +576,7 @@ struct SubtitleFrameCompositorTests {
     @MainActor
     @Test("engine overlay provider persists across stop and invalidateSubtitleFrameOverlay is safe without a host")
     func engineOverlayProviderPersistsAcrossStop() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.subtitleFrameOverlayProvider = { _, _, _ in .none }
         engine.invalidateSubtitleFrameOverlay()
         engine.stop()

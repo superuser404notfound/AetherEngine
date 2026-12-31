@@ -215,7 +215,7 @@ struct H264ConfigurationTrackerTests {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("h264-change-\(UUID().uuidString).mp4")
         try Self.synthetic.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var events: [SoftwarePathEscalationEvent] = []
         let subscription = engine.softwarePathEscalations.sink { events.append($0) }

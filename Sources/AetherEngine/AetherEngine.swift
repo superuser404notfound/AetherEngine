@@ -40,7 +40,7 @@ import MediaPlayer
 /// ## Quick Start
 ///
 /// ```swift
-/// let engine = try AetherEngine()
+/// let engine = AetherEngine()
 /// let view = AetherPlayerView()
 /// engine.bind(view: view)
 /// try await engine.load(url: myVideoURL, options: .init())
@@ -5771,7 +5771,7 @@ public final class AetherEngine: ObservableObject {
     /// without sweeping the process's real temporary directory.
     var sweepAtLoad: () -> Void = { SessionDirectoryLiveness.scheduleSweepAtLoad() }
 
-    public init() throws {
+    public init() {
         // Route av_log into EngineLog before any libav* entry point so probe/load diagnostics are captured.
         FFmpegLogBridge.install()
         // Which FFmpeg answers is decided by the host's link, not by the package graph (AE#396).

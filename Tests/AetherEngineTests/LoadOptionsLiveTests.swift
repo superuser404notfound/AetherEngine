@@ -9,7 +9,7 @@ final class LoadOptionsLiveTests: XCTestCase {
         XCTAssertEqual(o.dvrWindowSeconds, 1800)
     }
     @MainActor func testLiveSurfacesIdleDefaults() throws {
-        let e = try AetherEngine()
+        let e = AetherEngine()
         XCTAssertFalse(e.isAtLiveEdge)
         XCTAssertNil(e.seekableLiveRange)
         XCTAssertEqual(e.behindLiveSeconds, 0)

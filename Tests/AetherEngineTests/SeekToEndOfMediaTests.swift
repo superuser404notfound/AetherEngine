@@ -86,7 +86,7 @@ struct SeekToEndOfMediaTests {
     @MainActor
     @Test("seek(to: duration) parks .paused instead of a phantom .playing")
     func seekToEndParksPaused() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.duration = 100
         engine.state = .playing
         await engine.seek(to: 100)
@@ -97,7 +97,7 @@ struct SeekToEndOfMediaTests {
     @MainActor
     @Test("A mid-stream seek still settles .playing")
     func seekMidStreamStaysPlaying() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.duration = 100
         engine.state = .playing
         await engine.seek(to: 50)
@@ -108,7 +108,7 @@ struct SeekToEndOfMediaTests {
     @MainActor
     @Test("play() after an end-of-media park rewinds to 0 and resumes")
     func playAfterEndParkRewinds() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.duration = 100
         engine.state = .playing
         await engine.seek(to: 100)
@@ -128,7 +128,7 @@ struct SeekToEndOfMediaTests {
     @MainActor
     @Test("play() at .ended stays terminal, no rewind (#63)")
     func playWhenEndedStaysTerminal() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.duration = 100
         engine.state = .ended
         engine.play()

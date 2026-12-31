@@ -11,7 +11,7 @@ import Testing
 struct ItemScopedResetTests {
 
     private static func loadedEngine() async throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         _ = try await engine.load(source: .custom(DataIOReader(data: try ProbeTestFixtures.combined()), formatHint: "mp4"))
         return engine
     }
@@ -53,7 +53,7 @@ struct ItemScopedResetTests {
 
     @Test("the published native item goes nil with the player's (audit LIF-207, regression of AE#998)")
     func currentItemFollowsThePlayerToNil() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let file = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("lif207-\(UUID().uuidString).mp4")
         let item = AVPlayerItem(url: file)

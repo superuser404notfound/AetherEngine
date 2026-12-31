@@ -14,7 +14,7 @@ struct Issue1487RemoteHLSSubtitleLanguageTests {
     func picksTheLanguage(language: String) async throws {
         let origin = try await Self.makeOrigin()
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.nativeRemoteHLS = true

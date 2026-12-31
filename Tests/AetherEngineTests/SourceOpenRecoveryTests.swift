@@ -277,7 +277,7 @@ struct SourceOpenRecoveryTests {
         let gate = ProbeTestGate()
         let origin = try ProbeHTTPTestOrigin(data: Data(repeating: 0, count: 8192),
             response: { _, _ in gate.wait(); return nil })
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop(); gate.open(); origin.stop() }
         var options = LoadOptions(sourceOpenPolicy: .init(firstByteTimeout: 0.15, sizeProbeTimeout: 0.25))
         options.maxConcurrentSourceRequests = 1

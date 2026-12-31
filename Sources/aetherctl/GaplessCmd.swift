@@ -32,13 +32,7 @@ func runGapless(url1: URL, url2: URL, path: DecodePath, captureSeconds: Double, 
 @MainActor
 private func gaplessMeasurement(url1: URL, url2: URL, path: DecodePath, captureSeconds: Double,
                                 lead: Double, outPath: String?) async -> Int32 {
-    let engine: AetherEngine
-    do {
-        engine = try AetherEngine()
-    } catch {
-        print("ERROR: engine init failed: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
     var options = LoadOptions(audioOnly: true)
     options.preferredDecodePath = path
     options.autoplay = false

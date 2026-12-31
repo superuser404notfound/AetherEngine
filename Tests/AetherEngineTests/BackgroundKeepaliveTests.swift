@@ -106,7 +106,7 @@ struct BackgroundKeepaliveTests {
     @MainActor
     @Test("retaining paused pipelines is opt-in")
     func retentionDefault() throws {
-        #expect(try AetherEngine().retainsVideoPipelineWhenBackgrounded == false)
+        #expect(AetherEngine().retainsVideoPipelineWhenBackgrounded == false)
     }
 
     @Test("retention keeps paused native and software sessions, without enabling background playback")
@@ -147,7 +147,7 @@ struct BackgroundKeepaliveTests {
     @Test("a background resume of a retained paused session runs the background policy once (AE#870)",
           arguments: [true, false])
     func resumeRunsPolicy(retains: Bool) async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var runs: [PlaybackState] = []
         engine.backgroundPolicyForTesting = { runs.append($0.state) }
@@ -182,7 +182,7 @@ struct BackgroundKeepaliveTests {
             (false, true, true), (false, true, false), (false, false, true), (false, false, false),
           ])
     func retainedSeekSettlesPolicy(resumes: Bool, backgroundEnabled: Bool, software: Bool) async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var actions: [AetherEngine.BackgroundAction] = []
         engine.backgroundPolicyForTesting = { engine in

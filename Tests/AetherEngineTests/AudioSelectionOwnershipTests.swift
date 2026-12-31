@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class AudioSelectionOwnershipTests: XCTestCase {
     private func fixture() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://example.invalid/controlled.ts")!
         engine.audioTracks = [1, 2].map {
             TrackInfo(id: $0, name: "Track \($0)", codec: "aac", language: nil, isDefault: $0 == 1)

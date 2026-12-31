@@ -94,7 +94,7 @@ struct SoftwareRepositionResultTests {
     @Test("Failed software seek stays failed through engine finalization and keeps its request identity", arguments: [false, true])
     func failedSeek(wireFailure: Bool) async throws {
         let host = try await loadedHost { _, _, _, _, _ in .stalled }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.softwareHost = host
         engine.duration = 100
         engine.state = .paused
@@ -121,7 +121,7 @@ struct SoftwareRepositionResultTests {
     func supersededFailure() async throws {
         let gate = Gate()
         let host = try await loadedHost { _, _, _, _, _ in await gate.next() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.softwareHost = host
         engine.duration = 100
         engine.state = .paused

@@ -225,13 +225,13 @@ struct AudioDeliveryEngineTests {
 
     @Test("an idle engine delivers nothing")
     func idleEngineDeliversNothing() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.audioDelivery == AudioDelivery.none)
     }
 
     @Test("a declared bypass is not a delivery until a backend exists")
     func requestAloneIsNotADelivery() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(nativeRemoteHLS: true))
         #expect(engine.audioDelivery == AudioDelivery.none)
 
@@ -244,7 +244,7 @@ struct AudioDeliveryEngineTests {
     /// built yet it says so rather than keeping the bypass answer.
     @Test("a reroute off the bypass stops claiming AVFoundation owns the audio")
     func rerouteOffTheBypassRepublishes() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(nativeRemoteHLS: true))
         engine.playbackBackend = .native
         #expect(engine.audioDelivery == .playerManaged)
@@ -255,7 +255,7 @@ struct AudioDeliveryEngineTests {
 
     @Test("teardown clears the delivery with the backend")
     func teardownClearsTheDelivery() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(nativeRemoteHLS: true))
         engine.playbackBackend = .native
         #expect(engine.audioDelivery == .playerManaged)

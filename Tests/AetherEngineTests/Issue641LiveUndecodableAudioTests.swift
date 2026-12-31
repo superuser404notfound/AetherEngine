@@ -113,7 +113,7 @@ struct Issue641LiveUndecodableAudioTests {
     @Test("a second undecodable stream is marked as well, and a repeat report changes nothing")
     @MainActor
     func secondUndecodableStreamIsMarked() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         await engine.dropUndecodableLiveAudio(streamIndex: 1, bridgeSummary: "fed=64 decoded=0")
         #expect(engine.undecodableLiveAudioStreamIndices == [1])
         await engine.dropUndecodableLiveAudio(streamIndex: 2, bridgeSummary: "fed=64 decoded=0")

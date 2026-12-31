@@ -14,7 +14,7 @@ struct ExternalSubtitleRegistryTests {
 
     @Test("add assigns base-offset monotonic ids and appends to subtitleTracks")
     func addAssignsIDs() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let a = engine.addExternalSubtitleTrack(makeTrack("a"))
         let b = engine.addExternalSubtitleTrack(makeTrack("b"))
         #expect(a.id == AetherEngine.externalSubtitleTrackIDBase)
@@ -26,7 +26,7 @@ struct ExternalSubtitleRegistryTests {
 
     @Test("remove delists the track and drops the registry entry; ordinals are not reused")
     func removeDelists() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let a = engine.addExternalSubtitleTrack(makeTrack("a"))
         _ = engine.addExternalSubtitleTrack(makeTrack("b"))
         engine.removeExternalSubtitleTrack(id: a.id)
@@ -38,7 +38,7 @@ struct ExternalSubtitleRegistryTests {
 
     @Test("AE#1510: a file URL finds every track registered for it, and none once they are gone")
     func idsForAURL() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let file = URL(fileURLWithPath: "/movies/film.mks")
         let first = engine.addExternalSubtitleTrack(ExternalSubtitleTrack(url: file, sourceStreamIndex: 0))
         _ = engine.addExternalSubtitleTrack(makeTrack("a"))
@@ -57,7 +57,7 @@ struct ExternalSubtitleRegistryTests {
         func track(_ id: Int, _ codec: String, native: Bool = false) -> TrackInfo {
             TrackInfo(id: id, name: "t", codec: codec, language: nil, isDefault: false, isNativelyRenderedSubtitle: native)
         }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.loadedURL = URL(string: "https://s/film.mkv")!
         engine.subtitleTracks = [
@@ -79,7 +79,7 @@ struct ExternalSubtitleRegistryTests {
 
     @Test("removing the ACTIVE external track clears the primary subtitle")
     func removeActiveClears() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let a = engine.addExternalSubtitleTrack(makeTrack("a"))
         engine.isSubtitleActive = true
         engine.activeSubtitleTrackIndex = a.id
@@ -90,7 +90,7 @@ struct ExternalSubtitleRegistryTests {
 
     @Test("removing an embedded id no-ops")
     func removeEmbeddedNoop() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         _ = engine.addExternalSubtitleTrack(makeTrack("a"))
         engine.removeExternalSubtitleTrack(id: 3)
         #expect(engine.subtitleTracks.count == 1)
@@ -98,7 +98,7 @@ struct ExternalSubtitleRegistryTests {
 
     @Test("stop clears the registry and resets ordinals")
     func stopClears() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         _ = engine.addExternalSubtitleTrack(makeTrack("a"))
         engine.stop()
         #expect(engine.externalSubtitleRegistry.isEmpty)

@@ -32,7 +32,7 @@ struct PiPItemHandoverTests {
     @Test("the host request is consumed by exactly one load decision")
     @MainActor
     func hostRequestIsOneShot() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.prepareForItemReplacement()
         #expect(engine.consumeInPlaceItemHandoverRequest(priorBackendWasNative: true) == true)
         #expect(engine.consumeInPlaceItemHandoverRequest(priorBackendWasNative: true) == false)
@@ -41,7 +41,7 @@ struct PiPItemHandoverTests {
     @Test("a non-native outgoing session consumes the request without handing over")
     @MainActor
     func hostRequestOnNonNativeIsConsumed() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.prepareForItemReplacement()
         #expect(engine.consumeInPlaceItemHandoverRequest(priorBackendWasNative: false) == false)
         #expect(engine.consumeInPlaceItemHandoverRequest(priorBackendWasNative: true) == false)
@@ -50,7 +50,7 @@ struct PiPItemHandoverTests {
     @Test("stop() cancels a pending host request")
     @MainActor
     func stopCancelsHostRequest() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.prepareForItemReplacement()
         engine.stop()
         #expect(engine.consumeInPlaceItemHandoverRequest(priorBackendWasNative: true) == false)
@@ -59,7 +59,7 @@ struct PiPItemHandoverTests {
     @Test("PiP still hands over with or without a host request")
     @MainActor
     func pipHandoverIndependentOfHostRequest() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.pictureInPictureActive = true
         #expect(engine.consumeInPlaceItemHandoverRequest(priorBackendWasNative: true) == true)
         engine.prepareForItemReplacement()

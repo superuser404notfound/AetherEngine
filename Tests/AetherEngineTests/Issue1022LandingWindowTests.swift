@@ -78,7 +78,7 @@ struct Issue1022LandingWindowTests {
         stream.pointee.codecpar.pointee.codec_type = AVMEDIA_TYPE_SUBTITLE
         stream.pointee.codecpar.pointee.codec_id = AV_CODEC_ID_HDMV_PGS_SUBTITLE
 
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.clearSubtitle() }
         engine.loadedURL = URL(string: "https://example.invalid/movie.mkv")!
         let store = SubtitlePacketStore()
@@ -123,7 +123,7 @@ struct Issue1022LandingWindowTests {
 
     @Test("a set left open before a seek is closed at the departure, not drawn over the landing")
     func openSetClosedAtSeekDeparture() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let open = SubtitleCue(id: 1, startTime: 72, endTime: 72 + 4_294_967, body: .text("old"))
         let ahead = SubtitleCue(id: 2, startTime: 82, endTime: 82 + 4_294_967, body: .text("next"))
         engine.subtitleCues = [open, ahead]
@@ -174,7 +174,7 @@ struct Issue1022LandingWindowTests {
 
     @Test("the drain's jump after a seek does not resend the reader, a later seek's jump does")
     func seekRequestDedupesTheDrainJumpOfThatSeekOnly() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://s/movie.mkv")!
         engine.softwareSubtitlePacketStore = SubtitlePacketStore()
         engine.subtitleTracks = [TrackInfo(id: 3, name: "PGS", codec: "hdmv_pgs_subtitle",
@@ -261,7 +261,7 @@ struct Issue1022LandingWindowTests {
         stream.pointee.time_base = AVRational(num: 1, den: 90_000)
         stream.pointee.codecpar.pointee.codec_type = AVMEDIA_TYPE_SUBTITLE
         stream.pointee.codecpar.pointee.codec_id = AV_CODEC_ID_HDMV_PGS_SUBTITLE
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://example.invalid/movie.mkv")!
         let store = SubtitlePacketStore()
         engine.softwareSubtitlePacketStore = store
@@ -281,7 +281,7 @@ struct Issue1022LandingWindowTests {
 
     @Test("zero reach keeps the prefetch alive for a bitmap track, in the landing role")
     func zeroReachKeepsLandingRoleForBitmap() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://s/movie.mkv")!
         engine.softwareSubtitlePacketStore = SubtitlePacketStore()
         engine.subtitleTracks = [TrackInfo(id: 3, name: "PGS", codec: "hdmv_pgs_subtitle",

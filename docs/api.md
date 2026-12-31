@@ -744,7 +744,7 @@ The notable exceptions:
 - **`subtitleFrameOverlayProvider` is `@Sendable` and runs synchronously on the software video render thread.** It must be thread-safe and must not hop synchronously onto `@MainActor`.
 - **`EngineLog.handler` and `EngineLog.structuredHandler` fire on whatever thread emitted the line** (demuxer, producer, local server, audio bridge). Hop onto your own queue before writing anywhere.
 
-`AetherEngine.init()` is declared `throws`, but nothing in it throws today. The signature stays until the next major version, because dropping it would leave every host with a warning about an unneeded `try`.
+`AetherEngine.init()` does not throw since 8.0.0. A host that still writes `try AetherEngine()` keeps compiling and gets a warning about the unneeded `try`.
 
 `player.clock` is a separate `@MainActor ObservableObject` on purpose. Otherwise its ~10 Hz ticks would fire `objectWillChange` on the engine and re-render every view observing it; on tvOS that rebuilds open `Menu` dropdowns while the viewer uses them. Time-driven UI observes `clock`; everything else observes the engine. `diagnostics` is split out for the same reason, at 1 Hz.
 
@@ -778,12 +778,12 @@ Every engine keeps decoding its audio, so switching the audible one is a volume 
 ## Constructing and binding
 
 ```swift
-let player = try AetherEngine()
+let player = AetherEngine()
 ```
 
 | Symbol | What it is |
 | --- | --- |
-| `AetherEngine()` | `public init() throws`, `@MainActor`, an `ObservableObject`. Use one engine per playback surface. See note 1. |
+| `AetherEngine()` | `public init()`, `@MainActor`, an `ObservableObject`. Use one engine per playback surface. See note 1. |
 | `AetherPlayerSurface(engine:)` | SwiftUI view. Drop it in the tree; it mounts and binds an `AetherPlayerView` for you. |
 | `AetherPlayerView` | UIKit / AppKit view (`PlatformBaseView` is `UIView` or `NSView`). Hosts the engine's layer. On iOS the picture follows the view's animated resize, a rotation included (AE#1167). |
 | `bind(view:)` | Attach a view. The engine swaps the hosted `CALayer` per session (`AVPlayerLayer` or `AVSampleBufferDisplayLayer`), so a bound host needs no per-route branch. See note 2. |

@@ -303,7 +303,7 @@ private final class DyingSession {
     private var reassertObservation: AnyCancellable?
 
     private init(dies: Bool) throws {
-        engine = try AetherEngine()
+        engine = AetherEngine()
         origin = try #require(RangeFilesOrigin())
         origin.serve("/index.m3u8", Data(SilentHLSFixture.playlist.utf8),
                      contentType: "application/vnd.apple.mpegurl")

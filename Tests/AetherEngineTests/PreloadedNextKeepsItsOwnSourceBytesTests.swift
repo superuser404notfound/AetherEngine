@@ -23,7 +23,7 @@ struct PreloadedNextKeepsItsOwnSourceBytesTests {
     }
 
     private func sharingSession(_ url: URL) async throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.audioOnly = true
         options.autoplay = false

@@ -172,7 +172,7 @@ struct DolbyVisionRecordWithoutRPUTests {
     private func load(profile: UInt8, compat: UInt8, rpu: Bool) async throws -> AetherEngine {
         let data = try SupersededProbeGeometryTests.dolbyVisionRecordOverHDR10(
             profile: profile, blCompatID: compat, passes: 4, rpuNAL: rpu ? Self.realProfile81RPU : nil)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         _ = try await engine.load(
             source: .custom(DataIOReader(data: data), formatHint: "mp4"),
             options: LoadOptions(dolbyVisionHandling: .automatic, autoplay: false))

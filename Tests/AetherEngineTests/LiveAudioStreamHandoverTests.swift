@@ -193,7 +193,7 @@ struct LiveAudioStreamHandoverTests {
     @Test("a stream that stands in is published, and the choice is kept beside it")
     @MainActor
     func standInKeepsTheChoice() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         func track(_ id: Int) -> TrackInfo {
             TrackInfo(id: id, name: "a\(id)", codec: "aac", language: nil, channels: 2, isDefault: id == 1)

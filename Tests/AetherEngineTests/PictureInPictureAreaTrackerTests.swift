@@ -312,7 +312,7 @@ struct PictureInPictureAreaTrackerTests {
         let windows: [NSWindow] = [right]
         let full = CGRect(x: 0, y: 0, width: 640, height: 392)
         let view = AetherPlayerView(frame: full)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = SoftwarePlaybackHost()
         defer { host.stop() }
         engine.softwareHost = host
@@ -345,7 +345,7 @@ struct PictureInPictureAreaTrackerTests {
         let wrong = panel(CGSize(width: 400, height: 400))
         let right = panel(CGSize(width: 556, height: 312))
         var windows: [NSWindow] = [wrong]
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = SoftwarePlaybackHost()
         defer { host.stop() }
         engine.softwareHost = host
@@ -370,7 +370,7 @@ struct PictureInPictureAreaTrackerTests {
     func engineDrivesPictureArea() throws {
         let full = CGRect(x: 0, y: 0, width: 640, height: 392)
         let view = AetherPlayerView(frame: full)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = SoftwarePlaybackHost()
         defer { host.stop() }
         engine.softwareHost = host

@@ -17,7 +17,7 @@ struct Issue1480SoftwareStartAnchorTests {
     func loadAnchorsAtItsStart() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.preferredDecodePath = .software
@@ -36,7 +36,7 @@ struct Issue1480SoftwareStartAnchorTests {
         stream.pointee.codecpar.pointee.codec_type = AVMEDIA_TYPE_SUBTITLE
         stream.pointee.codecpar.pointee.codec_id = AV_CODEC_ID_SUBRIP
 
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.clearSubtitle() }
         engine.loadedURL = URL(string: "https://example.invalid/movie.mkv")!
         let store = SubtitlePacketStore()

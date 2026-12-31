@@ -9,13 +9,13 @@ struct StartupProgressEngineTests {
 
     @Test("no load, no sequence")
     func idleEnginePublishesNothing() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.startupProgress == nil)
     }
 
     @Test("a load opens a sequence at the origin of the ladder")
     func loadOpensSequence() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let gen = engine.beginStartupProgress()
         #expect(engine.startupProgress?.checkpoint == .dispatched)
         #expect(engine.startupProgress?.generation == gen)
@@ -24,7 +24,7 @@ struct StartupProgressEngineTests {
 
     @Test("each load gets its own generation")
     func generationsAreDistinct() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let first = engine.beginStartupProgress()
         engine.recordStartupCheckpoint(.ready)
         let second = engine.beginStartupProgress()
@@ -36,7 +36,7 @@ struct StartupProgressEngineTests {
     // session down and call load() again while the user is still waiting on the load they asked for.
     @Test("an engine reroute continues the sequence instead of restarting it")
     func rerouteKeepsGenerationAndProgress() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let gen = engine.beginStartupProgress()
         engine.recordStartupCheckpoint(.streamsProbed)
 
@@ -49,7 +49,7 @@ struct StartupProgressEngineTests {
 
     @Test("the continuation flag is consumed by the load it was set for")
     func continuationIsSingleUse() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let gen = engine.beginStartupProgress()
         engine.continueStartupAcrossReroute()
         _ = engine.beginStartupProgress()
@@ -60,7 +60,7 @@ struct StartupProgressEngineTests {
 
     @Test("a checkpoint from a superseded load cannot move the current one")
     func stragglerFromSupersededLoadIsDropped() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let stale = engine.beginStartupProgress()
         _ = engine.beginStartupProgress()
         engine.recordStartupCheckpoint(.ready, generation: stale)
@@ -69,7 +69,7 @@ struct StartupProgressEngineTests {
 
     @Test("stop() ends the sequence without completing it")
     func stopClearsWithoutFinishing() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         _ = engine.beginStartupProgress()
         engine.recordStartupCheckpoint(.ready)
         #expect(engine.startupProgress?.isComplete == false)
@@ -79,7 +79,7 @@ struct StartupProgressEngineTests {
 
     @Test("a sink firing after stop() cannot resurrect a sequence")
     func lateSinkAfterStopStaysSilent() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         _ = engine.beginStartupProgress()
         engine.stop()
         engine.recordStartupCheckpoint(.presenting)
@@ -88,7 +88,7 @@ struct StartupProgressEngineTests {
 
     @Test("the ladder walks forward and only forward")
     func ladderIsMonotonic() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         _ = engine.beginStartupProgress()
         for checkpoint in StartupCheckpoint.allCases {
             engine.recordStartupCheckpoint(checkpoint)

@@ -328,7 +328,7 @@ struct VideoFrameTapTests {
 
     @Test("nothing loaded finishes the stream at once")
     func idleEngine() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var frames = 0
         for await _ in engine.installVideoFrameTap() { frames += 1 }
         #expect(frames == 0)
@@ -339,7 +339,7 @@ struct VideoFrameTapTests {
     func session(software: Bool) async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let view = AetherPlayerView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
         engine.bind(view: view)
@@ -368,7 +368,7 @@ struct VideoFrameTapTests {
     func suspends() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(url: file)
         engine.setRate(0.25)

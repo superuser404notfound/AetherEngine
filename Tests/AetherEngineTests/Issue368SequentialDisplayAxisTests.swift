@@ -26,7 +26,7 @@ struct Issue368SequentialDisplayAxisTests {
     /// worth of playback, not by the wrap.
     @Test("the published clock stays on the archive's own axis across a chunk seam")
     func clockStaysContinuousAcrossAChunkSeam() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.displayAxisIsItemAxis = true
         engine.sourcePresentationOrigin = Self.sourceStart
         engine.latchedPresentationOrigin = Self.sourceStart
@@ -53,7 +53,7 @@ struct Issue368SequentialDisplayAxisTests {
     /// same way. Its input is the RENDERED position, which lags the clock across the seam.
     @Test("the buffered frontier folds on the item axis too")
     func bufferedPositionStaysOnTheItemAxis() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.displayAxisIsItemAxis = true
         engine.sourcePresentationOrigin = Self.sourceStart
 
@@ -67,7 +67,7 @@ struct Issue368SequentialDisplayAxisTests {
     /// later publish carries producer drift, not a new origin.
     @Test("an ordinary VOD source keeps its latched display origin")
     func ordinarySourceKeepsTheLatchedOrigin() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.sourcePresentationOrigin = 1_002.741
         #expect(engine.displayOrigin(forShift: 1_004.7) == 1_002.741)
 

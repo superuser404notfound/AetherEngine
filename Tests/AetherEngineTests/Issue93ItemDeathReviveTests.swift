@@ -146,7 +146,7 @@ struct ItemDeathRecoveryTransportTests {
 
     /// An engine holding a native host with one mounted item, the state the recovery reloads from.
     private func engineWithMountedItem() throws -> (AetherEngine, NativeAVPlayerHost) {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
         engine.currentAVPlayer = host.avPlayer

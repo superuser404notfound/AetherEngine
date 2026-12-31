@@ -18,7 +18,7 @@ struct Issue1052SubtitleMenuMarkerTests {
 
     @Test("a marker sets the reapply ordinal, so the deselect pin stands down")
     func markerStandsDownPin() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setNativeSubtitleSelected(track: 2, markerOnly: true)
         #expect(engine.nativeSubtitleReapplyOrdinal == 2)
         #expect(engine.nativeSubtitleMarkerOrdinal == 2)
@@ -27,7 +27,7 @@ struct Issue1052SubtitleMenuMarkerTests {
 
     @Test("the host's next plain call replaces the marker, Off included")
     func plainCallReplacesMarker() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setNativeSubtitleSelected(track: 2, markerOnly: true)
         engine.setNativeSubtitleSelected(track: 1)
         #expect(engine.nativeSubtitleMarkerOrdinal == nil)
@@ -40,7 +40,7 @@ struct Issue1052SubtitleMenuMarkerTests {
 
     @Test("leaving PiP returns to the marker instead of deselecting")
     func renderingOffReturnsToMarker() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setNativeSubtitleSelected(track: 1, markerOnly: true)
         engine.setNativeSubtitleRendering(true)
         // No active track maps to an ordinal in a bare engine, so the request deselects, the way it
@@ -54,7 +54,7 @@ struct Issue1052SubtitleMenuMarkerTests {
 
     @Test("without a marker, leaving PiP still deselects")
     func renderingOffWithoutMarkerDeselects() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setNativeSubtitleSelected(track: 1)
         engine.setNativeSubtitleRendering(false)
         #expect(engine.nativeSubtitleReapplyOrdinal == nil)
@@ -62,7 +62,7 @@ struct Issue1052SubtitleMenuMarkerTests {
 
     @Test("a session-preserving reload carries the marker")
     func carryoverKeepsMarker() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setNativeSubtitleSelected(track: 1, markerOnly: true)
         let carryover = engine.captureSubtitleSessionCarryover()
         #expect(carryover.nativeMarkerOrdinal == 1)
@@ -75,7 +75,7 @@ struct Issue1052SubtitleMenuMarkerTests {
     @Test("a marker after subtitles-off still silences the store the server reads",
           .timeLimit(.minutes(3)))
     func markerAfterClearSilencesServedStore() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/ae1052-pgs-only.mkv"))
         let served = NativeSubtitleCueStore()
         session.nativeSubtitleCueStoresForSession = [served]
@@ -96,7 +96,7 @@ struct Issue1052SubtitleMenuMarkerTests {
     @Test("a marker left for another track or Off stays silent until the select lands",
           .timeLimit(.minutes(3)))
     func outgoingMarkerStaysSilentUntilSelectLands() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/ae1052-five-pgs.mkv"))
         let stores = [NativeSubtitleCueStore(), NativeSubtitleCueStore(), NativeSubtitleCueStore()]
         session.nativeSubtitleCueStoresForSession = stores
@@ -118,7 +118,7 @@ struct Issue1052SubtitleMenuMarkerTests {
     @Test("a marker that becomes its own display goes loud at once, so the first fetch has cues",
           .timeLimit(.minutes(3)))
     func markerBecomingDisplayLiftsAtOnce() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/ae1052-pip.mkv"))
         let stores = [NativeSubtitleCueStore(), NativeSubtitleCueStore()]
         session.nativeSubtitleCueStoresForSession = stores
@@ -132,7 +132,7 @@ struct Issue1052SubtitleMenuMarkerTests {
 
     @Test("with no player item, Off lifts the marker at once", .timeLimit(.minutes(3)))
     func offWithoutItemLiftsAtOnce() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/ae1052-no-item.mkv"))
         let store = NativeSubtitleCueStore()
         session.nativeSubtitleCueStoresForSession = [store]

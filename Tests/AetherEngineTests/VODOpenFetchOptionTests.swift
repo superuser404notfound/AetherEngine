@@ -71,7 +71,7 @@ struct VODOpenFetchOptionTests {
     @Test("the head is bounded only for a resumed VOD load that asked for it")
     @MainActor
     func resumedHeadBound() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let asked = LoadOptions(boundsResumedHeadFetch: true)
         #expect(engine.playbackOpenProfile(options: asked, resumingAt: 600).boundedInitialFetch
                 == DemuxerOpenProfile.resumedHeadFetchBytes)
@@ -102,7 +102,7 @@ struct VODOpenFetchOptionTests {
     func profileReachesTheOrigin() async throws {
         let server = try #require(ThrottledOriginServer(totalSize: fileSize))
         defer { server.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let options = LoadOptions(sourceTailPrefetchBytes: 1 << 20, boundsResumedHeadFetch: true)
         let profile = engine.playbackOpenProfile(options: options, resumingAt: 600)
         let source = url(server)

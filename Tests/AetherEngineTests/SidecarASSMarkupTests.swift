@@ -92,7 +92,7 @@ struct SecondarySidecarASSMarkupTests {
     func secondaryASSPreservesMarkupAndHeader() async throws {
         let url = try MultiASSPlayResFixture.write()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(preserveASSMarkup: true))
         let primary = engine.addExternalSubtitleTrack(ExternalSubtitleTrack(
             url: url, name: "English ASS", language: "eng", formatHint: "ass",
@@ -127,7 +127,7 @@ struct SecondarySidecarASSMarkupTests {
     func defaultOutput() async throws {
         let url = try MultiASSPlayResFixture.write()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.clearSecondarySubtitle() }
         engine.selectSecondarySidecarSubtitle(url: url)
         await engine.secondarySidecarTask?.value
@@ -140,7 +140,7 @@ struct SecondarySidecarASSMarkupTests {
     func lifecycle() async throws {
         let url = try MultiASSPlayResFixture.write()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(preserveASSMarkup: true))
         engine.selectSecondarySidecarSubtitle(url: url)
         await engine.secondarySidecarTask?.value
@@ -168,7 +168,7 @@ struct SecondarySidecarASSMarkupTests {
         let srt = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".srt")
         try "1\n00:00:01,000 --> 00:00:03,000\nHello\n".write(to: srt, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: ass); try? FileManager.default.removeItem(at: srt) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.clearSecondarySubtitle() }
         engine.setLoadedOptionsForTesting(LoadOptions(preserveASSMarkup: true))
         engine.selectSecondarySidecarSubtitle(url: ass)
@@ -185,7 +185,7 @@ struct SecondarySidecarASSMarkupTests {
     func restoreAfterTeardown() async throws {
         let url = try MultiASSPlayResFixture.write()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.clearSecondarySubtitle() }
         engine.setLoadedOptionsForTesting(LoadOptions(preserveASSMarkup: true))
         engine.selectSecondarySidecarSubtitle(url: url)
@@ -206,7 +206,7 @@ struct SecondarySidecarASSMarkupTests {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".vtt")
         try "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello VTT\n".write(to: url, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.clearSecondarySubtitle() }
         engine.setLoadedOptionsForTesting(LoadOptions(preserveASSMarkup: true))
         engine.selectSecondarySidecarSubtitle(url: url)

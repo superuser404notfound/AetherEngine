@@ -11,7 +11,7 @@ struct ClockTickEngineChangeTests {
 
     @Test("A shift that did not move is not published again on the next tick (audit PERF-106)")
     func steadyShiftIsNotRepublished() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setPresentationAxis(.anchored(shiftSeconds: 12.5))
         engine.applyNativeHostClockTick(1.0)
         #expect(engine.playlistShiftSeconds == 12.5)
@@ -29,7 +29,7 @@ struct ClockTickEngineChangeTests {
 
     @Test("A shift that did move is still published")
     func movedShiftIsPublished() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var map = PresentationAxisMap.anchored(shiftSeconds: 12.5)
         map.appendSeam(shiftSeconds: 30, activatingAtItemSeconds: 5)
         engine.setPresentationAxis(map)

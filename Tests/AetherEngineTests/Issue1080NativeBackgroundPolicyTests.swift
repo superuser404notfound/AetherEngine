@@ -23,7 +23,7 @@ struct Issue1080NativeBackgroundPolicyTests {
 
     @Test("the engine hands its setting to the host it builds and to one it already holds")
     func engineForwardsSetting() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.backgroundPlaybackEnabled = true
         let host = engine.makeNativeHost()
         #expect(host.backgroundAudioAllowed == true)

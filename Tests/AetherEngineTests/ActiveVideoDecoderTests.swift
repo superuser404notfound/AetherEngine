@@ -21,7 +21,7 @@ struct ActiveVideoDecoderTests {
 
     private func checkLoadAndReload(_ name: String, label: String, requiresFrames: Bool = false,
                                     hardwareDecode: Bool = false) async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.preferredDecodePath = .software

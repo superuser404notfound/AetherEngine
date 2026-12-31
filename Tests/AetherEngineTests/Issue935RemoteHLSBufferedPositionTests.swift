@@ -8,7 +8,7 @@ import Testing
 @Suite("Remote HLS buffered position (#935)")
 struct Issue935RemoteHLSBufferedPositionTests {
     private func fixture() throws -> (AetherEngine, NativeAVPlayerHost) {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         engine.playbackBackend = .native
         engine.nativeHost = host

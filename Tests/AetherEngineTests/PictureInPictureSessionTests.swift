@@ -50,7 +50,7 @@ struct PictureInPictureSessionTests {
     @Test("a load in an open window waits for the next picture, then reports it")
     func loadReplacesPicture() async throws {
         let controller = try #require(controller)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         give(engine, picture: true)
         let session = Session(engine: engine)
         let recorder = Recorder(session)
@@ -74,7 +74,7 @@ struct PictureInPictureSessionTests {
     @Test("a window that opens in the middle of a load gets the next picture")
     func opensDuringLoad() async throws {
         let controller = try #require(controller)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         give(engine, picture: true)
         let session = Session(engine: engine)
         let recorder = Recorder(session)
@@ -90,7 +90,7 @@ struct PictureInPictureSessionTests {
     @Test("a session the host lets go of still hears its window close")
     func releasedWithOpenWindow() throws {
         let controller = try #require(controller)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         weak var released: PictureInPictureSession?
         do {
             let session = Session(engine: engine)
@@ -106,7 +106,7 @@ struct PictureInPictureSessionTests {
     @Test("a failed load reports it, a final stop cancels, a closed window clears the flag")
     func failures() async throws {
         let controller = try #require(controller)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         give(engine, picture: true)
         let session = Session(engine: engine)
         let recorder = Recorder(session)
@@ -128,7 +128,7 @@ struct PictureInPictureSessionTests {
     @Test("closing in the background takes the content away, and the closed window gets it back")
     func stopInBackground() async throws {
         let controller = try #require(controller)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         give(engine, picture: true)
         let session = Session(engine: engine)
         session.pictureInPictureControllerWillStartPictureInPicture(controller)
@@ -146,7 +146,7 @@ struct PictureInPictureSessionTests {
     @Test("moving to another engine waits for its picture and hands the flag over")
     func moveBetweenEngines() async throws {
         let controller = try #require(controller)
-        let old = try AetherEngine(), next = try AetherEngine()
+        let old = AetherEngine(), next = AetherEngine()
         give(old, picture: true)
         let session = Session(engine: old)
         session.pictureInPictureControllerWillStartPictureInPicture(controller)
@@ -171,7 +171,7 @@ struct PictureInPictureSessionTests {
     @Test("a failed or cancelled move leaves the window on the old engine")
     func moveFails() async throws {
         let controller = try #require(controller)
-        let old = try AetherEngine(), next = try AetherEngine()
+        let old = AetherEngine(), next = AetherEngine()
         give(old, picture: true)
         let session = Session(engine: old)
         session.pictureInPictureControllerWillStartPictureInPicture(controller)
@@ -196,7 +196,7 @@ struct PictureInPictureSessionTests {
     @Test("a window that closes during a move ends the wait on the next engine")
     func windowClosesDuringMove() async throws {
         let controller = try #require(controller)
-        let old = try AetherEngine(), next = try AetherEngine()
+        let old = AetherEngine(), next = AetherEngine()
         give(old, picture: true)
         let session = Session(engine: old)
         session.pictureInPictureControllerWillStartPictureInPicture(controller)
@@ -211,7 +211,7 @@ struct PictureInPictureSessionTests {
 
     @Test("without a window a move takes the next engine at once")
     func moveWithoutWindow() async throws {
-        let old = try AetherEngine(), next = try AetherEngine()
+        let old = AetherEngine(), next = AetherEngine()
         let session = Session(engine: old)
         try await session.moveContent(to: next)
         #expect(session.engine === next)
@@ -220,7 +220,7 @@ struct PictureInPictureSessionTests {
 
     @Test("the native picture stays for an open window until the software session has one")
     func outgoingNativeHostIsKept() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         host.avPlayer.replaceCurrentItem(with: AVPlayerItem(url: URL(fileURLWithPath: "/dev/null")))
         #expect(!engine.keepForPictureInPicture(host))
@@ -256,7 +256,7 @@ struct PictureInPictureSessionTests {
 
     @Test("a second load before the first one mounted still finds the item in the window")
     func secondLoadKeepsItem() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         host.avPlayer.replaceCurrentItem(with: AVPlayerItem(url: URL(fileURLWithPath: "/dev/null")))
         engine.nativeHost = host
@@ -276,7 +276,7 @@ struct PictureInPictureSessionTests {
     @Test("a stopped or cancelled next engine ends the move")
     func nextEngineGoesIdle() async throws {
         let controller = try #require(controller)
-        let old = try AetherEngine(), next = try AetherEngine()
+        let old = AetherEngine(), next = AetherEngine()
         give(old, picture: true)
         let session = Session(engine: old)
         session.pictureInPictureControllerWillStartPictureInPicture(controller)

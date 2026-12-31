@@ -431,7 +431,7 @@ struct SourceFailureDiagnosticsTests {
             .init(status: status, declaredLength: 0)
         })
         defer { server.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.isLive = true
@@ -509,7 +509,7 @@ struct SourceFailureDiagnosticsTests {
         let server = try #require(ScriptedOriginServer { _ in .init(status: 200, declaredLength: 0) })
         let url = URL(string: "http://127.0.0.1:\(server.port)/live/test.ts")!
         server.stop()
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.isLive = true
@@ -607,7 +607,7 @@ struct SourceFailureDiagnosticsTests {
     @MainActor
     @Test("Live startup keeps its public kind and original cause; VOD retains its own classification")
     func liveStartupFailureContract() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         for code in [NSURLErrorTimedOut, NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost] {
             let error = NSError(domain: "Wrapper", code: 1,

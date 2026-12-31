@@ -1218,7 +1218,7 @@ struct LiveJoinConnectBacklogTests {
 struct LiveJoinConnectBacklogLoadPathTests {
     @Test("An initial .fastZap join arms the hold and settles its mount seek from the first playlist")
     func loadPathArmsTheHoldAndPlacesFromTheFirstPlaylist() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(isLive: true, dvrWindowSeconds: 60, liveJoinProfile: .fastZap)
         options.suppressDisplayCriteria = true

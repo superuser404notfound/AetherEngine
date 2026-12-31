@@ -14,7 +14,7 @@ struct ExternalSubtitleSelectionTests {
 
     @Test("selecting an external id activates it and publishes activeSubtitleTrackIndex")
     func selectExternal() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let info = engine.addExternalSubtitleTrack(makeTrack())
         engine.selectSubtitleTrack(index: info.id)
         #expect(engine.isSubtitleActive)
@@ -24,7 +24,7 @@ struct ExternalSubtitleSelectionTests {
 
     @Test("external selection works without a loaded URL (no loadedURL guard on the external path)")
     func selectExternalWithoutLoad() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let info = engine.addExternalSubtitleTrack(makeTrack())
         #expect(engine.loadedURL == nil)
         engine.selectSubtitleTrack(index: info.id)
@@ -33,7 +33,7 @@ struct ExternalSubtitleSelectionTests {
 
     @Test("unknown external-range id no-ops")
     func unknownIDNoop() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.selectSubtitleTrack(index: AetherEngine.externalSubtitleTrackIDBase + 7)
         #expect(!engine.isSubtitleActive)
     }
@@ -42,7 +42,7 @@ struct ExternalSubtitleSelectionTests {
     func secondaryExternal() async throws {
         let url = try MultiSubtitleContainerFixture.write()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let info = engine.addExternalSubtitleTrack(.init(url: url,
             sourceStreamIndex: MultiSubtitleContainerFixture.spanishStreamIndex))
@@ -56,7 +56,7 @@ struct ExternalSubtitleSelectionTests {
 
     @Test("explicit clear latches hostExplicitSubtitleAction; a late add does not re-enable")
     func lateAddGate() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(preferredSubtitleLanguages: ["de"]))
         engine.clearSubtitle()
         #expect(engine.hostExplicitSubtitleAction)
@@ -66,7 +66,7 @@ struct ExternalSubtitleSelectionTests {
 
     @Test("without an explicit action, a late add matching the preference auto-selects")
     func lateAddAutoSelect() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(preferredSubtitleLanguages: ["de"]))
         let info = engine.addExternalSubtitleTrack(makeTrack())
         #expect(engine.activeSubtitleTrackIndex == info.id)
@@ -77,7 +77,7 @@ struct ExternalSubtitleSelectionTests {
 extension ExternalSubtitleSelectionTests {
     @Test("Internal teardown clears active identity but preserves the rebuild registry", .timeLimit(.minutes(3)))
     func teardownIdentity() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let url = URL(fileURLWithPath: "/nonexistent/subtitle.srt")
         let track = engine.addExternalSubtitleTrack(.init(url: url, name: "external"))
         engine.setSecondarySubtitleIdentity(external: track.id)
@@ -91,7 +91,7 @@ extension ExternalSubtitleSelectionTests {
 
     @Test("Embedded selection removes the old one-shot sidecar URL", .timeLimit(.minutes(3)))
     func embeddedSelectionClearsSidecar() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.loadedURL = URL(fileURLWithPath: "/nonexistent/movie.mkv")
         engine.loadedSecondarySidecarURL = URL(fileURLWithPath: "/nonexistent/subtitle.srt")
@@ -104,7 +104,7 @@ extension ExternalSubtitleSelectionTests {
     func registryStreamRestoration() async throws {
         let url = try MultiSubtitleContainerFixture.write()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let info = engine.addExternalSubtitleTrack(.init(
             url: url, name: "Spanish", language: "es", httpHeaders: ["X-Test": "track"],
@@ -132,7 +132,7 @@ extension ExternalSubtitleSelectionTests {
     func staleDecodeDoesNotPublish() async throws {
         let url = try MultiSubtitleContainerFixture.write()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let info = engine.addExternalSubtitleTrack(.init(
             url: url, name: "Spanish", sourceStreamIndex: MultiSubtitleContainerFixture.spanishStreamIndex))
@@ -153,7 +153,7 @@ extension ExternalSubtitleSelectionTests {
     func noDownstreamExclusivityRule() async throws {
         let url = try MultiSubtitleContainerFixture.write()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let info = engine.addExternalSubtitleTrack(.init(
             url: url, name: "Spanish", sourceStreamIndex: MultiSubtitleContainerFixture.spanishStreamIndex))

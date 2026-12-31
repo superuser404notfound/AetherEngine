@@ -467,7 +467,7 @@ struct SubtitleOCRExecutorTests {
     @MainActor
     @Test("cancelling an unfinished embedded batch invalidates only its advanced coverage")
     func cancelledBatchIsCollectedAgain() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.subtitleOCRArmedOrdinal = 0
         engine.subtitleOCRBatchInFlight = true
         engine.subtitleOCRCursors[0] = SubtitleDrainCursor(lastDecodedPts: 120, lastPlayhead: 100)

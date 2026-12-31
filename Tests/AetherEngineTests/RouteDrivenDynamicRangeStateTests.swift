@@ -188,7 +188,7 @@ struct RouteDrivenDynamicRangeStateTests {
     @Test("Leaving the primary master republishes a cross-compatible Dolby Vision session as its base layer")
     @MainActor
     func leavingMasterRepublishesBaseLayer() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .native
         engine.routeVideoFormat = .dolbyVision
         engine.videoFormat = .dolbyVision
@@ -236,7 +236,7 @@ struct RouteDrivenDynamicRangeStateTests {
     @Test("Remounting a route recomputes the state even when the route format is unchanged")
     @MainActor
     func remountRecomputesWithSameRouteFormat() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .native
         engine.routeVideoFormat = .dolbyVision
         engine.videoFormat = .dolbyVision
@@ -368,7 +368,7 @@ struct RouteDrivenDynamicRangeStateTests {
     @Test("Adopting a reopened title's inputs replaces the outgoing title's source state")
     @MainActor
     func adoptingTitleInputsReplacesSourceState() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.sourceVideoFormat = .hdr10Plus
         engine.sourceCarriesHDR10PlusMetadata = true
@@ -423,7 +423,7 @@ struct RouteDrivenDynamicRangeStateTests {
     @Test("A late T.35 detection moves the published state of a mounted HDR10 route")
     @MainActor
     func lateHDR10PlusDetectionMovesState() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .native
         engine.routeVideoFormat = .hdr10
         engine.videoFormat = .hdr10
@@ -462,7 +462,7 @@ struct RouteDrivenDynamicRangeStateTests {
     @Test("A late format write on a failed session keeps confirmed SDR")
     @MainActor
     func failedSessionIgnoresLateFormat() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.playbackBackend = .native
         engine.routeVideoFormat = .hdr10
@@ -478,7 +478,7 @@ struct RouteDrivenDynamicRangeStateTests {
     @Test("A route that left the primary master marks it, and a remount on the master clears it")
     @MainActor
     func leftPrimaryMasterFlag() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.routeVideoFormat = .dolbyVision
         engine.noteSessionLeftPrimaryMaster(servedRange: .pq, dolbyVisionNeedsMasterBrand: true)
@@ -540,7 +540,7 @@ struct RouteDrivenDynamicRangeStateTests {
     @Test("A failure publishes confirmed SDR even while a route is still mounted")
     @MainActor
     func failurePublishesSDR() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .native
         engine.routeVideoFormat = .hdr10
         engine.videoFormat = .hdr10
@@ -637,7 +637,7 @@ struct RouteDrivenDynamicRangeStateTests {
     @Test("iOS and macOS: a display not eligible for HDR reads confirmed SDR, since AVPlayer tone-maps")
     @MainActor
     func ineligibleDisplayIsSDR() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .native
         engine.routeVideoFormat = .hdr10
         engine.videoFormat = .hdr10
@@ -656,7 +656,7 @@ struct RouteDrivenDynamicRangeStateTests {
     @Test("stop() resets the state to confirmed SDR")
     @MainActor
     func stopResets() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .native
         engine.routeVideoFormat = .hlg
         engine.videoFormat = .hlg
@@ -669,7 +669,7 @@ struct RouteDrivenDynamicRangeStateTests {
     @Test("A URL reload's own load keeps the published range; the next load resets it at its start")
     @MainActor
     func reloadKeepsRangeOnlyForItsOwnLoad() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .native
         engine.routeVideoFormat = .dolbyVision
         engine.videoFormat = .dolbyVision
@@ -708,7 +708,7 @@ struct RouteDrivenDynamicRangeStateTests {
     @Test("A new load starts from confirmed SDR, not the previous session's state")
     @MainActor
     func newLoadResets() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .native
         engine.routeVideoFormat = .dolbyVision
         engine.videoFormat = .dolbyVision

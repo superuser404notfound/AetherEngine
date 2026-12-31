@@ -10,7 +10,7 @@ import Testing
 struct AudioShapingStaleAVPlayerHostTests {
 
     private func engineAfterMusicTrack() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.audioAVPlayerHost = AudioAVPlayerHost()
         engine.audioAVPlayerActive = false
         engine.playbackBackend = .software

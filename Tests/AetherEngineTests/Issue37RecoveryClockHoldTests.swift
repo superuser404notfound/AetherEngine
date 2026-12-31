@@ -15,7 +15,7 @@ struct Issue37RecoveryClockHoldTests {
 
     @Test("the scrub clock holds while a recovery seek is pending, then resumes on landing")
     func scrubClockHeldDuringRecovery() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
 
         // Steady play (no recovery): the scrub clock tracks the host clock (VOD shift 0).
         engine.applyNativeHostClockTick(600.0)
@@ -44,7 +44,7 @@ struct Issue37RecoveryClockHoldTests {
 
     @Test("a late paused landing settles the public clock while retiring recovery intent")
     func latePausedLandingSettlesClock() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.clock.currentTime = 40.0
         engine.setPendingRecoverySeekTarget(120.0)
 

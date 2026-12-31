@@ -99,13 +99,13 @@ struct MacAirPlayRouteTests {
 
     @Test("a fresh engine reads no route")
     func noRouteOnAFreshEngine() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.wirelessAirPlayRouteHolds)
         #expect(!engine.wirelessAirPlayRouteSettled)
     }
 
     private func playingEngine() async throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.volume = 0
         _ = try await engine.load(url: fixtureURL("sdr-h264.mp4"), options: LoadOptions())
         #expect(engine.playbackBackend == .native)

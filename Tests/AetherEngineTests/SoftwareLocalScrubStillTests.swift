@@ -15,7 +15,7 @@ struct SoftwareLocalScrubStillTests {
     private static let fixture = Task { try await ItemSwapStillTests.fixtureURL() }
 
     private func loadSoftware(_ file: URL, dolbyVisionHandling: DolbyVisionHandling = .automatic) async throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.preferredDecodePath = .software
         options.dolbyVisionHandling = dolbyVisionHandling
@@ -26,7 +26,7 @@ struct SoftwareLocalScrubStillTests {
 
     @Test("there is nothing to serve before a session is loaded")
     func nothingBeforeLoad() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.supportsCacheBackedStills)
         #expect(!engine.softwareStillsFromLocalFile)
     }

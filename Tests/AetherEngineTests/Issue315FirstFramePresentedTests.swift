@@ -21,7 +21,7 @@ struct Issue315FirstFramePresentedTests {
     @MainActor
     @Test("A reused host's carried-in picture does not latch this load")
     func carriedInValueIsNotThisLoadsFrame() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var cancellables = Set<AnyCancellable>()
         // A native host kept across a reload still reports the OUTGOING item as ready at the moment
         // the engine wires its sinks: host.load() (and its unloadCurrentItem) runs after the wiring.
@@ -40,7 +40,7 @@ struct Issue315FirstFramePresentedTests {
     @MainActor
     @Test("A fresh host's first frame latches it")
     func freshHostLatchesOnFirstRise() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var cancellables = Set<AnyCancellable>()
         let host = HostDouble(false)
         engine.latchFirstFrameReadyForDisplay(from: host.$isVideoReadyForDisplay, storeIn: &cancellables)
@@ -53,7 +53,7 @@ struct Issue315FirstFramePresentedTests {
     @MainActor
     @Test("A seam that drops the layer's picture does not lower it")
     func latchHoldsThroughAPictureLessSeam() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var cancellables = Set<AnyCancellable>()
         let host = HostDouble(false)
         engine.latchFirstFrameReadyForDisplay(from: host.$isVideoReadyForDisplay, storeIn: &cancellables)
@@ -72,7 +72,7 @@ struct Issue315FirstFramePresentedTests {
     @MainActor
     @Test("The AE#158 in-place handover is a load(), so it un-latches like any other")
     func inPlaceHandoverUnlatchesLikeAnyLoad() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var cancellables = Set<AnyCancellable>()
         let host = HostDouble(false)
         engine.latchFirstFrameReadyForDisplay(from: host.$isVideoReadyForDisplay, storeIn: &cancellables)
@@ -116,7 +116,7 @@ struct Issue315FirstFramePresentedTests {
     @MainActor
     @Test("An audio-only session is not latched by an external route")
     func audioOnlySessionIgnoresExternalPlayback() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.isSessionReady = true
         // No host wired a video display signal, which is what an audio load looks like.
         #expect(engine.sessionPublishesVideoDisplaySignal == false)
@@ -128,7 +128,7 @@ struct Issue315FirstFramePresentedTests {
     @MainActor
     @Test("stop() un-latches it")
     func stopClearsTheLatch() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var cancellables = Set<AnyCancellable>()
         let host = HostDouble(false)
         engine.latchFirstFrameReadyForDisplay(from: host.$isVideoReadyForDisplay, storeIn: &cancellables)

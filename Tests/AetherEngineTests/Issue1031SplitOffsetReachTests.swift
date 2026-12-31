@@ -15,7 +15,7 @@ struct Issue1031SplitOffsetReachTests {
 
     @Test("the offset reach sets both directions and reads back the larger one")
     func offsetSetsBoth() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.maximumSubtitleDelaySeconds == 60)
         #expect(engine.maximumSubtitleAdvanceSeconds == 60)
         engine.maximumSubtitleOffsetSeconds = 12
@@ -28,7 +28,7 @@ struct Issue1031SplitOffsetReachTests {
 
     @Test("negative and non-finite values are ignored per direction")
     func invalidIgnored() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.maximumSubtitleDelaySeconds = 7
         engine.maximumSubtitleAdvanceSeconds = 3
         engine.maximumSubtitleDelaySeconds = -1
@@ -40,17 +40,17 @@ struct Issue1031SplitOffsetReachTests {
 
     @Test("declaring one direction alone gives up the history behind the floor")
     func eitherDirectionDeclares() throws {
-        let delayOnly = try AetherEngine()
+        let delayOnly = AetherEngine()
         delayOnly.maximumSubtitleDelaySeconds = 60
         #expect(delayOnly.bitmapCueHistoryByteBudget == 0)
-        let advanceOnly = try AetherEngine()
+        let advanceOnly = AetherEngine()
         advanceOnly.maximumSubtitleAdvanceSeconds = 0
         #expect(advanceOnly.bitmapCueHistoryByteBudget == 0)
     }
 
     @Test("a later reach keeps history without reading ahead")
     func delayReachReadsNothingAhead() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.maximumSubtitleAdvanceSeconds = 0
         engine.maximumSubtitleDelaySeconds = 60
         #expect(engine.subtitleAdvanceReach == 0)
@@ -62,7 +62,7 @@ struct Issue1031SplitOffsetReachTests {
 
     @Test("an earlier reach sizes the lead and leaves the history at the minimum")
     func advanceReachLeadsOnly() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.maximumSubtitleDelaySeconds = 0
         engine.maximumSubtitleAdvanceSeconds = 30
         engine.subtitleTracks = [track(id: 4, codec: "hdmv_pgs_subtitle")]
@@ -72,7 +72,7 @@ struct Issue1031SplitOffsetReachTests {
 
     @Test("a later reach stops a running prefetch, an earlier one starts it again")
     func onlyAdvanceDrivesPrefetch() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://s/movie.mkv")!
         engine.softwareSubtitlePacketStore = SubtitlePacketStore()
         engine.subtitleDrainTargets[.primary] = 3
@@ -87,7 +87,7 @@ struct Issue1031SplitOffsetReachTests {
 
     @Test("the reporter's cues 7 and 12 s survive at 32 s under a later reach of 60")
     func reporterHistorySurvives() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.maximumSubtitleAdvanceSeconds = 0
         engine.maximumSubtitleDelaySeconds = 60
         let ctx = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,

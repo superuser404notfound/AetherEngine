@@ -26,7 +26,7 @@ struct ItemFailureDispositionTests {
 
     @Test("an item the engine does not play is the host's")
     func foreignItemIsNotCurrent() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.failureDisposition(of: item(), event: .statusFailed) == .notCurrentItem)
 
         let host = NativeAVPlayerHost()
@@ -37,7 +37,7 @@ struct ItemFailureDispositionTests {
 
     @Test("a plain startup failure is surfaced by the engine")
     func plainStartupFailureSurfaces() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let current = item()
         host.adoptItemForTesting(current)
@@ -47,7 +47,7 @@ struct ItemFailureDispositionTests {
 
     @Test("a failure the readiness gate holds is absorbed, and stays so after the gate clears")
     func gateVerdictIsStable() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let current = item()
         host.adoptItemForTesting(current)
@@ -62,7 +62,7 @@ struct ItemFailureDispositionTests {
     /// that must still hear that the engine took the failure.
     @Test("a one-shot fallback answers the same after the engine consumed it")
     func stereoVerdictSurvivesTheDisarm() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let current = item()
         host.adoptItemForTesting(current)
@@ -77,7 +77,7 @@ struct ItemFailureDispositionTests {
     /// about the second after the engine consumed one-shot state on the first still hears the same.
     @Test("the two events of one item keep separate verdicts (AE#1151)")
     func eventsKeepSeparateVerdicts() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let current = item()
         host.adoptItemForTesting(current)
@@ -91,7 +91,7 @@ struct ItemFailureDispositionTests {
 
     @Test("a new item starts without a verdict")
     func newItemClearsTheVerdict() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let first = item()
         host.adoptItemForTesting(first)
@@ -108,7 +108,7 @@ struct ItemFailureDispositionTests {
     /// The first of the two gaps in the issue: this death was only logged, so nothing followed.
     @Test("a loopback death before the first frame is confirmed, even while the gate runs (AE#1151)")
     func preFrameEndFailureIsOwned() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let current = item()
         host.adoptItemForTesting(current)
@@ -126,7 +126,7 @@ struct ItemFailureDispositionTests {
     /// belongs to the #93 revive, not to the verdict the first one got.
     @Test("a death after the item played is judged anew, not by the pre-frame verdict")
     func laterDeathIsJudgedAnew() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let current = item()
         host.adoptItemForTesting(current)

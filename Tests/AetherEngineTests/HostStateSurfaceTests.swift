@@ -14,7 +14,7 @@ struct HostStateSurfaceTests {
 
     @Test("playbackRate follows the speed, its clamp, the path and stop, and not a pause")
     func playbackRate() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var seen: [Float] = []
         let subscription = engine.$playbackRate.sink { seen.append($0) }
         defer { subscription.cancel() }
@@ -33,7 +33,7 @@ struct HostStateSurfaceTests {
 
     @Test("the restore flag is published, and only a real change is")
     func restoreFlagIsPublished() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var seen: [Bool] = []
         let subscription = engine.$needsForegroundVideoRestore.sink { seen.append($0) }
         defer { subscription.cancel() }
@@ -62,7 +62,7 @@ struct HostStateSurfaceTests {
     func restoresOnTransport(trigger: Int) async throws {
         let movie = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: movie) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.automaticallyRestoresForegroundVideo = true
         var options = LoadOptions()
         options.autoplay = false
@@ -88,7 +88,7 @@ struct HostStateSurfaceTests {
     func pauseRightAfterPlay() async throws {
         let movie = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: movie) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.automaticallyRestoresForegroundVideo = true
         try await engine.load(url: movie, options: LoadOptions())
         engine.captureBackgroundTeardownSelection()
@@ -133,7 +133,7 @@ struct HostStateSurfaceTests {
     }
 
     private func releasedEngine(_ movie: URL) async throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.automaticallyRestoresForegroundVideo = true
         var options = LoadOptions()
         options.autoplay = false
@@ -146,7 +146,7 @@ struct HostStateSurfaceTests {
 
     @Test("a sink may set the speed in answer to a new limit")
     func setRateFromASink() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let subscription = engine.$maxSupportedRate.sink { [unowned engine] in engine.setRate($0) }
         defer { subscription.cancel() }
         engine.audioAVPlayerActive = true
@@ -158,7 +158,7 @@ struct HostStateSurfaceTests {
 
     @Test("a rebuild does not show the lower speed limit in between")
     func rateHoldsAcrossRebuild() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.audioAVPlayerActive = true
         engine.setRate(3)
         engine.sessionPreservingReloadInFlight = true
@@ -172,7 +172,7 @@ struct HostStateSurfaceTests {
 
     @Test("title and album are staged at once, the cover follows, and stop drops a cover on its way")
     func nowPlayingMetadata() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setNowPlayingMetadata(MediaMetadata(title: "Film", artist: nil, album: "Series", artworkData: try png()))
         #expect(engine.pendingVideoNowPlayingInfo[MPMediaItemPropertyTitle] as? String == "Film")
         #expect(engine.pendingAudioNowPlayingInfo[MPMediaItemPropertyAlbumTitle] as? String == "Series")

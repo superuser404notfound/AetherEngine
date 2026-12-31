@@ -12,7 +12,7 @@ struct PlaybackErrorInfoTests {
     @MainActor
     @Test("A failed custom probe publishes its cause before the host observes the terminal state")
     func customProbeRetainsCause() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var observed: PlaybackErrorInfo?
         let token = engine.$state.sink { state in
@@ -56,7 +56,7 @@ struct PlaybackErrorInfoTests {
     @MainActor
     @Test("HLS format limits, invalid bodies and key HTTP refusals stay distinct")
     func hlsFailureClassification() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         for (error, kind, code) in [
             (HLSIngestError.unsupportedSegmentFormat, PlaybackErrorKind.hlsFormatUnsupported, 4),
@@ -81,7 +81,7 @@ struct PlaybackErrorInfoTests {
     func refusedLiveOpenPublishesTheOriginsAnswer(status: Int, kind: PlaybackErrorKind) async throws {
         let origin = try #require(RefusingOrigin(status: status))
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.isLive = true
@@ -100,7 +100,7 @@ struct PlaybackErrorInfoTests {
     /// is, and returns the failure the load published.
     @MainActor
     private func failedLiveIngestLoad(_ url: URL) async throws -> PlaybackErrorInfo? {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var observed: PlaybackErrorInfo?
         let token = engine.$state.sink { state in
@@ -235,7 +235,7 @@ struct PlaybackErrorInfoTests {
     @MainActor
     @Test("publishError assigns the info BEFORE the state, so a $state sink reads this failure's own")
     func infoIsVisibleFromAStateSink() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var seen: [PlaybackErrorInfo?] = []
         let token = engine.$state
             .dropFirst()                        // the replay of .idle belongs to no failure
@@ -252,7 +252,7 @@ struct PlaybackErrorInfoTests {
     @MainActor
     @Test("The info dies with the failure it describes")
     func clearedWhenTheStateLeavesError() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.publishError(.reloadFailed, "Reload failed: nope")
         #expect(engine.errorInfo?.kind == .reloadFailed)
 

@@ -119,13 +119,7 @@ private func customIOSmokeTest(path: String, inMemory: Bool, forwardOnly: Bool, 
         return 1
     }
 
-    let engine: AetherEngine
-    do {
-        engine = try AetherEngine()
-    } catch {
-        print("VERDICT: custom source failed: engine init error: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
 
     var options = LoadOptions()
     options.suppressDisplayCriteria = true

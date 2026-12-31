@@ -44,7 +44,7 @@ struct SoftwarePiPSourceTests {
 struct SoftwarePiPTransportTests {
     @Test("no software session: no PiP source to offer")
     func noSessionNoSource() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.softwarePiPSource == nil)
     }
 
@@ -64,7 +64,7 @@ struct SoftwarePiPTransportTests {
 
     @Test("an idle engine reports paused with an indefinite range, and pause keeps it paused")
     func idleEngine() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let source = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
         #expect(source.isPaused)
         #expect(source.timeRange().start == .negativeInfinity)
@@ -75,7 +75,7 @@ struct SoftwarePiPTransportTests {
 
     @Test("a released engine has no content: paused and an invalid range")
     func releasedEngine() async throws {
-        var engine: AetherEngine? = try AetherEngine()
+        var engine: AetherEngine? = AetherEngine()
         let source = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine!)
         engine = nil
         #expect(source.isPaused)
@@ -86,7 +86,7 @@ struct SoftwarePiPTransportTests {
 
     @Test("skipAndWait on an idle engine returns")
     func skipAwaitsIdle() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let source = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
         await source.skipAndWait(by: 10)
         #expect(source.isPaused)
@@ -106,7 +106,7 @@ struct SoftwarePiPTransportTests {
     @Test("delegate callbacks through a real controller: skip completes once, no content is invalid",
           .enabled(if: SoftwarePiPTransportTests.pipSupported, "PiP is not supported on this host"))
     func delegateThroughController() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let source = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
         let controller = try #require(source.makePictureInPictureController())
         let delegate = source.playbackDelegate
@@ -124,7 +124,7 @@ struct SoftwarePiPTransportTests {
         delegate.pictureInPictureController(controller, skipByInterval: .invalid) { done.bump() }
         #expect(done.value == 2)
 
-        let orphan = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: try AetherEngine())
+        let orphan = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: AetherEngine())
         let orphanController = try #require(orphan.makePictureInPictureController())
         let orphanDelegate = orphan.playbackDelegate
         // Engine of `orphan` is released once the temporary above is gone.
@@ -142,7 +142,7 @@ struct SoftwarePiPTransportTests {
     @Test("delegate getters answer from a background thread while the main thread is busy",
           .enabled(if: SoftwarePiPTransportTests.pipSupported, "PiP is not supported on this host"))
     func gettersOffMainDoNotBlock() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let source = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
         let controller = try #require(source.makePictureInPictureController())
         let delegate = source.playbackDelegate
@@ -169,7 +169,7 @@ struct SoftwarePiPTransportTests {
 
     @Test("the snapshot refreshes from state and duration changes without the controller helper")
     func snapshotRefreshesWithoutController() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let source = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
         // The source starts out paused (the engine is idle), so only a refresh can make it "playing".
         engine.state = .playing
@@ -289,7 +289,7 @@ struct SoftwarePiPTransportTests {
     /// An engine with a software host (never loaded) whose display layer is presented on `view`.
     @MainActor
     private func engineWithSoftwareLayer(on view: AetherPlayerView) throws -> (AetherEngine, SoftwarePlaybackHost) {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = SoftwarePlaybackHost()
         engine.softwareHost = host
         engine.bind(view: view)
@@ -373,7 +373,7 @@ struct SoftwarePiPTransportTests {
     @Test("ending the session resets pictureInPictureActive and clears the source")
     @MainActor
     func stopResetsPictureInPictureFlag() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.softwarePiPSource = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
         engine.pictureInPictureActive = true
         engine.stopInternal(finalTeardown: true)
@@ -387,7 +387,7 @@ struct SoftwarePiPTransportTests {
     @Test("a load keeps the flag for a window the host built itself, so the next session keeps its video")
     @MainActor
     func loadKeepsFlagForHostBuiltWindow() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.softwarePiPSource = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
         engine.pictureInPictureActive = true
         engine.stopInternal()
@@ -407,7 +407,7 @@ struct SoftwarePiPTransportTests {
     @Test("a final stop after such a load still resets the flag")
     @MainActor
     func finalStopWithoutSourceResetsFlag() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.softwarePiPSource = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
         engine.pictureInPictureActive = true
         engine.stopInternal()
@@ -424,7 +424,7 @@ struct SoftwarePiPTransportTests {
           .enabled(if: SoftwarePiPTransportTests.pipSupported, "PiP is not supported on this host"))
     @MainActor
     func loadResetsFlagForEngineBuiltController() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let source = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
         engine.softwarePiPSource = source
         // Dropped at once: a host that lets go of its controller never sees a did-stop.
@@ -437,7 +437,7 @@ struct SoftwarePiPTransportTests {
     @Test("a window closing owes the background decision, the reset inside stopInternal does not")
     @MainActor
     func stopResetOwesNoBackgroundDecision() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         // A window that closes (the flag went true to false) owes it.
         #expect(engine.closingPictureInPictureOwesBackgroundDecision(wasActive: true))
         #expect(!engine.closingPictureInPictureOwesBackgroundDecision(wasActive: false))
@@ -453,7 +453,7 @@ struct SoftwarePiPTransportTests {
     @Test("state and duration changes invalidate quietly, and a released source is not retained",
           .enabled(if: SoftwarePiPTransportTests.pipSupported, "PiP is not supported on this host"))
     func invalidationPathReleases() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         weak var weakSource: SoftwarePiPSource?
         do {
             var source: SoftwarePiPSource? = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)

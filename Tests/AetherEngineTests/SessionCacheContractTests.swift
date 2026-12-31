@@ -245,7 +245,7 @@ struct SessionCacheBudgetCompatibilityTests {
 @Suite(.timeLimit(.minutes(3)))
 struct SessionCachePublicationTests {
     @Test func oldCallbackCannotReplaceNewSessionOrStoppedState() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let old = engine.sessionCacheStatusToken
         engine.sessionCacheStatusToken &+= 1
         let expected = SessionCacheStatus.nativeRemoteHLS(requestedBudgetBytes: 123)
@@ -260,7 +260,7 @@ struct SessionCachePublicationTests {
     }
 
     @Test func actualLoadStopReportsDeletionAndNewLoadRejectsOldCleanup() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         func source() throws -> MediaSource {
             .custom(DataIOReader(data: try ProbeTestFixtures.hdr10Plus()), formatHint: "mp4")

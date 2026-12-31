@@ -26,7 +26,7 @@ struct VideoNowPlayingOptInTests {
 
     @Test("The engine defaults to leaving Now-Playing to the host's UI layer")
     func engineDefaultsToOff() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.ownsVideoNowPlayingSession)
         #expect(!engine.ownsVideoNowPlayingCommands)
         #expect(!engine.ownsAudioNowPlaying)
@@ -35,7 +35,7 @@ struct VideoNowPlayingOptInTests {
     #if os(iOS) || os(tvOS) || os(visionOS)
     @Test("The engine builds hosts carrying its current ownership choice")
     func engineThreadsTheChoiceIntoHosts() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.makeNativeHost().ownsNowPlayingSession)
         engine.ownsVideoNowPlayingSession = true
         #expect(engine.makeNativeHost().ownsNowPlayingSession)
@@ -43,7 +43,7 @@ struct VideoNowPlayingOptInTests {
 
     @Test("No session exists before a native host does")
     func noSessionWithoutHost() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.ownsVideoNowPlayingSession = true
         #expect(engine.videoNowPlayingSession == nil)
     }
@@ -53,14 +53,14 @@ struct VideoNowPlayingOptInTests {
 
     @Test("Identity staged before load survives until a host can take it")
     func infoStagesWithoutHost() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setVideoNowPlayingInfo(["title": "Staged"])
         #expect(engine.pendingVideoNowPlayingInfo.count == 1)
     }
 
     @Test("Identity is staged even with ownership off, so opting in later keeps it")
     func infoStagesWhileOptedOut() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.ownsVideoNowPlayingSession)
         engine.setVideoNowPlayingInfo(["title": "Staged"])
         #expect(engine.pendingVideoNowPlayingInfo.count == 1)
@@ -68,7 +68,7 @@ struct VideoNowPlayingOptInTests {
 
     @Test("An empty dictionary clears the staged identity")
     func emptyInfoClears() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setVideoNowPlayingInfo(["title": "Staged"])
         engine.setVideoNowPlayingInfo([:])
         #expect(engine.pendingVideoNowPlayingInfo.isEmpty)
@@ -76,7 +76,7 @@ struct VideoNowPlayingOptInTests {
 
     @Test("stop() clears the staged identity so the next session starts without a stale card")
     func stopClearsStagedInfo() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setVideoNowPlayingInfo(["title": "Staged"])
         engine.stop()
         #expect(engine.pendingVideoNowPlayingInfo.isEmpty)

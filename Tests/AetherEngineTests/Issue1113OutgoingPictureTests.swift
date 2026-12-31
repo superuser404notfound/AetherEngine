@@ -30,7 +30,7 @@ struct Issue1113OutgoingPictureTests {
     func survivesTheNextLoadUntilTheHostReleases() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         try await loadSoftware(engine, file)
 
@@ -60,7 +60,7 @@ struct Issue1113OutgoingPictureTests {
     func nativeIntoSoftware() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         // Not a timing test either; see the ended case below for why the default budget is too short.
         engine.heldPictureFrameWaitSeconds = AetherEngine.heldPictureDolbyVisionBudgetSeconds
@@ -81,7 +81,7 @@ struct Issue1113OutgoingPictureTests {
     func endedNativeItemHolds() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         // The 0.5 s default is a UI budget, and a Mac running two suites at once missed it
         // (2026-11-25). Whether an ended item renders again at all is the question here, not how
@@ -99,7 +99,7 @@ struct Issue1113OutgoingPictureTests {
     func endedSoftwareItemHolds() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         try await loadSoftware(engine, file)
         try await waitFor { engine.state == .ended }
@@ -113,7 +113,7 @@ struct Issue1113OutgoingPictureTests {
     func safetyNetAfterTheNextFrame() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         try await loadSoftware(engine, file)
         engine.outgoingPictureGraceSeconds = 0.3
@@ -129,7 +129,7 @@ struct Issue1113OutgoingPictureTests {
     func capWithoutANextPicture() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         try await loadSoftware(engine, file)
         engine.outgoingPictureCapSeconds = 0.3
@@ -144,7 +144,7 @@ struct Issue1113OutgoingPictureTests {
     func stopReleases() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         try await loadSoftware(engine, file)
 
         let tile = AetherStillView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
@@ -158,7 +158,7 @@ struct Issue1113OutgoingPictureTests {
     func failedLoadReleases() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         try await loadSoftware(engine, file)
 
@@ -175,7 +175,7 @@ struct Issue1113OutgoingPictureTests {
     func audioSwitchKeepsToItsOwnSurface() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let bound = AetherStillView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
         engine.bindStillView(bound)
@@ -199,7 +199,7 @@ struct Issue1113OutgoingPictureTests {
     func cancelledLoadReleases() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         try await loadSoftware(engine, file)
 
@@ -220,7 +220,7 @@ struct Issue1113OutgoingPictureTests {
     func boundViewStaysWithTheHost() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let bound = AetherStillView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
         engine.bindStillView(bound)
@@ -241,7 +241,7 @@ struct Issue1113OutgoingPictureTests {
     func secondHoldReplacesTheFirst() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         try await loadSoftware(engine, file)
 
@@ -259,7 +259,7 @@ struct Issue1113OutgoingPictureTests {
     @Test("a Profile 5 episode holds its picture through the compositor on the host's tile",
           .enabled(if: FileManager.default.fileExists(atPath: ItemSwapStillTests.profile5URL.path)))
     func profile5HoldsOnTheTile() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(url: ItemSwapStillTests.profile5URL)
         try await waitFor { engine.hasFirstFrameReadyForDisplay }
@@ -285,7 +285,7 @@ struct Issue1113OutgoingPictureTests {
     func resizeCarriesThePicture() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         try await loadSoftware(engine, file)
 

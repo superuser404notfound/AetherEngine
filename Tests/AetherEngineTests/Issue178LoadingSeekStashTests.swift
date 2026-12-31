@@ -13,7 +13,7 @@ struct Issue178LoadingSeekStashTests {
     @MainActor
     @Test("a seek issued while load is in progress is stashed, not dropped")
     func loadingSeekStashes() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .loading
         await engine.seek(to: 42)
         #expect(engine.pendingPreReadySeek?.seconds == 42)
@@ -26,7 +26,7 @@ struct Issue178LoadingSeekStashTests {
     @MainActor
     @Test("the latest of several loading-window seeks wins")
     func loadingSeekLatestWins() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .loading
         await engine.seek(to: 42)
         await engine.seek(to: 97)
@@ -36,7 +36,7 @@ struct Issue178LoadingSeekStashTests {
     @MainActor
     @Test("the stashed seek replays once loading settles into a playable state")
     func stashReplaysOnSettle() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .loading
         await engine.seek(to: 42)
         engine.state = .playing   // autostart path: timeControlStatus sink flips .loading -> .playing
@@ -51,7 +51,7 @@ struct Issue178LoadingSeekStashTests {
     @MainActor
     @Test("a load that dies discards the stash instead of leaking it into the next session")
     func stashDiscardedOnTerminalTransition() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .loading
         await engine.seek(to: 42)
         engine.state = .error("load failed")

@@ -317,7 +317,7 @@ enum MatroskaSubtitleFixture {
 struct SubtitleForwardPrefetchAdvanceReachTests {
 
     private func engineWithLivePrefetcher() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://s/movie.mkv")!
         engine.softwareSubtitlePacketStore = SubtitlePacketStore()
         engine.subtitleDrainTargets[.primary] = 3
@@ -342,13 +342,13 @@ struct SubtitleForwardPrefetchAdvanceReachTests {
 
     @Test("AE#1015: the default reach keeps today's prefetch")
     func defaultReachReadsAhead() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.subtitleAdvanceReach == AetherEngine.subtitleCueBitmapFloorSeconds)
     }
 
     @Test("AE#1015: only a negative software delay reads ahead")
     func softwareDelaySign() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.maximumSubtitleOffsetSeconds = 0
         #expect(engine.subtitleAdvanceReach == 0)
         engine.setSoftwareSubtitleDelay(4)
@@ -380,7 +380,7 @@ struct SubtitleForwardPrefetchAdvanceReachTests {
 
     @Test("AE#1015: without an embedded drain target a reach change starts nothing")
     func noTargetNoStart() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://s/movie.mkv")!
         engine.maximumSubtitleOffsetSeconds = 0
         engine.maximumSubtitleOffsetSeconds = 10

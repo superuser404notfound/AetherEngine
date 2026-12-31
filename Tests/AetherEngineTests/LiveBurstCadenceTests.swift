@@ -396,7 +396,7 @@ struct LiveBurstCadenceTests {
         // Arrange - a third of the 32 s fixture at connect (about 10 s), on a 2 s cushion ring.
         let data = try LongGOPTransportStreamFixture.data()
         let reader = ByteGatedReader(data: data, initialLimit: data.count / 3)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(isLive: true, autoplay: false, preferredDecodePath: .software)
         options.liveEdgeCushionSeconds = 2

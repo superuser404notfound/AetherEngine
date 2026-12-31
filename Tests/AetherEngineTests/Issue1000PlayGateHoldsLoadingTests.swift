@@ -38,7 +38,7 @@ struct Issue1000PlayGateHoldsLoadingTests {
 
     @Test("An autostarting load stays .loading when its item becomes ready")
     func autostartHoldsLoading() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = HostFixture()
         engine.state = .loading
         let cancellables = wire(engine, host, autostarts: true)
@@ -50,7 +50,7 @@ struct Issue1000PlayGateHoldsLoadingTests {
 
     @Test("A paused mount still settles .loading -> .paused at readiness (#124)")
     func pausedMountSettles() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = HostFixture()
         engine.state = .loading
         let cancellables = wire(engine, host, autostarts: false)
@@ -61,7 +61,7 @@ struct Issue1000PlayGateHoldsLoadingTests {
 
     @Test("The flag is raised for exactly the length of the gate")
     func flagSpansGate() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.isAwaitingDisplaySwitch)
         var raisedInside = false
         await engine.awaitingDisplaySwitch(generation: 1) {
@@ -73,7 +73,7 @@ struct Issue1000PlayGateHoldsLoadingTests {
 
     @Test("A superseded gate returning late leaves its successor's flag up")
     func supersededGateDoesNotLower() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let (firstRelease, firstContinuation) = AsyncStream<Void>.makeStream()
         let (secondRelease, secondContinuation) = AsyncStream<Void>.makeStream()
 
@@ -101,7 +101,7 @@ struct Issue1000PlayGateHoldsLoadingTests {
 
     @Test("A teardown lowers the flag")
     func teardownClears() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let (release, continuation) = AsyncStream<Void>.makeStream()
         let gate = Task { @MainActor in
             await engine.awaitingDisplaySwitch(generation: 7) {

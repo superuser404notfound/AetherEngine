@@ -84,7 +84,7 @@ struct InitialSubtitleTrackTests {
 
     @Test("an id with no language preference activates a late-added external track it names")
     func idAloneReachesTheApplyGuard() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let id = AetherEngine.externalSubtitleTrackIDBase
         engine.setLoadedOptionsForTesting(LoadOptions(initialSubtitleTrackID: id))
         #expect(engine.loadedOptions.preferredSubtitleLanguages.isEmpty)
@@ -97,7 +97,7 @@ struct InitialSubtitleTrackTests {
 
     @Test("a host choice made first still wins over the id")
     func hostChoiceBeatsTheId() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(
             initialSubtitleTrackID: AetherEngine.externalSubtitleTrackIDBase))
         engine.clearSubtitle()
@@ -108,7 +108,7 @@ struct InitialSubtitleTrackTests {
 
     @Test("a disc title switch drops the id, since stream indices belong to one title")
     func titleSwitchDropsTheId() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(initialSubtitleTrackID: 4))
         engine.loadedURL = URL(fileURLWithPath: "/nonexistent/disc.iso")
         engine.discTitles = [TitleInfo(id: 0, name: "Main", durationSeconds: 7200, chapterCount: 12),

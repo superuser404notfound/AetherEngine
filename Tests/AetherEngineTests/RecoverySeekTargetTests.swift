@@ -295,7 +295,7 @@ struct RecoverySeekTargetTests {
     @MainActor
     @Test("starting or clearing a recovery target resets deadline lifecycle state")
     func targetLifecycleReset() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setPendingRecoverySeekTarget(42)
         engine.pendingRecoverySeekDeadlineExpired = true
         engine.pendingRecoverySeekSubtitlesReanchored = true

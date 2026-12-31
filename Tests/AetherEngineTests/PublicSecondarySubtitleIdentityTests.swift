@@ -5,7 +5,7 @@ import AetherEngine
 @MainActor
 struct PublicSecondarySubtitleIdentityTests {
     @Test func publicReadAndSubscription() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let value: Int? = engine.activeSecondarySubtitleTrackIndex
         let publisher: Published<Int?>.Publisher = engine.$activeSecondarySubtitleTrackIndex
         var received: [Int?] = []

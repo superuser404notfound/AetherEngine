@@ -129,7 +129,7 @@ struct Issue311SoftwareFrameTimesTests {
     @Test("the timebase is nil without a software session")
     @MainActor
     func timebaseIsNilWithoutSession() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.softwarePresentationTimebase == nil)
 
         // Installing before a load is the documented usage: the engine holds it and re-arms the

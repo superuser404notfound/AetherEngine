@@ -21,7 +21,7 @@ struct Issue316BypassExternalSubtitleTests {
 
     @Test("A load-time declaration is registered on the bypass")
     func bypassRegistersDeclaredTracks() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         _ = try await engine.load(
             url: Self.deadEndURL,
             options: LoadOptions(nativeRemoteHLS: true,
@@ -38,7 +38,7 @@ struct Issue316BypassExternalSubtitleTests {
 
     @Test("An empty declaration leaves the bypass exactly as it was")
     func bypassWithoutDeclarationStaysEmpty() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         _ = try await engine.load(url: Self.deadEndURL, options: LoadOptions(nativeRemoteHLS: true))
         #expect(engine.subtitleTracks.isEmpty)
         #expect(engine.externalSubtitleRegistry.isEmpty)
@@ -69,7 +69,7 @@ struct Issue316BypassExternalSubtitleTests {
     /// would render the same cues twice, and only the rendition survives PiP / AirPlay.
     @Test("Selecting a proxied sidecar drives media selection, not the overlay decode")
     func selectingAnInjectedTrackSkipsTheSidecarDecode() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         _ = try await engine.load(
             url: Self.deadEndURL,
             options: LoadOptions(nativeRemoteHLS: true, externalSubtitles: [Self.sidecar("English", "en")]))
@@ -87,7 +87,7 @@ struct Issue316BypassExternalSubtitleTests {
     /// Contrast: without a proxy the same track is the overlay's, exactly as #88 has always had it.
     @Test("Without a proxy the same selection still takes the sidecar path")
     func selectingWithoutProxyUsesTheSidecar() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         _ = try await engine.load(
             url: Self.deadEndURL,
             options: LoadOptions(nativeRemoteHLS: true, externalSubtitles: [Self.sidecar("English", "en")]))

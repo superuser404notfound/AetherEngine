@@ -14,7 +14,7 @@ struct CaptureDisplayedFrameTests {
 
     @Test("nothing loaded captures nothing")
     func idleEngine() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(await engine.captureDisplayedFrame() == nil)
     }
 
@@ -23,7 +23,7 @@ struct CaptureDisplayedFrameTests {
     func nativePaused() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(url: file)
         let host = try #require(engine.nativeHost)
@@ -45,7 +45,7 @@ struct CaptureDisplayedFrameTests {
     func softwarePaused() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let view = AetherPlayerView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
         // The renderer reads back only a frame it has drawn, and it draws only on screen.
@@ -87,7 +87,7 @@ struct CaptureDisplayedFrameTests {
     func softwarePlaying() async throws {
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let view = AetherPlayerView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
         engine.bind(view: view)
@@ -192,7 +192,7 @@ struct CaptureDisplayedFrameTests {
           .enabled(if: ItemSwapStillTests.vendsPausedFrames
                    && FileManager.default.fileExists(atPath: CaptureDisplayedFrameTests.profile81URL.path)))
     func profile81() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(url: Self.profile81URL)
         let host = try #require(engine.nativeHost)

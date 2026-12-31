@@ -53,7 +53,7 @@ private func bitmapCue(_ id: Int, _ start: Double, _ end: Double,
 
 @MainActor
 private func engine(recognizing: Bool, probe: RecognizerProbe, text: String = "HELLO") throws -> AetherEngine {
-    let engine = try AetherEngine()
+    let engine = AetherEngine()
     var options = LoadOptions()
     options.recognizesBitmapSubtitleText = recognizing
     engine.setLoadedOptionsForTesting(options)

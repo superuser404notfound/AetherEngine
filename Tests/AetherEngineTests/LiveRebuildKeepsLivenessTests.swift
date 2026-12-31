@@ -22,7 +22,7 @@ struct LiveRebuildKeepsLivenessTests {
         let origin = try #require(KeepAliveRangeOrigin(data: TinyTransportStreamFixture.data, contentType: "video/mp2t"))
         defer { origin.stop() }
         let source = try #require(URL(string: "http://127.0.0.1:\(origin.port)/live.ts"))
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(isLive: true, dvrWindowSeconds: 60, liveJoinProfile: .fastZap)
         options.suppressDisplayCriteria = true
@@ -48,7 +48,7 @@ struct LiveRebuildKeepsLivenessTests {
 
     @Test("a film stays a film after the same rebuild")
     func filmStaysAFilm() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: .custom(DataIOReader(data: try ProbeTestFixtures.hdr10Plus()), formatHint: "mp4"))
         #expect(!engine.isLive)

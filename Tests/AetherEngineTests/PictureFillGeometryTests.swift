@@ -133,7 +133,7 @@ struct EngineFillAreaTests {
     @Test("a fill area lays the engine's layers out aspect-fit and nil restores the host's gravity (Sodalite#118)",
           .timeLimit(.minutes(3)))
     func fillAreaOverridesGravity() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.videoGravity = .resizeAspectFill
         #expect(engine.effectiveVideoGravity == .resizeAspectFill)
         engine.setFillPictureArea(SyntheticFrame.centred(ratio: 2.39))
@@ -146,7 +146,7 @@ struct EngineFillAreaTests {
     @MainActor
     @Test("a bound view zooms once the software size is known (Sodalite#118)", .timeLimit(.minutes(3)))
     func boundViewGetsSublayerTransform() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let view = AetherPlayerView(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
         engine.bind(view: view)
         engine.setFillPictureArea(SyntheticFrame.centred(ratio: 2.39))
@@ -166,7 +166,7 @@ struct EngineFillAreaTests {
     @MainActor
     @Test("the engine switches the same area between cover and fit (Sodalite#271)", .timeLimit(.minutes(3)))
     func engineAppliesFitScaling() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let view = AetherPlayerView(frame: CGRect(x: 0, y: 0, width: 2556, height: 1179))
         engine.bind(view: view)
         engine.softwareDisplaySize = CGSize(width: 1920, height: 1080)
@@ -197,7 +197,7 @@ struct EngineFillAreaTests {
     @Test("the zoom holds while the picture size is briefly unknown (a held still across a rebuild) (Sodalite#118)",
           .timeLimit(.minutes(3)))
     func zoomHoldsWhilePlaneIsUnknown() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let view = AetherPlayerView(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
         engine.bind(view: view)
         engine.setFillPictureArea(SyntheticFrame.centred(ratio: 2.39))
@@ -211,7 +211,7 @@ struct EngineFillAreaTests {
     @MainActor
     @Test("a surface the layer falls back to after an unbind keeps the zoom (Sodalite#118)", .timeLimit(.minutes(3)))
     func fallbackSurfaceKeepsZoom() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let first = AetherPlayerView(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
         let second = AetherPlayerView(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
         engine.bind(view: first)

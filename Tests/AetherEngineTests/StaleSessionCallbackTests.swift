@@ -22,7 +22,7 @@ struct StaleSessionCallbackTests {
     /// its rebuild's `sessionNotReloadable(.noActiveSession)` flipped the stopped engine to `.error`.
     @Test("An escalation raised before stop() and run after it does nothing")
     func escalationAfterStopIsDropped() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "http://127.0.0.1:9/source.mkv")
         let raisedUnder = engine.loadGeneration
         var events: [SoftwarePathEscalationEvent] = []
@@ -63,7 +63,7 @@ struct StaleSessionCallbackTests {
     /// session that had ended wrote its reader stall and its scrub state into the next one.
     @Test("A stale session's network phase and scrub state leave the successor alone")
     func staleSessionCallbacksAreDropped() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: Self.customSource())
         let ended = try #require(engine.nativeVideoSession)

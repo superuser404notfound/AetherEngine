@@ -298,7 +298,7 @@ struct Issue451SessionSweepLivenessTests {
     @Test("AE#1148: every load schedules the sweep, even one that fails at the probe")
     @MainActor
     func everyLoadSchedulesTheSweep() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var scheduled = 0
         engine.sweepAtLoad = { scheduled += 1 }
         let missing = URL(fileURLWithPath: "/nonexistent-ae1148-\(UUID().uuidString).m4a")

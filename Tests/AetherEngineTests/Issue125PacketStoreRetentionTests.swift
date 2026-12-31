@@ -18,7 +18,7 @@ import Foundation
 struct Issue125PacketStoreRetentionTests {
 
     private func makeLoadedEngine(store: SubtitlePacketStore) throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://s/movie.mkv")!
         engine.softwareSubtitlePacketStore = store
         return engine

@@ -45,7 +45,7 @@ struct LiveRecordingTeardownTests {
 
     @Test("a stop inside a scheduled teardown waits for its drain and publishes its failure")
     func stopJoinsAScheduledTeardown() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = AetherEngine.TestRecordingHost()
         let url = tempURL()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -77,7 +77,7 @@ struct LiveRecordingTeardownTests {
 
     @Test("a clean stop still ends with .ended")
     func cleanStopStillEnds() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = AetherEngine.TestRecordingHost()
         let url = tempURL()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -98,7 +98,7 @@ struct LiveRecordingTeardownTests {
 
     @Test("a start that a stop overtook while it waited does not begin recording")
     func stopDuringTheStartsWaitCancelsIt() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine._testSetLiveRoute(isLive: true, route: .loopback)
         let release = holdPreviousFinish(engine)
 
@@ -121,7 +121,7 @@ struct LiveRecordingTeardownTests {
 
     @Test("a start that a new load overtook while it waited does not record the new channel")
     func loadDuringTheStartsWaitCancelsIt() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine._testSetLiveRoute(isLive: true, route: .loopback)
         let release = holdPreviousFinish(engine)
 

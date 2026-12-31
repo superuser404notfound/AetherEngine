@@ -26,7 +26,7 @@ struct Issue1141NativeSubtitleSelectionStateTests {
 
     @Test("a pick with no item to land on is refused, and nil goes back to idle", .timeLimit(.minutes(3)))
     func noItemRefuses() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.nativeSubtitleSelectionState == .idle)
         engine.setNativeSubtitleSelected(track: 1)
         #expect(engine.nativeSubtitleSelectionState == .refused(ordinal: 1))
@@ -38,7 +38,7 @@ struct Issue1141NativeSubtitleSelectionStateTests {
 
     @Test("stop resets to idle", .timeLimit(.minutes(3)))
     func stopResets() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setNativeSubtitleSelected(track: 1)
         engine.stop()
         #expect(engine.nativeSubtitleSelectionState == .idle)
@@ -48,7 +48,7 @@ struct Issue1141NativeSubtitleSelectionStateTests {
     /// Idle in between would read the rebuilt item's empty selection as Off.
     @Test("a reload carrying a pick reads preparing through its stop", .timeLimit(.minutes(3)))
     func reloadCarry() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let previous = engine.beginNativeSubtitleSelectionCarry(2)
         #expect(previous == nil)
         engine.stop()
@@ -60,7 +60,7 @@ struct Issue1141NativeSubtitleSelectionStateTests {
 
     @Test("a replay that ran keeps its own state when the carry ends", .timeLimit(.minutes(3)))
     func carryEndKeepsReplay() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let previous = engine.beginNativeSubtitleSelectionCarry(1)
         engine.stop()
         // No item in a unit test, so the replay is refused, which is a state of its own.
@@ -71,7 +71,7 @@ struct Issue1141NativeSubtitleSelectionStateTests {
 
     @Test("a nested reload hands the outer carry back", .timeLimit(.minutes(3)))
     func nestedCarry() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let outer = engine.beginNativeSubtitleSelectionCarry(3)
         let inner = engine.beginNativeSubtitleSelectionCarry(nil)
         #expect(inner == 3)
@@ -85,7 +85,7 @@ struct Issue1141NativeSubtitleSelectionStateTests {
 
     @Test("stop moves the generation, so a select from the old session writes nothing", .timeLimit(.minutes(3)))
     func resetDropsStaleSelect() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let stale = engine.nativeSubtitleSelectGeneration
         engine.stop()
         #expect(engine.nativeSubtitleSelectGeneration != stale)
@@ -97,7 +97,7 @@ struct Issue1141NativeSubtitleSelectionStateTests {
     /// `clearSubtitle()` never ran for it and the state stayed where Off is ignored.
     @Test("subtitles off while the rendition is the display ends a refused pick", .timeLimit(.minutes(3)))
     func offEndsRefusedPick() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setNativeSubtitleRendering(true)
         engine.setNativeSubtitleSelected(track: 1)
         #expect(engine.nativeSubtitleSelectionState == .refused(ordinal: 1))
@@ -111,7 +111,7 @@ struct Issue1141NativeSubtitleSelectionStateTests {
     /// silence, so the off lifts it.
     @Test("subtitles off lifts a silence the superseded select handed back", .timeLimit(.minutes(3)))
     func offLiftsPendingSilence() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/ae1141.mkv"))
         let stores = [NativeSubtitleCueStore(), NativeSubtitleCueStore()]
         session.nativeSubtitleCueStoresForSession = stores
@@ -126,7 +126,7 @@ struct Issue1141NativeSubtitleSelectionStateTests {
 
     @Test("an in-app selection is left alone by subtitles off", .timeLimit(.minutes(3)))
     func offInAppKeepsState() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setNativeSubtitleSelected(track: 0)
         let generation = engine.nativeSubtitleSelectGeneration
         engine.clearSubtitle()

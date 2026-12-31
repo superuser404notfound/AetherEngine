@@ -101,7 +101,7 @@ struct ResidentRangesTests {
         session.segmentPlan = plan()
         session.cache = cache
 
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         // A shift the fold has to survive end to end: with the plan seconds published raw this reads
         // 5...12, which is the AE#468 follow-up defect and not what a host draws its scrubber on.
         engine.sourcePresentationOrigin = 100
@@ -127,7 +127,7 @@ struct ResidentRangesTests {
     @MainActor
     @Test("the published band folds onto the display axis, not the plan's")
     func foldsOntoDisplayAxis() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.sourcePresentationOrigin = 100
         engine.playlistShiftSeconds = 102.5
         engine.residentPlaylistRanges = [0...12, 20...30]
@@ -142,7 +142,7 @@ struct ResidentRangesTests {
     @MainActor
     @Test("a seam folds the spans below it with the retired producer's shift")
     func foldsPerSeam() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.sourcePresentationOrigin = 0
         engine.playlistShiftSeconds = 5
         var map = PresentationAxisMap.anchored(shiftSeconds: 1)
@@ -160,7 +160,7 @@ struct ResidentRangesTests {
     @MainActor
     @Test("a shift change re-folds a band the cache did not touch")
     func shiftChangeRefolds() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.sourcePresentationOrigin = 0
         engine.playlistShiftSeconds = 0
         engine.residentPlaylistRanges = [10...20]

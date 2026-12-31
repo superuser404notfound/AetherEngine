@@ -11,7 +11,7 @@ struct SecondarySidecarReplacementTests {
         return url
     }
     private func player() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.clock.sourceTime = 11
         engine.loadedURL = URL(fileURLWithPath: "/nonexistent/media.mkv")
         engine.state = .paused
@@ -195,7 +195,7 @@ struct SecondarySidecarReplacementTests {
     @Test func pendingPickSurvivesActualSessionReload() async throws {
         let url = try text()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         try await engine.load(source: .custom(DataIOReader(data: try ProbeTestFixtures.hdr10Plus()), formatHint: "mp4"),
                               options: LoadOptions(autoplay: false, preferredDecodePath: .software))

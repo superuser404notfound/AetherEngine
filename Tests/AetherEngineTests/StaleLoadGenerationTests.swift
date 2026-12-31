@@ -14,7 +14,7 @@ struct StaleLoadGenerationTests {
     /// guard in the bypass passed, and it mounted its own URL on the shared native host.
     @Test("The remote-HLS bypass refuses a generation that has moved")
     func bypassRefusesStaleGeneration() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let stale = engine.loadGeneration
         engine.stop()
 
@@ -35,7 +35,7 @@ struct StaleLoadGenerationTests {
     func standInFetchThenStopMountsNothing() async throws {
         let origin = try #require(HeldHTTPOrigin())
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         // The origin holds every request until release(), so the stand-in's 5 s budget is the only
         // clock left. On a loaded runner it ran out before stop() and the load mounted the origin.
@@ -66,7 +66,7 @@ struct StaleLoadGenerationTests {
     func standInFetchThenZapLeavesSuccessor() async throws {
         let origin = try #require(HeldHTTPOrigin())
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         // The origin holds every request until release(), so the stand-in's 5 s budget is the only
         // clock left. On a loaded runner it ran out before stop() and the load mounted the origin.

@@ -117,7 +117,7 @@ struct Issue921SidecarBitmapDrainTests {
         defer { try? FileManager.default.removeItem(at: url) }
         let source = try #require(try await SubtitleDecoder.decodeFile(
             url: url, keepsBitmapPackets: true).bitmapSource)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stopSubtitleDrainer(reason: .sessionStopped) }
         engine.isSubtitleActive = true
         engine.clock.sourceTime = 411   // set 100 shows 410...412
@@ -145,7 +145,7 @@ struct Issue921SidecarBitmapDrainTests {
     func releasesTheSource() async throws {
         let url = try Self.writeSup(sets: 3)
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stopSubtitleDrainer(reason: .sessionStopped) }
         engine.isSubtitleActive = true
         let first = try #require(try await SubtitleDecoder.decodeFile(

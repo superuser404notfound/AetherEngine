@@ -43,7 +43,7 @@ struct Issue983SourceVideoScanTests {
             .appendingPathComponent("source-scan-\(UUID().uuidString).mp4")
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.autoplay = false
@@ -70,7 +70,7 @@ struct Issue983SourceVideoScanTests {
             .appendingPathComponent("source-scan-\(UUID().uuidString).mp4")
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.preferredDecodePath = .software

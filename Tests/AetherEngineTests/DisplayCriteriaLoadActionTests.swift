@@ -50,7 +50,7 @@ struct RemoteHLSDisplayCriteriaBypassTests {
     }
 
     private static func makeEngine(coordinator: SharedOutputCoordinator = SharedOutputCoordinator()) throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.sharedOutputCoordinator = coordinator
         return engine
     }

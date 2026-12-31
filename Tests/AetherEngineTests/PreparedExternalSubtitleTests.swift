@@ -15,7 +15,7 @@ struct PreparedExternalSubtitleTests {
     }
     private var text: String { "1\n00:02:01,000 --> 00:02:03,000\nFixture\n\n" }
     private func player() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .paused
         engine.activeSubtitleTrackIndex = 7
         engine.subtitleCues = [SubtitleCue(id: 1, startTime: 0, endTime: 10, body: .text("Old"))]

@@ -14,7 +14,7 @@ struct AudioSwitchBitstreamTests {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("switch-\(UUID().uuidString).mp4")
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.bitstreamRouteIsHDMIForTesting = true
         var options = LoadOptions()
         options.audioOnly = true
@@ -50,7 +50,7 @@ struct AudioSwitchBitstreamTests {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("switch-\(UUID().uuidString).mp4")
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.bitstreamRouteIsHDMIForTesting = true
         var options = LoadOptions()
         options.audioOnly = true

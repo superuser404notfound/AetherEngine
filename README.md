@@ -63,7 +63,7 @@ import AetherEngine
 import SwiftUI
 
 struct PlayerView: View {
-    // Create the engine once with `try AetherEngine()` and keep it for the app's lifetime.
+    // Create the engine once with `AetherEngine()` and keep it for the app's lifetime.
     let engine: AetherEngine
     let url: URL
 

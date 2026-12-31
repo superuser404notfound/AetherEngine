@@ -80,7 +80,7 @@ struct H264EntryPointProbeTests {
             .appendingPathComponent("entry-points-\(UUID().uuidString).mkv")
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.nativeNeedsIDREntryForTesting = needsIDR
         var options = LoadOptions()

@@ -25,7 +25,7 @@ func runScrubPreview(url: URL, positions: [Double], warmSeconds: Double, keepDir
 private func scrubPreviewRun(url: URL, positions: [Double], warmSeconds: Double, keepDir: String?) async -> Int32 {
     let engine: AetherEngine
     do {
-        engine = try AetherEngine()
+        engine = AetherEngine()
         try await engine.load(url: url, options: LoadOptions())
     } catch {
         print("load failed: \(error.localizedDescription)")
@@ -108,7 +108,7 @@ private func scrubStillsRun(url: URL, positions: [Double], warmSeconds: Double,
                             inverseTelecine: InverseTelecineMode) async -> Int32 {
     let engine: AetherEngine
     do {
-        engine = try AetherEngine()
+        engine = AetherEngine()
         try await engine.load(url: url, options: LoadOptions(
             maxConcurrentSourceRequests: maxConcurrentRequests,
             forwardBufferSegments: forwardBufferSegments,

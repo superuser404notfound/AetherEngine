@@ -167,7 +167,7 @@ struct ContainerChapterEngineWiringTests {
 
     @Test("Nothing is published while no backend is settled, and the backend then picks the axis")
     func republishesWhenBackendSettles() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.containerChapterSource = makeSource()
         engine.republishMediaChapters()
         #expect(engine.mediaChapters.isEmpty)
@@ -181,7 +181,7 @@ struct ContainerChapterEngineWiringTests {
 
     @Test("The software list moves to the clock's real zero when the clock anchors")
     func republishesWhenSoftwareClockAnchors() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.containerChapterSource = makeSource()
         engine.playbackBackend = .software
         #expect(engine.mediaChapters.map(\.startSeconds) == [0, 4])
@@ -193,7 +193,7 @@ struct ContainerChapterEngineWiringTests {
 
     @Test("A source with no chapters publishes none")
     func noSourcePublishesNone() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .native
         #expect(engine.mediaChapters.isEmpty)
     }
@@ -239,7 +239,7 @@ struct ContainerChapterSeekMediaTests {
     /// Loads `url` paused and waits for the session to be ready. Native: the item must be ready before
     /// it takes a seek, or the seek is deferred and superseded.
     private func loadReady(_ url: URL, software: Bool) async throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.suppressDisplayCriteria = true
         options.preferredDecodePath = software ? .software : .automatic

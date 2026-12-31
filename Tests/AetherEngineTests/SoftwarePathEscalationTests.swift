@@ -118,7 +118,7 @@ struct SoftwarePathEscalationTests {
     func supersededRebuildIsSilent() async throws {
         let origin = try ProbeHTTPTestOrigin(data: ProbeTestFixtures.hdr10Plus(), stage: .headers)
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "http://127.0.0.1:\(origin.port)/source.mkv")
 
         let escalation = Task { @MainActor in
@@ -159,7 +159,7 @@ struct SoftwarePathEscalationTests {
     @Test("A declined rung spends nothing and says nothing")
     @MainActor
     func declinedEngineSideSpendsNothing() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.applySessionOptionCorrection(LoadOptions(escalatesToSoftwarePath: false))
         var events: [SoftwarePathEscalationEvent] = []
         let sub = engine.softwarePathEscalations.sink { events.append($0) }
@@ -179,7 +179,7 @@ struct SoftwarePathEscalationTests {
     func takenRungIsPublished() async throws {
         let origin = try ProbeHTTPTestOrigin(data: ProbeTestFixtures.hdr10Plus(), stage: .headers)
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "http://127.0.0.1:\(origin.port)/source.mkv")
         // AE#629 round 3, measured by the reporter: a mount raised by a load() of the host's own was
         // refused while AVPlayer's clock read 12.00 s, the start of the segment under the 15.90 s the
@@ -210,7 +210,7 @@ struct SoftwarePathEscalationTests {
     @Test("A rebuild that fails after its teardown surfaces one failure, its own", .timeLimit(.minutes(3)))
     @MainActor
     func failedRebuildSurfacesOnce() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         // A port nothing listens on: the rebuild tears the session down and its open is refused.
         engine.loadedURL = URL(string: "http://127.0.0.1:9/source.mkv")
         var errors: [PlaybackErrorInfo?] = []
@@ -253,7 +253,7 @@ struct SoftwarePathEscalationTests {
     @Test("A load followed across a takeover returns when the rebuild comes back", .timeLimit(.minutes(3)))
     @MainActor
     func followedLoadReturnsOnRebuild() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let reader = ParkedReader()
         let (rebuildGate, finishRebuild) = AsyncStream<Void>.makeStream()
 
@@ -288,7 +288,7 @@ struct SoftwarePathEscalationTests {
     @Test("A rebuild refused before its teardown leaves the waiting load to the host", .timeLimit(.minutes(3)))
     @MainActor
     func refusedRebuildTakesNothingOver() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let reader = ParkedReader()
         var events: [SoftwarePathEscalationEvent] = []
         let sub = engine.softwarePathEscalations.sink { events.append($0) }
@@ -315,7 +315,7 @@ struct SoftwarePathEscalationTests {
     @Test("Only the rebuild's own teardown of the failed generation claims the takeover")
     @MainActor
     func takeoverIsClaimedOnlyByItsOwnTeardown() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.softwarePathRebuild = Task {}
 
         engine.softwarePathTakeoverArm = engine.loadGeneration &+ 1

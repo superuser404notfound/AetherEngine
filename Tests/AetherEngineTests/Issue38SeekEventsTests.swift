@@ -13,7 +13,7 @@ struct Issue38SeekEventsTests {
     @MainActor
     @Test("a seek with no session reports rejected instead of vanishing")
     func rejectedWithoutSession() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
         defer { sub.cancel() }
@@ -31,7 +31,7 @@ struct Issue38SeekEventsTests {
     @MainActor
     @Test("a seek stashed during load carries the seek signal, not just an optimistic clock")
     func stashedSeekIsInFlight() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .loading
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
@@ -51,7 +51,7 @@ struct Issue38SeekEventsTests {
     @MainActor
     @Test("a second stashed seek supersedes the first")
     func stashLatestWinsEmitsSuperseded() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .loading
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
@@ -70,7 +70,7 @@ struct Issue38SeekEventsTests {
     @MainActor
     @Test("a load that dies under the stash rejects it instead of leaving the signal set")
     func stashDiscardRejects() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .loading
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
@@ -87,7 +87,7 @@ struct Issue38SeekEventsTests {
     @MainActor
     @Test("the stash hands over to its replay without dropping isSeeking")
     func stashHandoverKeepsSignalContinuous() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.duration = 600
         engine.state = .loading
         var levels: [Bool] = []
@@ -109,7 +109,7 @@ struct Issue38SeekEventsTests {
     @MainActor
     @Test("the replayed seek closes the stash as superseded and lands under its own id")
     func stashReplayEmitsSupersededThenLanded() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.duration = 600
         engine.state = .loading
         var events: [SeekEvent] = []
@@ -170,7 +170,7 @@ struct Issue38SeekEventsTests {
     @MainActor
     @Test("the armed landing watch closes the scrub only once the picture reaches the target")
     func scrubWatchClosesOnPicture() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
         defer { sub.cancel() }
@@ -198,7 +198,7 @@ struct Issue38SeekEventsTests {
     @MainActor
     @Test("a scrub restart opens and closes a ticket, and records who owns the restart")
     func scrubTicketLifecycle() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
         defer { sub.cancel() }
@@ -223,7 +223,7 @@ struct Issue38SeekEventsTests {
     @MainActor
     @Test("a stalled seek keeps its ticket so the late landing arrives under the same id")
     func stalledSeekLandsLate() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
         defer { sub.cancel() }
@@ -246,7 +246,7 @@ struct Issue38SeekEventsTests {
     @MainActor
     @Test("a landed seek is not reported twice when the sink settles behind it")
     func noDoubleLandingReport() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
         defer { sub.cancel() }

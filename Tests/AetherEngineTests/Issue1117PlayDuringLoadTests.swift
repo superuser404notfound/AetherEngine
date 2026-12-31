@@ -79,7 +79,7 @@ struct Issue1117PlayDuringLoadTests {
 
     @Test("a play() during an autostarting load leaves it .loading and it still starts")
     func pressDuringAutostartHoldsLoading() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let after = try await duringLoad(of: engine, { engine.play() }) {
             _ = try await engine.load(source: Self.customSource())
@@ -91,7 +91,7 @@ struct Issue1117PlayDuringLoadTests {
 
     @Test("a play() during a paused mount starts the session")
     func pressDuringPausedMountStarts() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let after = try await duringLoad(of: engine, { engine.play() }) {
             _ = try await engine.load(source: Self.customSource(), options: LoadOptions(autoplay: false))
@@ -104,7 +104,7 @@ struct Issue1117PlayDuringLoadTests {
 
     @Test("a pause() after that play() keeps the paused mount paused")
     func pauseWithdrawsThePress() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await duringLoad(of: engine, { engine.play(); engine.pause() }) {
             _ = try await engine.load(source: Self.customSource(), options: LoadOptions(autoplay: false))
@@ -115,7 +115,7 @@ struct Issue1117PlayDuringLoadTests {
 
     @Test("a second toggle during the load takes the first one back")
     func secondToggleWithdraws() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await duringLoad(of: engine, { engine.togglePlayPause(); engine.togglePlayPause() }) {
             _ = try await engine.load(source: Self.customSource(), options: LoadOptions(autoplay: false))
@@ -126,7 +126,7 @@ struct Issue1117PlayDuringLoadTests {
 
     @Test("a paused mount that ended paused gets the press at its exit")
     func exitGivesThePress() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(autoplay: false))
         let generation = engine.loadGeneration
         engine.beginLoadInFlight(generation)
@@ -141,7 +141,7 @@ struct Issue1117PlayDuringLoadTests {
 
     @Test("an autostarting load gets nothing extra at its exit")
     func exitLeavesAnAutostartAlone() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let generation = engine.loadGeneration
         engine.beginLoadInFlight(generation)
         engine.state = .loading
@@ -154,7 +154,7 @@ struct Issue1117PlayDuringLoadTests {
 
     @Test("stop() drops a held press")
     func stopDropsThePress() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.beginLoadInFlight(engine.loadGeneration)
         engine.state = .loading
         engine.play()

@@ -13,7 +13,7 @@ struct PlaylistShiftRelayTests {
     @Test("A shift relay held on its buffer read does not write the clock of the session after it",
           .timeLimit(.minutes(3)))
     func heldRelayLeavesTheSuccessorsClock() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let log = EngineLogCapture()
         defer { log.end() }

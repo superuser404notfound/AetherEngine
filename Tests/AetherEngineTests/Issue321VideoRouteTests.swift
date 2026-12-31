@@ -46,7 +46,7 @@ struct VideoRouteEngineTests {
 
     @Test("a declared bypass is not a route until a backend exists")
     func requestAloneIsNotARoute() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.videoRoute == VideoRoute.none)
 
         engine.setLoadedOptionsForTesting(LoadOptions(nativeRemoteHLS: true))
@@ -60,7 +60,7 @@ struct VideoRouteEngineTests {
     /// live-ingest loopback by clearing the bit on the options the session actually runs with.
     @Test("clearing the bit mid-session republishes the loopback route")
     func rerouteOntoLoopbackRepublishes() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(nativeRemoteHLS: true))
         engine.playbackBackend = .native
         #expect(engine.videoRoute == .remoteBypass)
@@ -73,7 +73,7 @@ struct VideoRouteEngineTests {
     /// bypass, and `loadedOptions.nativeRemoteHLS` flips to true underneath the same native backend.
     @Test("setting the bit mid-session republishes the bypass route")
     func rerouteOntoBypassRepublishes() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(nativeRemoteHLS: false))
         engine.playbackBackend = .native
         #expect(engine.videoRoute == .loopback)
@@ -84,7 +84,7 @@ struct VideoRouteEngineTests {
 
     @Test("a software dispatch reports the software route even with the bit still set")
     func softwareDispatch() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(nativeRemoteHLS: true))
         engine.playbackBackend = .software
         #expect(engine.videoRoute == .software)
@@ -92,7 +92,7 @@ struct VideoRouteEngineTests {
 
     @Test("teardown drops the route back to none")
     func teardownClearsRoute() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions(nativeRemoteHLS: true))
         engine.playbackBackend = .native
         #expect(engine.videoRoute == .remoteBypass)
@@ -103,7 +103,7 @@ struct VideoRouteEngineTests {
 
     @Test("an options write that leaves the route alone does not re-emit")
     func unchangedRouteDoesNotReemit() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var seen: [VideoRoute] = []
         let sub = engine.$videoRoute.sink { seen.append($0) }
         defer { sub.cancel() }

@@ -8,7 +8,7 @@ struct PlaybackClockProgressTests {
 
     @Test("on demand it is currentTime over duration, clamped, and 0 without a duration")
     func onDemand() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.clock.currentTime = 15
         #expect(engine.progress == 0)
         engine.duration = 60
@@ -26,7 +26,7 @@ struct PlaybackClockProgressTests {
 
     @Test("on live it is the place in the DVR window, and 0 without one")
     func live() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.isLive = true
         engine.duration = 100
         engine.clock.currentTime = 50

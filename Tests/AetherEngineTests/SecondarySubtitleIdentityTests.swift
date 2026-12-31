@@ -7,7 +7,7 @@ import Testing
 @Suite(.serialized, .timeLimit(.minutes(3)))
 struct SecondarySubtitleIdentityTests {
     private func player() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(fileURLWithPath: "/nonexistent/identity-test.mkv")
         engine.state = .paused
         return engine

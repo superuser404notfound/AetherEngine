@@ -161,7 +161,7 @@ struct Issue353SoftwareDisplaySizeTests {
     @MainActor
     @Test("the settled size reaches the engine's published mirror")
     func settledSizeReachesTheEngine() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var cancellables = Set<AnyCancellable>()
         let host = HostDouble(nil)
         engine.mirrorSoftwareDisplaySize(from: host.$videoDisplaySize, storeIn: &cancellables)
@@ -178,7 +178,7 @@ struct Issue353SoftwareDisplaySizeTests {
     @MainActor
     @Test("a fresh session's mirror does not inherit the previous session's picture")
     func freshSessionStartsWithNoSize() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var cancellables = Set<AnyCancellable>()
         let outgoing = HostDouble(nil)
         engine.mirrorSoftwareDisplaySize(from: outgoing.$videoDisplaySize, storeIn: &cancellables)
@@ -193,7 +193,7 @@ struct Issue353SoftwareDisplaySizeTests {
     @MainActor
     @Test("a session teardown clears the size with the session")
     func teardownClearsTheSize() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var cancellables = Set<AnyCancellable>()
         let host = HostDouble(nil)
         engine.mirrorSoftwareDisplaySize(from: host.$videoDisplaySize, storeIn: &cancellables)

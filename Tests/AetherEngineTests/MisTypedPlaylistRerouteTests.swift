@@ -73,7 +73,7 @@ struct MisTypedPlaylistRerouteTests {
     func misTypedPlaylistPlays(contentType: String) async throws {
         let origin = try Self.origin(servingPlaylistAs: contentType)
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
 
         _ = try await engine.load(url: try #require(URL(string: "\(origin.baseURL)/vod/movie.mp4")),
@@ -92,7 +92,7 @@ struct MisTypedPlaylistRerouteTests {
     func rebuildKeepsDeclaration() async throws {
         let origin = try Self.origin(servingPlaylistAs: "video/mp4")
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(url: try #require(URL(string: "\(origin.baseURL)/vod/movie.mp4")),
                                   options: LoadOptions(autoplay: false))
@@ -114,7 +114,7 @@ struct MisTypedPlaylistRerouteTests {
 
     @Test("AE#154: a host-declared bypass of an .m3u8 declares nothing")
     func hostDeclaredBypassDeclaresNothing() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         // Dead-end URL: the bypass wires its host synchronously and never awaits readiness.
         _ = try await engine.load(url: try #require(URL(string: "http://127.0.0.1:9/vod.m3u8")),
@@ -128,7 +128,7 @@ struct MisTypedPlaylistRerouteTests {
         let origin = try #require(RangeFilesOrigin())
         defer { origin.stop() }
         origin.serve("/vod/movie.mp4", try ProbeTestFixtures.hdr10Plus(), contentType: "video/mp4")
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(url: try #require(URL(string: "\(origin.baseURL)/vod/movie.mp4")),
                                   options: LoadOptions(autoplay: false))

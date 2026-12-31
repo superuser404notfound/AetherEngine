@@ -111,7 +111,7 @@ struct Issue1052BitmapFillWaitTests {
 
     @Test("arming and cancelling the OCR worker starts and ends its store's fill", .timeLimit(.minutes(3)))
     func workerArmsAndReleasesFill() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/ae1052-pgs-fill.mkv"))
         let store = NativeSubtitleCueStore(fillsOnDemand: true)
         session.nativeSubtitleCueStoresForSession = [store]

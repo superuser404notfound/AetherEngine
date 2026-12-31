@@ -16,7 +16,7 @@ struct Issue1110NativeAudioAfterPlayGateTests {
     /// on macOS no mode switch happens and the flag reads false on both sides of a gate that never waits.
     private func makeEngine(optedIn: Bool) throws
         -> (AetherEngine, ProbeTestBox<[String]>, AnyCancellable) {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.nativeAudioSessionActivationEnabled = optedIn
         let journal = ProbeTestBox<[String]>([])
         let gate = engine.$isAwaitingDisplaySwitch.dropFirst().removeDuplicates().sink { waiting in
@@ -80,7 +80,7 @@ struct Issue1110NativeAudioAfterPlayGateTests {
 
     @Test("Off by default: an AVKit host keeps activating through its player view")
     func defaultLeavesTheSessionToAVKit() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         #expect(engine.nativeAudioSessionActivationEnabled == false)
         var activations = 0

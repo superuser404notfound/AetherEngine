@@ -123,7 +123,7 @@ struct DiscPlaylistSelectionTests {
     @Test("load by playlist on a preferred-playlist folder lists the whole disc, and a switch by id keeps it")
     @MainActor
     func loadByNameThenSwitchByID() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: .custom(Self.twoTitleFolder(preferredPlaylist: "00800.mpls")),
                                   discPlaylist: "00801")
@@ -140,7 +140,7 @@ struct DiscPlaylistSelectionTests {
     @Test("a folder that reads only its preferred playlist switches to another by name")
     @MainActor
     func switchByNameOnAPreferredFolder() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: .custom(Self.twoTitleFolder(preferredPlaylist: "00800.mpls")))
         #expect(engine.discTitles.map(\.playlist) == ["00800.mpls"])

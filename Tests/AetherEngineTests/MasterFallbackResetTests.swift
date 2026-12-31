@@ -18,7 +18,7 @@ struct MasterFallbackResetTests {
     /// fresh master can fall back once on its own rejection.
     @Test("stopInternal resets the master-fallback single-shot")
     func stopInternalResetsTheLatch() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "http://127.0.0.1:9/source.mkv")
         // Simulate a session that already spent its fallback on its own master rejection.
         engine.masterFallbackUsed = true
@@ -32,7 +32,7 @@ struct MasterFallbackResetTests {
     /// session's master exactly as `MasterFallbackDecision` already documents for a first fallback.
     @Test("A reset latch re-admits the new session's master rejection")
     func resetLatchReadmitsFallback() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "http://127.0.0.1:9/source.mkv")
         engine.masterFallbackUsed = true
 
@@ -48,7 +48,7 @@ struct MasterFallbackResetTests {
 
     @Test("stopInternal resets the display-refusal fact with the latch")
     func stopInternalResetsTheRefusal() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "http://127.0.0.1:9/source.mkv")
         engine.masterRefusedByDisplay = true
 

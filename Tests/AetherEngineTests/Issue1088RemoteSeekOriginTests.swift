@@ -59,7 +59,7 @@ struct Issue1088RemoteSeekOriginTests {
     @MainActor
     @Test("an intercepted command never reaches the engine's seek")
     func interceptedCommandDoesNotSeek() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.nowPlayingCommandInterceptor = { _ in true }
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
@@ -74,7 +74,7 @@ struct Issue1088RemoteSeekOriginTests {
     @MainActor
     @Test("a rejected remote seek still names its origin and departure")
     func rejectionNamesOrigin() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
         defer { sub.cancel() }
@@ -90,7 +90,7 @@ struct Issue1088RemoteSeekOriginTests {
     @MainActor
     @Test("a remote skip stashed during load replays as a remote seek and keeps its departure")
     func stashedRemoteSkipKeepsOriginAndDeparture() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.duration = 600
         engine.state = .loading
         var events: [SeekEvent] = []
@@ -117,7 +117,7 @@ struct Issue1088RemoteSeekOriginTests {
     @MainActor
     @Test("a host seek reports the playhead it left from")
     func hostSeekReportsDeparture() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.duration = 600
         engine.clock.currentTime = 75
         engine.state = .loading
@@ -134,7 +134,7 @@ struct Issue1088RemoteSeekOriginTests {
     @MainActor
     @Test("a PiP skip button seeks with the pictureInPicture origin")
     func pipSkipOrigin() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.duration = 600
         engine.clock.currentTime = 50
         engine.state = .loading

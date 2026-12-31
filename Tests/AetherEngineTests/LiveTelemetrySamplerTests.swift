@@ -13,7 +13,7 @@ import AVFoundation
 struct LiveTelemetrySamplerTests {
 
     private func makeNativeEngine() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.playbackBackend = .native
         let item = AVPlayerItem(url: URL(fileURLWithPath: "/nonexistent-134.mp4"))
         engine.currentAVPlayer = AVPlayer(playerItem: item)

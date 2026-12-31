@@ -12,7 +12,7 @@ struct SessionCallbackReleaseTests {
 
     @Test("the playlist shift relay does not keep its session")
     func shiftRelayReleasesSession() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         weak var released: HLSVideoEngine?
         do {
             let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/release.mkv"), dvModeAvailable: false)
@@ -25,7 +25,7 @@ struct SessionCallbackReleaseTests {
 
     @Test("the credential refusal relay does not keep its store")
     func refusalRelayReleasesStore() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         weak var released: RequestHeaderStore?
         do {
             let store = RequestHeaderStore(["Authorization": "Bearer a"])
@@ -39,7 +39,7 @@ struct SessionCallbackReleaseTests {
     @Test("a refusal on the current session's store still reaches the host, a replaced store's does not",
           .timeLimit(.minutes(3)))
     func refusalStillReachesTheHost() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var received: [Int] = []
         let subscription = engine.sourceAuthorizationRefused.sink { received.append($0) }
         defer { subscription.cancel() }

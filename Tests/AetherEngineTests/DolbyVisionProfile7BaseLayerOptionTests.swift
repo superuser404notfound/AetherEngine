@@ -58,7 +58,7 @@ struct DolbyVisionProfile7BaseLayerOptionTests {
 
     @Test("A rebuild resolves against the profile the load routed as, AE#532 correction included")
     func rebuildResolution() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.setLoadedOptionsForTesting(LoadOptions(dolbyVisionHandling: .baseLayerOnlyForProfile7))
 
@@ -124,7 +124,7 @@ struct DolbyVisionProfile7BaseLayerOptionTests {
 
     private func loadNative(profile: UInt8, compat: UInt8, handling: DolbyVisionHandling)
         async throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let data = try SupersededProbeGeometryTests.dolbyVisionRecordOverHDR10(profile: profile, blCompatID: compat)
         _ = try await engine.load(
             source: .custom(DataIOReader(data: data), formatHint: "mp4"),
@@ -168,7 +168,7 @@ struct DolbyVisionProfile7BaseLayerOptionTests {
 
     @Test("The software host gets the resolved handling too")
     func softwareHostResolved() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(dolbyVisionHandling: .baseLayerOnlyForProfile7, autoplay: false)
         options.preferredDecodePath = .software

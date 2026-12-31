@@ -237,7 +237,7 @@ struct ClearKeyCENCDecryptionTests {
         let clip = try EncryptedMP4Fixture.makeWithClearLead()
         let url = try clip.writeToTemporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.preferredDecodePath = path
@@ -280,7 +280,7 @@ struct ClearKeyCENCDecryptionTests {
         let clip = try EncryptedMP4Fixture.make(fragmented: false)
         let url = try clip.writeToTemporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         do {
             try await engine.load(url: url, options: LoadOptions(autoplay: false))
@@ -298,7 +298,7 @@ struct ClearKeyCENCDecryptionTests {
         let clip = try EncryptedMP4Fixture.make(fragmented: true, from: .nativeVideo)
         let url = try clip.writeToTemporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(decryption: ClearKeyDecryption(keysByKeyID: [clip.keyID: clip.key]))
         options.preferredDecodePath = path
@@ -313,7 +313,7 @@ struct ClearKeyCENCDecryptionTests {
           arguments: [(false, DecodePath.automatic), (false, .software), (true, .automatic), (true, .software)])
     func customReaderPlaysWithTheKey(fragmented: Bool, path: DecodePath) async throws {
         let clip = try EncryptedMP4Fixture.make(fragmented: fragmented, from: .nativeVideo)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(decryption: ClearKeyDecryption(defaultKey: clip.key))
         options.preferredDecodePath = path
@@ -329,7 +329,7 @@ struct ClearKeyCENCDecryptionTests {
         let clip = try EncryptedMP4Fixture.make(fragmented: true, from: .nativeVideo)
         let url = try clip.writeToTemporaryFile()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(decryption: ClearKeyDecryption(defaultKey: Self.wrongKey), autoplay: false)
         options.preferredDecodePath = path

@@ -25,7 +25,7 @@ struct Issue1135StaleLiveEdgeTests {
 
     @Test("the tick of a stopped session writes nothing into the next session's window")
     func cancelledTickPublishesNothing() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let host = Self.liveHost()
 
@@ -50,7 +50,7 @@ struct Issue1135StaleLiveEdgeTests {
     /// queued that no cancel reaches any more. Only the generation it started under stops that one.
     @Test("a tick that wakes under a newer session generation publishes nothing")
     func tickUnderNewerGenerationPublishesNothing() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let host = Self.liveHost()
 
@@ -66,7 +66,7 @@ struct Issue1135StaleLiveEdgeTests {
 
     @Test("the tick still publishes within its own session")
     func tickPublishesWhileItsSessionRuns() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let host = Self.liveHost()
 

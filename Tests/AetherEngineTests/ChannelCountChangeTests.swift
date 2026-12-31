@@ -8,7 +8,7 @@ import Testing
 struct ChannelCountChangeTests {
 
     private func engine(software: Bool = true) throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         if software { engine.softwareHost = SoftwarePlaybackHost(videoGravity: .resizeAspect) }
         return engine
     }
@@ -52,7 +52,7 @@ struct ChannelCountChangeTests {
 
     @Test("only renderer paths own the preference")
     func ownership() throws {
-        let native = try AetherEngine()
+        let native = AetherEngine()
         defer { native.stop() }
         #expect(!native.ownsChannelPreference)
         let sw = try engine()

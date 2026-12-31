@@ -217,7 +217,7 @@ struct SoftwareLiveAudioHandoverTests {
     @Test("a fresh session is asked for once per program, and never sooner than the spacing allows")
     @MainActor
     func requestsAreSpaced() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let host = SoftwarePlaybackHost()
         host.liveReplayContext.chosenAudioStream = 1
@@ -237,7 +237,7 @@ struct SoftwareLiveAudioHandoverTests {
     @Test("a pick under way and a move that just failed hold the engine back, and the host asks again")
     @MainActor
     func movesWait() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let host = SoftwarePlaybackHost()
         engine.softwareHost = host

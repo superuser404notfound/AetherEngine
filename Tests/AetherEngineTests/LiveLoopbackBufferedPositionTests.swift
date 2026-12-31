@@ -31,7 +31,7 @@ struct LiveLoopbackBufferedPositionTests {
 
     @Test("a live loopback session publishes AVPlayer's buffer ahead of the playhead")
     func liveLoopbackPublishesPlayerBuffer() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/live-loopback.ts"))
         engine.playbackBackend = .native
@@ -49,7 +49,7 @@ struct LiveLoopbackBufferedPositionTests {
 
     @Test("a paused live loopback session follows AVPlayer's growth on each range change, without a picture tick")
     func pausedLiveFollowsRangeChanges() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/live-loopback-paused.ts"))
         engine.playbackBackend = .native
@@ -68,7 +68,7 @@ struct LiveLoopbackBufferedPositionTests {
 
     @Test("a range change measures from a pending seek's target, not from the frame it left")
     func pendingSeekMeasuresFromTarget() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/live-loopback-seek.ts"))
         engine.playbackBackend = .native
@@ -90,7 +90,7 @@ struct LiveLoopbackBufferedPositionTests {
 
     @Test("a VOD loopback session keeps its own cadence, a range change does not write the buffer")
     func vodRangeChangeLeavesBufferAlone() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/vod-loopback.mkv"))
         engine.playbackBackend = .native
@@ -107,7 +107,7 @@ struct LiveLoopbackBufferedPositionTests {
 
     @Test("a range change on a live session that rerouted to the bypass leaves bufferedPosition alone")
     func rerouteToBypassLeavesBufferAlone() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/live-reroute.ts"))
         engine.playbackBackend = .native
@@ -124,7 +124,7 @@ struct LiveLoopbackBufferedPositionTests {
 
     @Test("a range change without a loopback session leaves bufferedPosition alone")
     func rangeChangeWithoutSession() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.clock.currentTime = 3
         engine.clock.bufferedPosition = 3
         engine.loopbackPlayerRangesChanged([(0, 30)], rendered: 3)

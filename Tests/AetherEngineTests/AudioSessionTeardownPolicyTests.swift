@@ -51,7 +51,7 @@ struct AudioSessionTeardownPolicyTests {
     @MainActor
     @Test("the opt-in is off by default")
     func optInDefaultsOff() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.deactivatesAudioSessionOnStop == false)
     }
 }

@@ -11,7 +11,7 @@ struct PictureAreaLoadDeclarationTests {
 
     @Test("the host's own area wins over the survey (AE#1260)", .timeLimit(.minutes(3)))
     func hostAreaWins() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.declaredPictureArea = scope
         options.declaresDetectedPictureArea = true
@@ -23,7 +23,7 @@ struct PictureAreaLoadDeclarationTests {
 
     @Test("a reload reuses the survey's answer instead of measuring again (AE#1260)", .timeLimit(.minutes(3)))
     func reloadReusesAnswer() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.declaresDetectedPictureArea = true
         engine.setLoadedOptionsForTesting(options)
@@ -37,7 +37,7 @@ struct PictureAreaLoadDeclarationTests {
 
     @Test("without the option nothing is surveyed or declared (AE#1260)", .timeLimit(.minutes(3)))
     func offByDefault() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setLoadedOptionsForTesting(LoadOptions())
         #expect(try await engine.declaredPictureAreaForNativeLoad(isLive: false, demuxer: nil, generation: 0) == nil)
         #expect(engine.detectedPictureArea == nil)
@@ -53,7 +53,7 @@ struct PictureAreaLoadDeclarationTests {
 
     @Test("an origin that punishes a second request is not surveyed (AE#1260 review)", .timeLimit(.minutes(3)))
     func skipsRationedOrigins() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var sequential = LoadOptions()
         sequential.declaresDetectedPictureArea = true
         sequential.sequentialOrigin = true
@@ -69,7 +69,7 @@ struct PictureAreaLoadDeclarationTests {
 
     @Test("live and HDR sources are not surveyed (AE#1260)", .timeLimit(.minutes(3)))
     func skipsWhereNothingCouldBeDeclared() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.declaresDetectedPictureArea = true
         engine.setLoadedOptionsForTesting(options)

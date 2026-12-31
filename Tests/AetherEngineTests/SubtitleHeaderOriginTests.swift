@@ -81,7 +81,7 @@ server.serve_forever()
             try? FileManager.default.removeItem(at: origin.workDir)
         }
         let url = URL(string: "http://127.0.0.1:\(origin.port)/en.srt")!
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.setLoadedOptionsForTesting(.init(httpHeaders: ["Authorization": "media", "X-Custom-Token": "custom"]))
         func select(_ headers: [String: String]?) async throws -> [String] {

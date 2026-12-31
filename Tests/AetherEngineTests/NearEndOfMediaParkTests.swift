@@ -136,7 +136,7 @@ struct EndJudgeAxisTests {
 
     @MainActor
     private func resumedEngine() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.isLive = false
         engine.videoRoute = .loopback
         engine.sourcePresentationOrigin = 1.478

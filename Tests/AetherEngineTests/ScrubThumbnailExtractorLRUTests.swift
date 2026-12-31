@@ -7,7 +7,7 @@ struct ScrubThumbnailExtractorLRUTests {
     @Test("cache-backed still LRU retains the six newest segment contexts")
     @MainActor
     func retainsSixNewestContexts() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         for segmentIndex in 0..<6 {
             engine.scrubThumbnailExtractors.append((
                 segmentIndex,
@@ -35,7 +35,7 @@ struct ScrubThumbnailExtractorLRUTests {
     @Test("a still decoded across a stop is not returned, one decoded within its session is")
     @MainActor
     func stillAcrossAStopIsDropped() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let extractor = FrameExtractor(reader: DataIOReader(data: Data()), formatHint: "mp4")
         defer { Task { await extractor.shutdown() } }
 
@@ -59,7 +59,7 @@ struct ScrubThumbnailExtractorLRUTests {
     @Test("the shared lookup keeps six, moves a hit to the newest end, and replaces a stale identity")
     @MainActor
     func sharedLookupRules() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         for key in 0..<6 {
             _ = engine.scrubExtractor(key: key) {
                 FrameExtractor(reader: DataIOReader(data: Data()), formatHint: "mp4")

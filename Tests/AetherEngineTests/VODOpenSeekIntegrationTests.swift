@@ -18,7 +18,7 @@ struct VODOpenSeekIntegrationTests {
           .enabled(if: ProcessInfo.processInfo.environment["AETHER_VOD_FIXTURE"] != nil))
     func recoveredSourceSeeks() async throws {
         let origin = try ProbeHTTPTestOrigin(data: fixture(), stage: .headers)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop(); origin.stop() }
         var options = LoadOptions(sourceOpenPolicy: .init(firstByteTimeout: 0.2, sizeProbeTimeout: 2))
         options.maxConcurrentSourceRequests = 1
@@ -70,7 +70,7 @@ struct VODOpenSeekIntegrationTests {
           .enabled(if: ProcessInfo.processInfo.environment["AETHER_VOD_FIXTURE"] != nil))
     func externalSeekAfterEndLeavesEnded() async throws {
         let origin = try ProbeHTTPTestOrigin(data: fixture())
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop(); origin.stop() }
         var options = LoadOptions()
         options.suppressDisplayCriteria = true
@@ -97,7 +97,7 @@ struct VODOpenSeekIntegrationTests {
           .enabled(if: ProcessInfo.processInfo.environment["AETHER_VOD_FIXTURE"] != nil))
     func transportRestartIsNotAPause() async throws {
         let origin = try ProbeHTTPTestOrigin(data: fixture())
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop(); origin.stop() }
         var options = LoadOptions()
         options.suppressDisplayCriteria = true
@@ -152,7 +152,7 @@ struct VODOpenSeekIntegrationTests {
           .enabled(if: ProcessInfo.processInfo.environment["AETHER_VOD_FIXTURE"] != nil))
     func sequentialSourceHasHonestClock() async throws {
         let origin = try ProbeHTTPTestOrigin(data: fixture())
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop(); origin.stop() }
         var options = LoadOptions()
         options.sequentialOrigin = true

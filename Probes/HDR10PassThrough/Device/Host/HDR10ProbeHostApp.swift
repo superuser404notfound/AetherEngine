@@ -229,7 +229,7 @@ struct ProbeHarnessView: View {
         } else {
             unsetenv("AETHER_HDR10_PROBE")
         }
-        guard let e = try? AetherEngine() else { log("engine init failed"); return }
+        let e = AetherEngine()
         engine = e
         var options = LoadOptions()
         if arm.mode == "upscale" || arm.mode == "upscaleseek" {

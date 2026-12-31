@@ -355,11 +355,7 @@ private func customLiveSpoolRun(path: String, seconds: Double, rateKbps: Int, dv
         return 1
     }
 
-    let engine: AetherEngine
-    do { engine = try AetherEngine() } catch {
-        print("VERDICT: engine init failed: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
 
     var options = LoadOptions()
     options.suppressDisplayCriteria = true

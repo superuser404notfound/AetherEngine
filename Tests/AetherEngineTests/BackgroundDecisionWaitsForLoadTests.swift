@@ -72,7 +72,7 @@ struct BackgroundDecisionWaitsForLoadTests {
 
     @Test("load() returns normally when the app backgrounds mid-load, and the teardown follows it (audit LIF-101)")
     func loadReturnsThenTheTeardownRuns() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let runs = Self.installPolicy(on: engine)
         let reader = HeldDataReader(try Self.fixture())
@@ -98,7 +98,7 @@ struct BackgroundDecisionWaitsForLoadTests {
 
     @Test("With no load in flight an owed decision still settles on the state edge (audit CORE-2)")
     func owedSeekStillSettlesOnTheState() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: .custom(DataIOReader(data: try Self.fixture()), formatHint: "mp4"))
         let runs = Self.installPolicy(on: engine)
@@ -114,7 +114,7 @@ struct BackgroundDecisionWaitsForLoadTests {
 
     @Test("A PiP window closed in the background during a load tears the session down once it settles (audit LIF-105)")
     func pictureInPictureClosedMidLoadIsOwed() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: .custom(DataIOReader(data: try Self.fixture()), formatHint: "mp4"))
         let runs = Self.installPolicy(on: engine)
@@ -140,7 +140,7 @@ struct BackgroundDecisionWaitsForLoadTests {
     @Test("a retained background reload settles policy without a paused readiness waypoint (AE#870)",
           arguments: [true, false], [true, false])
     func retainedReloadSettlesPolicy(autoplay: Bool, settlesBeforeReturn: Bool) async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var actions: [AetherEngine.BackgroundAction] = []
         engine.backgroundPolicyForTesting = { engine in

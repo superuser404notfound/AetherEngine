@@ -9,7 +9,7 @@ import Testing
 struct InterruptionPlayGuardTests {
 
     private func engine(withSoftwareHost: Bool = true) throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         if withSoftwareHost { engine.softwareHost = SoftwarePlaybackHost(videoGravity: .resizeAspect) }
         engine.state = .paused
         return engine

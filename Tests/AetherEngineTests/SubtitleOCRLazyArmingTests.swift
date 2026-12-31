@@ -10,7 +10,7 @@ struct SubtitleOCRLazyArmingTests {
 
     @MainActor
     private func engineWithBitmapTrack() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.nativeSubtitleTrackTable = [
             .init(sourceStreamIndex: 3, language: "ger"),
             .init(sourceStreamIndex: 4, language: "ger", isForced: true, needsOCR: true),

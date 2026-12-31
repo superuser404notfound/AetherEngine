@@ -185,7 +185,7 @@ struct Issue800DecodeDuringPlayGateTests {
     private func loadThroughAHeldGate(autoplay: Bool)
         async throws -> (AetherEngine, GateReading, [String], ProbeTestBox<Int>) {
         let file = try await Self.fixture.value
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.volume = 0
         let audioDelivered = ProbeTestBox(0)
         let journal = ProbeTestBox<[String]>([])

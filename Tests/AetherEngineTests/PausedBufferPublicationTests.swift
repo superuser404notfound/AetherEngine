@@ -7,7 +7,7 @@ import Testing
 @Suite("Paused native buffer publication", .timeLimit(.minutes(3)))
 struct PausedBufferPublicationTests {
     private func fixture() throws -> (AetherEngine, NativeAVPlayerHost, SegmentCache) {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/paused-buffer.mkv"))
         let cache = SegmentCache(forwardWindow: 10, backwardWindow: 10)

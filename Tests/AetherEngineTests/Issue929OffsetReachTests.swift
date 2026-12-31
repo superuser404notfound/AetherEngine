@@ -16,7 +16,7 @@ struct Issue929OffsetReachTests {
 
     @Test("the default reach keeps the floor and lead that shipped with AE#879")
     func defaultUnchanged() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.maximumSubtitleOffsetSeconds == AetherEngine.subtitleCueBitmapFloorSeconds)
         #expect(AetherEngine.bitmapCueFloorSeconds(offsetReach: engine.bitmapSubtitleHistoryReach) == 60)
         #expect(AetherEngine.subtitleDrainLead(isBitmap: true, offsetReach: engine.subtitleAdvanceReach)
@@ -42,7 +42,7 @@ struct Issue929OffsetReachTests {
     func textUnaffected() throws {
         #expect(AetherEngine.subtitleDrainLead(isBitmap: false, offsetReach: 0)
                 == AetherEngine.subtitleDrainLeadSeconds)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.maximumSubtitleOffsetSeconds = 0
         engine.subtitleTracks = [track(id: 3, codec: "subrip"), track(id: 4, codec: "hdmv_pgs_subtitle")]
         #expect(engine.subtitleDrainLead(for: .primary, streamIndex: 3) == AetherEngine.subtitleDrainLeadSeconds)
@@ -51,7 +51,7 @@ struct Issue929OffsetReachTests {
 
     @Test("the software PiP delay is covered even when the host declared less")
     func softwareDelayWidensReach() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.maximumSubtitleOffsetSeconds = 0
         engine.setSoftwareSubtitleDelay(-25)
         #expect(engine.subtitleAdvanceReach == 25)
@@ -63,7 +63,7 @@ struct Issue929OffsetReachTests {
 
     @Test("negative and non-finite reaches are ignored")
     func invalidIgnored() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.maximumSubtitleOffsetSeconds = 5
         engine.maximumSubtitleOffsetSeconds = -1
         engine.maximumSubtitleOffsetSeconds = .nan
@@ -73,7 +73,7 @@ struct Issue929OffsetReachTests {
 
     @Test("only a declared reach gives up the bitmap history behind the floor")
     func declaredReachDropsHistory() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.bitmapCueHistoryByteBudget == AetherEngine.subtitleCueBitmapByteBudget)
         engine.maximumSubtitleOffsetSeconds = -1
         #expect(engine.bitmapCueHistoryByteBudget == AetherEngine.subtitleCueBitmapByteBudget)

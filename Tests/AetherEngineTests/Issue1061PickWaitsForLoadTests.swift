@@ -14,14 +14,14 @@ struct Issue1061PickWaitsForLoadTests {
 
     @Test("no load in flight: the pick goes straight through")
     func noLoadReturnsAtOnce() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         await engine.awaitLoadInFlightSettled(pick: "test")
     }
 
     @Test("held until the load returns, released when it does")
     func heldUntilLoadReturns() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.stopInternal(resetDisplayCriteria: false)
         let generation = engine.loadGeneration
@@ -42,7 +42,7 @@ struct Issue1061PickWaitsForLoadTests {
 
     @Test("released by a stop even while the replaced load has not unwound")
     func releasedByStopAlone() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.stopInternal(resetDisplayCriteria: false)
         let generation = engine.loadGeneration
@@ -59,7 +59,7 @@ struct Issue1061PickWaitsForLoadTests {
 
     @Test("released when a stop and a newer load take over")
     func releasedBySupersede() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.stopInternal(resetDisplayCriteria: false)
         let first = engine.loadGeneration
@@ -88,7 +88,7 @@ struct Issue1061PickWaitsForLoadTests {
     @Test("two title picks during a load: the later one is the one that rebuilds",
           .timeLimit(.minutes(3)))
     func laterTitlePickWins() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let log = EngineLogCapture()
         defer { log.end() }

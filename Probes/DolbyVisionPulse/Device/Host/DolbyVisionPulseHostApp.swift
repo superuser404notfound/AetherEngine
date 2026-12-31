@@ -201,7 +201,7 @@ struct PulseHarnessView: View {
 
     @MainActor
     private func playEngine(_ url: URL, fel: Bool, log: @Sendable (String) -> Void) async {
-        guard let e = try? AetherEngine() else { log("engine init failed"); return }
+        let e = AetherEngine()
         engine = e
         do {
             try await e.load(url: url, startPosition: nil,
@@ -248,7 +248,7 @@ struct PulseHarnessView: View {
             tally.ingest(line)
         }
         defer { EngineLog.handler = previous }
-        guard let e = try? AetherEngine() else { log("engine init failed"); return }
+        let e = AetherEngine()
         engine = e
         do {
             try await e.load(url: arm.url, startPosition: nil,

@@ -27,7 +27,7 @@ struct AirPlayParityTests {
 
     @Test("the host-reported flags default off and the setters store them")
     @MainActor func hostFlags() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.airPlayReceiverShowsVideo)
         #expect(!engine.screenMirrored)
         engine.setAirPlayReceiverShowsVideo(true)

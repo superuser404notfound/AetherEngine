@@ -128,7 +128,7 @@ struct SegmentStorageExhaustionTests {
     @MainActor
     @Test("a load that fails with a startup source failure publishes its kind, not sourceOpenFailed (#1124)")
     func startupFailurePublishesItsKind() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
 
         engine.publishLoadFailure(HLSVideoEngine.VODSourceFailure(

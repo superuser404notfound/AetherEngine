@@ -71,7 +71,7 @@ struct Issue1401SourceOutageTests {
         let (source, resumes) = Self.padded(try LongGOPTransportStreamFixture.data())
         let reader = OutageReader(data: source, outage: resumes)
         defer { reader.release() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(preferredDecodePath: .software)
         options.maxAnalyzeDuration = 1_000_000

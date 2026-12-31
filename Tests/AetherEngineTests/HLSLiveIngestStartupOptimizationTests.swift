@@ -971,7 +971,7 @@ struct HLSLiveIngestStartupOptimizationTests {
 
         // 1. Live muxed variant routed to software decode closes the unused companion reader.
         do {
-            let engine = try AetherEngine()
+            let engine = AetherEngine()
             defer { engine.stop() }
             let reader = HLSLiveIngestReader(playlistURL: origin.url("/master.m3u8"))
             defer { reader.close() }
@@ -990,7 +990,7 @@ struct HLSLiveIngestStartupOptimizationTests {
 
         // 2. Live muxed variant routed to audio-only playback closes the unused companion reader.
         do {
-            let engine = try AetherEngine()
+            let engine = AetherEngine()
             defer { engine.stop() }
             let reader = HLSLiveIngestReader(playlistURL: origin.url("/master.m3u8"))
             defer { reader.close() }
@@ -1023,7 +1023,7 @@ struct HLSLiveIngestStartupOptimizationTests {
             ))
             defer { videoOnlyOrigin.stop() }
 
-            let engine = try AetherEngine()
+            let engine = AetherEngine()
             defer { engine.stop() }
             let reader = HLSLiveIngestReader(playlistURL: videoOnlyOrigin.url("/master.m3u8"))
             defer { reader.close() }
@@ -1298,7 +1298,7 @@ struct HLSLiveIngestStartupOptimizationTests {
             ))
             defer { origin.stop() }
 
-            let engine = try AetherEngine()
+            let engine = AetherEngine()
             defer { engine.stop() }
             let masterURL = origin.url("/master.m3u8")
             RemoteHLSMediaSelection.noteLivePlaylist(masterURL)

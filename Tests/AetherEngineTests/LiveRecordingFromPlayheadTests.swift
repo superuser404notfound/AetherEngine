@@ -16,7 +16,7 @@ struct LiveRecordingFromPlayheadTests {
     /// of 25 fps video with a keyframe every 2 s.
     private func makeEngine(lookback: Double?, seconds: Double) throws
         -> (AetherEngine, AetherEngine.TestRecordingHost) {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = AetherEngine.TestRecordingHost()
         engine._testSetLiveRoute(isLive: true, route: .loopback)
         engine._testRecordingHostOverride = host
@@ -85,7 +85,7 @@ struct LiveRecordingFromPlayheadTests {
 
     @Test("the loopback mapping follows both shifts")
     func loopbackMappingFollowsShifts() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine._testSetLiveRoute(isLive: true, route: .loopback)
         engine.playlistShiftSeconds = 100
         engine.liveDisplayShiftSeconds = 100
@@ -100,7 +100,7 @@ struct LiveRecordingFromPlayheadTests {
     // producer's shift, not the one at the playhead, which lags behind a seam.
     @Test("the loopback mapping follows the producer's shift past a seam")
     func loopbackMappingUsesTheProducerShift() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine._testSetLiveRoute(isLive: true, route: .loopback)
         engine.playlistShiftSeconds = 100
         engine.liveDisplayShiftSeconds = 100
@@ -111,7 +111,7 @@ struct LiveRecordingFromPlayheadTests {
 
     @Test("the software mapping follows a short jump the lookback keeps")
     func softwareMappingFollowsAShortJump() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine._testSetLiveRoute(isLive: true, route: .software)
         let host = SoftwarePlaybackHost()
         engine.softwareHost = host

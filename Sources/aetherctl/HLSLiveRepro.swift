@@ -77,10 +77,7 @@ func runHLSLiveRepro(args: [String]) -> Int32 {
 private func hlsLiveRun(entryURL: String, seconds: Int, server: HLSFixtureServer) async -> Int32 {
     guard let url = URL(string: entryURL) else { return 1 }
     let reader = HLSLiveIngestReader(playlistURL: url)
-    let engine: AetherEngine
-    do { engine = try AetherEngine() } catch {
-        print("VERDICT: engine init failed: \(error)"); server.stop(); return 1
-    }
+    let engine = AetherEngine()
     var options = LoadOptions(isLive: true)
     options.suppressDisplayCriteria = true
     do {

@@ -15,7 +15,7 @@ struct Issue536SurfaceFallbackTests {
 
     @MainActor
     private func loadedEngine(_ name: String) async throws -> (AetherEngine, NativeAVPlayerHost) {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         try await engine.loadRemoteHLS(
             url: URL(string: "http://127.0.0.1:9/\(name).m3u8")!,
             options: LoadOptions(isLive: true, nativeRemoteHLS: true))
@@ -43,7 +43,7 @@ struct Issue536SurfaceFallbackTests {
     @MainActor
     @Test("An outgoing view released without unbind leaves the next session presenting on the incoming view")
     func releasedOutgoingViewFallsBackForNextSession() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let incoming = AetherPlayerView(frame: Self.frame)
         weak var releasedOutgoing: AetherPlayerView?
         autoreleasepool {

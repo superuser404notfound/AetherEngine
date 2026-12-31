@@ -13,7 +13,7 @@ struct Issue120RemoteHLSLayerAttachTests {
     @MainActor
     @Test("Surface bound before load gets the host player layer attached")
     func attachesLayerToPreBoundSurface() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let view = AetherPlayerView(frame: .init(x: 0, y: 0, width: 640, height: 360))
         engine.bind(view: view)
         // Sanity: nothing loaded yet, so bind alone must not have attached anything.
@@ -33,7 +33,7 @@ struct Issue120RemoteHLSLayerAttachTests {
     @MainActor
     @Test("Surface bound after load still gets the layer (existing behavior, must not regress)")
     func attachesLayerToPostBoundSurface() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         try await engine.loadRemoteHLS(
             url: URL(string: "http://127.0.0.1:9/live.m3u8")!,
             options: LoadOptions(isLive: true, nativeRemoteHLS: true))

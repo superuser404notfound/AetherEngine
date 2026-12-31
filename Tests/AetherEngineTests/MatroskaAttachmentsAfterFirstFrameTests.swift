@@ -110,7 +110,7 @@ struct MatroskaAttachmentsAfterFirstFrameTests {
     func fontsArriveAfterTheLoad() async throws {
         let url = try writeAttachmentFixture()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         engine.deferredAttachmentCushionWaitNanos = 0
@@ -130,7 +130,7 @@ struct MatroskaAttachmentsAfterFirstFrameTests {
     func fontsArriveRightAfterTheFirstFrame() async throws {
         let url = try writeAttachmentFixture()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         // The production cushion wait (10 s) stays in place: the option alone must skip it.
@@ -150,7 +150,7 @@ struct MatroskaAttachmentsAfterFirstFrameTests {
     func readAtOpen() async throws {
         let url = try writeAttachmentFixture()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         var options = LoadOptions()
@@ -172,7 +172,7 @@ struct MatroskaAttachmentsAfterFirstFrameTests {
     func skippingStartsNothing() async throws {
         let url = try writeAttachmentFixture()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         var options = LoadOptions()
@@ -189,7 +189,7 @@ struct MatroskaAttachmentsAfterFirstFrameTests {
     @Test("AE#1226: a failed load leaves nothing pending")
     func failedLoadLeavesNothingPending() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("ae1226-missing-\(UUID().uuidString).mkv")
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         await #expect(throws: (any Error).self) { _ = try await engine.load(url: url, options: LoadOptions()) }
@@ -203,7 +203,7 @@ struct MatroskaAttachmentsAfterFirstFrameTests {
     func reloadHasNoNotApplicableBlink() async throws {
         let url = try writeAttachmentFixture()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         var options = LoadOptions()
@@ -227,7 +227,7 @@ struct MatroskaAttachmentsAfterFirstFrameTests {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("ae1226-\(UUID().uuidString).mkv")
         try data.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         engine.deferredAttachmentCushionWaitNanos = 0
@@ -245,7 +245,7 @@ struct MatroskaAttachmentsAfterFirstFrameTests {
     func failedReadReportsFailed() async throws {
         let url = try writeAttachmentFixture()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         engine.deferredAttachmentCushionWaitNanos = 0
@@ -265,7 +265,7 @@ struct MatroskaAttachmentsAfterFirstFrameTests {
     func stoppedSessionGetsNothing() async throws {
         let url = try writeAttachmentFixture()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.volume = 0
         engine.deferredAttachmentCushionWaitNanos = 0
         engine.deferredAttachmentReadDelayNanosForTesting = 500_000_000

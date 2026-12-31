@@ -12,7 +12,7 @@ struct NativeSubtitleReapplyTests {
 
     @Test("the last requested native ordinal is remembered; deselect clears it")
     func remembersRequestedOrdinal() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.nativeSubtitleReapplyOrdinal == nil)
         engine.setNativeSubtitleSelected(track: 2)
         #expect(engine.nativeSubtitleReapplyOrdinal == 2)

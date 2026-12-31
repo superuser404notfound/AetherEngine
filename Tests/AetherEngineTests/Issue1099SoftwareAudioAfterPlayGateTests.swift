@@ -12,7 +12,7 @@ import Testing
 struct Issue1099SoftwareAudioAfterPlayGateTests {
 
     private func load(autoplay: Bool) async throws -> (AetherEngine, [String]) {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let journal = ProbeTestBox<[String]>([])
         engine.softwareHostLoadedForTesting = { _ in journal.update { $0.append("host loaded") } }
         engine.rendererAudioActivationForTesting = { [weak engine] in
@@ -52,7 +52,7 @@ struct Issue1099SoftwareAudioAfterPlayGateTests {
 
     @Test("A host that owns the session sees no activation from the engine")
     func hostOwnedSessionIsLeftAlone() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.rendererAudioSessionActivationEnabled = false
         var activations = 0

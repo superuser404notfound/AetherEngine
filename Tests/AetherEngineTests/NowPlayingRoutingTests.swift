@@ -168,7 +168,7 @@ struct NowPlayingRoutingTests {
 
     @Test("the host's interceptor sees every command first and can take it")
     func interceptor() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var seen: [NowPlayingRemoteCommand] = []
         engine.nowPlayingCommandInterceptor = { command in
             seen.append(command)
@@ -223,7 +223,7 @@ struct NowPlayingRoutingTests {
 
     @Test("the audio route is off by default and publishes once opted in")
     func engineAudioOptIn() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.nowPlayingArbiter = NowPlayingArbiter()
         var sinks: [Sink] = []
         engine.makeNowPlayingSink = { _, _ in let s = Sink(); sinks.append(s); return s }
@@ -243,7 +243,7 @@ struct NowPlayingRoutingTests {
     @Test("#1051: the software flag turns true only once the engine's targets are registered")
     func softwareFlagFollowsRegisteredTargets() throws {
         let arbiter = NowPlayingArbiter()
-        let holder = try AetherEngine(), waiter = try AetherEngine()
+        let holder = AetherEngine(), waiter = AetherEngine()
         var sinks: [ObjectIdentifier: Sink] = [:]
         for engine in [holder, waiter] {
             engine.nowPlayingArbiter = arbiter
@@ -279,7 +279,7 @@ struct NowPlayingRoutingTests {
 
     @Test("track handlers reach the engine's controller and the host's closures")
     func engineTrackHandlers() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.nowPlayingArbiter = NowPlayingArbiter()
         engine.ownsAudioNowPlaying = true
         let sink = Sink()
@@ -299,7 +299,7 @@ struct NowPlayingRoutingTests {
     @Test("a second engine waits for the first one's surface and takes it over when the first stops")
     func twoEngines() throws {
         let arbiter = NowPlayingArbiter()
-        let first = try AetherEngine(), second = try AetherEngine()
+        let first = AetherEngine(), second = AetherEngine()
         for engine in [first, second] {
             engine.nowPlayingArbiter = arbiter
             engine.ownsAudioNowPlaying = true
@@ -321,7 +321,7 @@ struct NowPlayingRoutingTests {
 
     @Test("the previous item's card stays through a load seam and leaves with a route the engine does not own")
     func cardThroughSeam() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.nowPlayingArbiter = NowPlayingArbiter()
         engine.ownsAudioNowPlaying = true
         var sinks: [Sink] = []
@@ -345,7 +345,7 @@ struct NowPlayingRoutingTests {
 
     @Test("setNowPlayingInfo stages both routes on every platform, and stop() keeps only the audio one")
     func unifiedStaging() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setNowPlayingInfo([MPMediaItemPropertyTitle: "Song"])
         #expect(engine.pendingVideoNowPlayingInfo[MPMediaItemPropertyTitle] as? String == "Song")
         #expect(engine.pendingAudioNowPlayingInfo[MPMediaItemPropertyTitle] as? String == "Song")

@@ -99,7 +99,7 @@ struct StartupProbeSupersessionTests {
     @Test("Stopping after probe.open finishes during audio session setup closes the probe off-main")
     func stoppedAfterProbeOpensClosesOffMain() async throws {
         let fixture = try ProbeTestFixtures.hdr10Plus()
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let gate = AsyncGate()
         let recorder = ProbeCloseRecorder()
         defer {
@@ -139,7 +139,7 @@ struct StartupProbeSupersessionTests {
     @Test("Superseding with a second load after probe.open finishes closes the stale probe off-main")
     func supersededBySecondLoadAfterProbeOpensClosesOffMain() async throws {
         let fixture = try ProbeTestFixtures.hdr10Plus()
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let gate = AsyncGate()
         let recorder = ProbeCloseRecorder()
         defer {
@@ -182,7 +182,7 @@ struct StartupProbeSupersessionTests {
 
     @Test("Early supersession while probe.open is still blocked awaits probeTask before closing off-main")
     func supersededWhileProbeBlockedWaitsForProbeTaskBeforeClosingOffMain() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let gate = AsyncGate()
         let reader = HeldOpenReader()
         let recorder = ProbeCloseRecorder()
@@ -276,7 +276,7 @@ struct StartupProbeSupersessionTests {
             var threads: [Bool] { lock.withLock { _threads } }
         }
 
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer {
             engine.probeCreatedForTesting = nil
             engine.stop()
@@ -352,7 +352,7 @@ struct StartupProbeSupersessionTests {
         origin.serve("/song.m4a", m4aData, contentType: "audio/mp4")
 
         let teardownBox = TeardownThreadBox()
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer {
             engine.probeCreatedForTesting = nil
             engine.beforeSoftwareHostBuildForTesting = nil

@@ -15,13 +15,7 @@ private func dvrMatrixRun(
     print("=== DVR MATRIX: \(label) path ===")
     print("  dvrWindow=\(dvrWindow)s  playSeconds=\(playSeconds)s")
 
-    let engine: AetherEngine
-    do {
-        engine = try AetherEngine()
-    } catch {
-        print("VERDICT: dvr \(label) FAIL: engine init error: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
     defer { engine.stop() }
 
     var options = LoadOptions(isLive: true)

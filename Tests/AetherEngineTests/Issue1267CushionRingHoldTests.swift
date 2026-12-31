@@ -99,7 +99,7 @@ struct Issue1267CushionRingHoldTests {
         // Arrange - the 32 s fixture, a third of it in hand, on a 17 s cushion ring.
         let data = try LongGOPTransportStreamFixture.data()
         let reader = ByteGatedReader(data: data, initialLimit: data.count / 3)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         // The 32 s fixture has to overrun the ring, so the ring stays as shallow as before burst joins.
         engine.liveBurstJoinsForTesting = false

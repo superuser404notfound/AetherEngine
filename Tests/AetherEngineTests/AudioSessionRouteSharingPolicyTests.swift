@@ -23,7 +23,7 @@ final class AudioSessionRouteSharingPolicyTests: XCTestCase {
         XCTAssertEqual(AetherEngine.audioSessionRouteSharingPolicy, expected,
                        "iOS must not declare .longFormAudio, it disables AVKit PiP for hosts (#116)")
 
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         await engine.awaitAudioSessionCategoryConfigured()
         XCTAssertEqual(AVAudioSession.sharedInstance().routeSharingPolicy, expected,
                        "init() must declare the platform policy on the shared session")

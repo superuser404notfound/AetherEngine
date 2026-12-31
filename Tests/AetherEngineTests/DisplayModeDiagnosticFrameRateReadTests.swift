@@ -24,14 +24,14 @@ struct DisplayModeDiagnosticFrameRateReadTests {
     nonisolated static func block(_ semaphore: DispatchSemaphore) { semaphore.wait() }
 
     static func engineWithPlayer() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.currentAVPlayer = AVPlayer(url: URL(fileURLWithPath: "/nonexistent-display-mode-check.mp4"))
         return engine
     }
 
     @Test("AE#1228: no player answers nil at once")
     func noPlayerAnswersNil() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let probe = ReadProbe()
         let rate = await engine.displayModeDiagnosticPlayerRate(
             gen: engine.loadGeneration, read: { _ in probe.record(); return 30 })

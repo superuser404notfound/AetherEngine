@@ -36,7 +36,7 @@ struct Issue123SeekChaseSourceTimeTests {
     @MainActor
     @Test("finalize holds sourceTime on the frozen frame during a buffering chase, settles once presented")
     func finalizeHoldsThenSettles() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
 
         // The picture is frozen at 100 s (last frame the $renderedTime sink published) while the user
         // queues forward skips; the newest optimistic scrub target is 130 s.
@@ -56,7 +56,7 @@ struct Issue123SeekChaseSourceTimeTests {
     @MainActor
     @Test("an isolated seek that lands presented settles sourceTime immediately (no #49 regression)")
     func isolatedSeekSettlesImmediately() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.clock.sourceTime = 40.0
         // A normal fast seek to a buffered position lands presented: sourceTime settles at once, so subs
         // do not lag the picture on ordinary scrubs.

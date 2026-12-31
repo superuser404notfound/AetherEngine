@@ -24,7 +24,7 @@ struct RemoteHLSMediaFallbackTests {
     @Test("the refused master's subtitles leave the list, a track the host declared stays")
     @MainActor
     func masterSubtitlesLeave() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let master = RemoteHLSMediaSelection.subtitleTrackInfos(from: [.init(
             displayName: "English", extendedLanguageTag: "en", isDefault: true, isForced: false,

@@ -19,7 +19,7 @@ struct Issue538AudioSessionTransitionOrderTests {
     @MainActor
     @Test("A release asked for while an activation is still running lands after it")
     func releaseWaitsForRunningActivation() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let journal = Journal()
 
         let activation = engine.enqueueAudioSessionTransition {
@@ -39,7 +39,7 @@ struct Issue538AudioSessionTransitionOrderTests {
     @MainActor
     @Test("A cancelled release keeps its place, so the activation of the load that cancelled it runs last")
     func cancelledReleaseStillHoldsItsPlace() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let journal = Journal()
 
         _ = engine.enqueueAudioSessionTransition {

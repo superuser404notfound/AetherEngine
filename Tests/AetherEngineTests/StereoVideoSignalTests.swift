@@ -83,7 +83,7 @@ struct StereoVideoSignalTests {
             .appendingPathComponent("source-stereo-\(UUID().uuidString).mkv")
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.autoplay = false

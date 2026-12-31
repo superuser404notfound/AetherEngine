@@ -24,7 +24,7 @@ struct HLSRecordingStartTests {
         """.utf8), contentType: "application/vnd.apple.mpegurl")
         origin.serve("/rec/s0.ts", try LongGOPTransportStreamFixture.data(), contentType: "video/mp2t")
 
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         var options = LoadOptions()

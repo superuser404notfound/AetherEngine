@@ -111,7 +111,7 @@ struct CancellableLoadTests {
 
     @Test("A custom source blocked in its read ends with CancellationError once its task is cancelled")
     func customSourceBlockedInRead() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let reader = ParkedReader()
         let (task, box) = Self.start(engine, .custom(reader, formatHint: "mpegts"))
@@ -131,7 +131,7 @@ struct CancellableLoadTests {
         let origin = try ProbeHTTPTestOrigin(data: try Self.fixture())
         origin.holdLaterRequests()
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let url = try #require(URL(string: "http://127.0.0.1:\(origin.port)/silent.mp4"))
         let (task, box) = Self.start(engine, .url(url))
@@ -155,7 +155,7 @@ struct CancellableLoadTests {
         let origin = try ProbeHTTPTestOrigin(data: Data("#EXTM3U\n".utf8))
         origin.holdLaterRequests()
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let url = try #require(URL(string: "http://127.0.0.1:\(origin.port)/live/index.m3u8"))
         let reader = HLSLiveIngestReader(playlistURL: url)
@@ -177,7 +177,7 @@ struct CancellableLoadTests {
         let origin = try ProbeHTTPTestOrigin(data: Data("#EXTM3U\n".utf8))
         origin.holdLaterRequests()
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let url = try #require(URL(string: "http://127.0.0.1:\(origin.port)/live/index.m3u8"))
         var options = LoadOptions(isLive: true)
@@ -195,7 +195,7 @@ struct CancellableLoadTests {
 
     @Test("A load issued after a cancelled one plays normally")
     func loadAfterCancelledLoad() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let reader = ParkedReader()
         let (task, box) = Self.start(engine, .custom(reader, formatHint: "mpegts"))
@@ -214,7 +214,7 @@ struct CancellableLoadTests {
 
     @Test("Cancelling a load and starting the next in the same turn leaves the next one alone")
     func cancelThenLoadInTheSameTurn() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let reader = ParkedReader()
         let (first, firstBox) = Self.start(engine, .custom(reader, formatHint: "mpegts"))
@@ -233,7 +233,7 @@ struct CancellableLoadTests {
 
     @Test("A cancellation that lands after a newer load took over does not touch it")
     func staleCancellationSparesTheSuccessor() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let stale = AetherEngine.LoadAttempt()
         stale.generation = engine.loadGeneration
@@ -252,7 +252,7 @@ struct CancellableLoadTests {
 
     @Test("A cancellation that lands after the load returned leaves the session playing")
     func lateCancellationSparesTheLoadedSession() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let attempt = AetherEngine.LoadAttempt()
         _ = try await engine.load(source: .custom(DataIOReader(data: try Self.fixture()), formatHint: "mp4"))
@@ -265,7 +265,7 @@ struct CancellableLoadTests {
 
     @Test("A load started on an already cancelled task throws without tearing down the running session")
     func alreadyCancelledTaskLeavesTheRunningSession() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: .custom(DataIOReader(data: try Self.fixture()), formatHint: "mp4"))
         let generation = engine.loadGeneration
@@ -282,7 +282,7 @@ struct CancellableLoadTests {
     }
     @Test("A plain cancel publishes no error on its way to idle")
     func cancelPublishesNoError() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var states: [PlaybackState] = []
         let sub = engine.$state.sink { states.append($0) }
@@ -301,7 +301,7 @@ struct CancellableLoadTests {
 
     @Test("Cancel-then-load keeps the native player the way a newer load would (#15)")
     func cancelKeepsTheNativePlayer() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: .custom(DataIOReader(data: try Self.fixture()), formatHint: "mp4"))
         let host = try #require(engine.nativeHost)
@@ -323,7 +323,7 @@ struct CancellableLoadTests {
 
     @Test("Cancelling a load that follows an engine rebuild ends the rebuild's load and throws (AE#629)")
     func cancelledFollowerEndsTheRebuild() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let hostReader = ParkedReader()
         let (hostLoad, hostBox) = Self.start(engine, .custom(hostReader, formatHint: "mpegts"))
@@ -350,7 +350,7 @@ struct CancellableLoadTests {
     }
     @Test("A reroute's startup continuation does not outlive a load that was cancelled before it began (#361)")
     func cancelledRerouteWithdrawsItsContinuation() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let before = engine.startupGeneration
         let task = Task { @MainActor in
@@ -394,7 +394,7 @@ struct CancellableLoadTests {
     /// detached, which cancelling the rebuild's Task does not reach. Modelled here by that shape.
     @Test("Cancelling a follower ends a retained-reader rebuild that Task cancellation cannot reach (AE#629)")
     func cancelledFollowerEndsARetainedReaderRebuild() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let reader = RetainedReader()
         let (hostLoad, hostBox) = Self.start(engine, .custom(reader, formatHint: "mpegts"))
@@ -428,7 +428,7 @@ struct CancellableLoadTests {
         let origin = try ProbeHTTPTestOrigin(data: Data("#EXTM3U\n".utf8))
         origin.holdLaterRequests()
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let hostReader = ParkedReader()
         let (hostLoad, hostBox) = Self.start(engine, .custom(hostReader, formatHint: "mpegts"))
@@ -507,7 +507,7 @@ struct CancellableLoadTests {
 
     @Test("A custom-source reload a stop() supersedes mid-reopen throws CancellationError and publishes no error")
     func supersededCustomReloadIsACancellation() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let reader = HeadGatedReader(try Self.fixture())
         _ = try await engine.load(source: .custom(reader, formatHint: "mp4"))
@@ -582,7 +582,7 @@ struct CancellableLoadTests {
     /// and `reloadAtCurrentPosition()` returned as if the rebuild had worked.
     @Test("A custom-source reload whose caller cancelled it still reports a reopen that failed")
     func cancelledCallerSeesTheFailedReopen() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let reader = ReopenFailsReader(try Self.fixture())
         _ = try await engine.load(source: .custom(reader, formatHint: "mp4"))
@@ -609,7 +609,7 @@ struct CancellableLoadTests {
     func cancelledCallerAudioSwitchFinishes() async throws {
         let url = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(url: url)
         let audio = try #require(engine.activeAudioTrackIndex)

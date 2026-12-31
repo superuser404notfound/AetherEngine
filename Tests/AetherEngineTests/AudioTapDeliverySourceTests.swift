@@ -4,7 +4,7 @@ import XCTest
 @MainActor
 final class AudioTapDeliverySourceTests: XCTestCase {
     func testNoDeliverySourceWithoutSession() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         XCTAssertFalse(engine.audioTapHasDeliverySource)     // nothing loaded
         let stream = engine.installAudioTap()                // backend .none -> finishes immediately
         XCTAssertFalse(engine.audioTapHasDeliverySource)

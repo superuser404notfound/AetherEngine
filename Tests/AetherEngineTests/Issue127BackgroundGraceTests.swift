@@ -96,7 +96,7 @@ struct Issue127BackgroundGraceTests {
     @Test("isSessionReady starts false and the grace window defaults to 15 s")
     @MainActor
     func engineSurfaceDefaults() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.isSessionReady == false)
         #expect(engine.backgroundTeardownGraceSeconds == 15)
     }

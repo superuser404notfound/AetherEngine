@@ -298,7 +298,7 @@ struct SoftwareNowPlayingTests {
 
     @Test("the engine builds no publisher by default")
     func engineDefaultOff() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.ownsSoftwareNowPlaying)
         engine.startSoftwareNowPlaying()
         #expect(engine.nowPlayingController == nil)
@@ -307,7 +307,7 @@ struct SoftwareNowPlayingTests {
 
     @Test("a secondary engine never takes Now-Playing even when opted in")
     func engineSecondaryRole() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.ownsSoftwareNowPlaying = true
         var options = engine.loadedOptions
         options.sharedOutputRole = .secondary
@@ -319,7 +319,7 @@ struct SoftwareNowPlayingTests {
 
     @Test("an opted-in primary engine publishes, and stopping releases it")
     func enginePrimaryOptIn() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.ownsSoftwareNowPlaying = true
         engine.nowPlayingArbiter = NowPlayingArbiter()
         engine.makeNowPlayingSink = { _, _ in RecordingSink() }

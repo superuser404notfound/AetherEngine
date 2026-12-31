@@ -34,7 +34,7 @@ struct SoftwareHostWakeRestoreTests {
     @Test("a paused session torn down for the background comes back paused, with Now-Playing and the remote")
     func restoreAfterBackgroundTeardown() async throws {
         let file = try await Self.fixture.value
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         engine.ownsSoftwareNowPlaying = true
@@ -93,7 +93,7 @@ struct SoftwareHostWakeRestoreTests {
     @Test("a software host built while the app is in the background starts out knowing it is off screen")
     func hostBuiltInBackgroundKnowsItIsOffScreen() async throws {
         let file = try await Self.fixture.value
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         engine.noteDidEnterBackground()

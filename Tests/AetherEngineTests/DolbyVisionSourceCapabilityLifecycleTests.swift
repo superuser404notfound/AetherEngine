@@ -12,7 +12,7 @@ struct DolbyVisionSourceCapabilityLifecycleTests {
     }
 
     @Test func stopClearsPriorCapabilities() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         seedPriorDV(engine)
         engine.stop()
         #expect(engine.sourceDVBLCompatID == nil)
@@ -20,7 +20,7 @@ struct DolbyVisionSourceCapabilityLifecycleTests {
     }
 
     @Test func nonDVLoadDoesNotInheritPriorCapabilities() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(autoplay: false)
         options.preferredDecodePath = .software
@@ -41,7 +41,7 @@ struct DolbyVisionSourceCapabilityLifecycleTests {
     }
 
     @Test func profileSinkReadsCurrentCapabilities() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(autoplay: false)
         options.preferredDecodePath = .software
@@ -62,7 +62,7 @@ struct DolbyVisionSourceCapabilityLifecycleTests {
     }
 
     @Test func pendingAndCancelledLoadClearPriorCapabilities() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         seedPriorDV(engine)
         let reader = CancellableLoadTests.ParkedReader()

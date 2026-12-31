@@ -77,7 +77,7 @@ struct RefusedHDRMasterEscalationTests {
 
     @MainActor
     private static func engineWithSession() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("refused-hdr-\(UUID().uuidString).mkv")
         return engine

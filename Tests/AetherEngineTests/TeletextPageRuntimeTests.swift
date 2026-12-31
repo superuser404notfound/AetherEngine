@@ -32,7 +32,7 @@ struct TeletextPageRuntimeTests {
 
     @Test("the page lands in the load options, so an internal reopen replays it")
     func pageSurvivesReopen() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.teletextPage == nil)
         engine.setTeletextPage(150)
         #expect(engine.teletextPage == 150)
@@ -43,7 +43,7 @@ struct TeletextPageRuntimeTests {
 
     @Test("a teletext channel loses its decoder and cursor, so the next tick re-decodes the window")
     func teletextChannelIsRebuilt() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.subtitleTracks = [track(id: 3, codec: "libzvbi_teletextdec")]
         engine.subtitleDrainTargets[.primary] = 3
         engine.subtitleDrainCursors[.primary] = cursor(at: 120)
@@ -57,7 +57,7 @@ struct TeletextPageRuntimeTests {
 
     @Test("a channel showing another codec keeps its cursor and its cues")
     func otherCodecIsLeftAlone() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.subtitleTracks = [track(id: 4, codec: "pgssub")]
         engine.subtitleDrainTargets[.primary] = 4
         engine.subtitleDrainCursors[.primary] = cursor(at: 120)
@@ -71,7 +71,7 @@ struct TeletextPageRuntimeTests {
 
     @Test("with both channels active, only the teletext one is re-decoded")
     func onlyTheTeletextChannel() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.subtitleTracks = [track(id: 3, codec: "dvb_teletext"), track(id: 4, codec: "subrip")]
         engine.subtitleDrainTargets[.primary] = 3
         engine.subtitleDrainTargets[.secondary] = 4
@@ -88,7 +88,7 @@ struct TeletextPageRuntimeTests {
 
     @Test("setting the page already in force changes nothing")
     func idempotent() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setTeletextPage(150)
         engine.subtitleTracks = [track(id: 3, codec: "dvb_teletext")]
         engine.subtitleDrainTargets[.primary] = 3

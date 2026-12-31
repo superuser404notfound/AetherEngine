@@ -10,7 +10,7 @@ import Foundation
 struct NativeReaderDeferralTests {
 
     private func prepared() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.nativeSubtitleTrackTable = [.init(sourceStreamIndex: 3, language: "de")]
         engine.nativeSubtitleReaderParams = (url: URL(string: "https://s/x.mkv")!,
                                              stores: [NativeSubtitleCueStore()])

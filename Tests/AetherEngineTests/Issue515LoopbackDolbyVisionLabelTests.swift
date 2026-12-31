@@ -134,7 +134,7 @@ struct Issue515LoopbackDolbyVisionLabelTests {
     @Test("Sodalite#268: the label ends at Dolby Vision whichever of the two arrives first", arguments: [true, false])
     @MainActor
     func bothOrdersEndAtDolbyVision(payloadFirst: Bool) throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.sourceVideoFormat = .dolbyVision
         engine.videoFormat = .hdr10
 

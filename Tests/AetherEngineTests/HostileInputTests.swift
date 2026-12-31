@@ -187,7 +187,7 @@ struct HostileInputTests {
     @MainActor
     @Test("SUB-207: a subtitle index outside Int32 is ignored on both channels and arms no drain target")
     func subtitleIndexOutsideInt32() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://s/movie.mkv")!
         for index in [Int(Int32.min) - 1, Int(Int32.max) + 1, -5] {
             engine.selectSubtitleTrack(index: index)

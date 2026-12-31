@@ -628,7 +628,7 @@ struct HLSLiveIngestSessionConfigTests {
         origin.serve("/a1.ts", audioSeg, contentType: "video/mp2t")
         origin.serve("/a2.ts", audioSeg, contentType: "video/mp2t")
 
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let masterURL = try #require(URL(string: "\(origin.baseURL)/master.m3u8"))
         let reader = HLSLiveIngestReader(playlistURL: masterURL)
@@ -682,7 +682,7 @@ struct HLSLiveIngestSessionConfigTests {
         origin.serve("/v1.ts", seg, contentType: "video/mp2t")
         origin.serve("/a1.ts", seg, contentType: "video/mp2t")
 
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let masterURL = try #require(URL(string: "\(origin.baseURL)/master.m3u8"))
         let reader = HLSLiveIngestReader(playlistURL: masterURL)

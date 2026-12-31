@@ -82,7 +82,7 @@ struct PreloadNextEndOfItemTests {
 
     private func session(_ url: URL, software: Bool = true, autoplay: Bool = false,
                          declaredDuration: Double? = nil) async throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.audioOnly = true
         options.autoplay = autoplay

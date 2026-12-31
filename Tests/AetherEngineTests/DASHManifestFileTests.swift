@@ -237,7 +237,7 @@ struct DASHManifestFilePlaybackTests {
         let file = try DASHManifestFile.write(
             DASHManifestFile.manifest(base: origin.baseURL, videoURL: "native-v.mp4", nativeVideo: true))
         defer { DASHManifestFile.remove(file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.volume = 0
         var options = LoadOptions()

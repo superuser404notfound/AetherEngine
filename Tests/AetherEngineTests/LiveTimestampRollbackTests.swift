@@ -7,7 +7,7 @@ struct LiveTimestampRollbackTests {
     @MainActor
     @Test("a source PTS rollback cannot move the DVR rail or seek beyond the item edge")
     func rollbackKeepsSessionAxis() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.isLive = true
         engine.videoRoute = .loopback
         engine.liveDisplayShiftSeconds = 67_310.539

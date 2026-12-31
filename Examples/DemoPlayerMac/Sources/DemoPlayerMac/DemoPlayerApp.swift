@@ -25,13 +25,7 @@ struct DemoPlayerApp: App {
     /// designed to be a long-lived instance: every dropped file calls
     /// `load(url:)` against this same engine instead of building a
     /// fresh audio session + display-criteria controller each time.
-    let engine: AetherEngine = {
-        do {
-            return try AetherEngine()
-        } catch {
-            fatalError("AetherEngine init failed: \(error)")
-        }
-    }()
+    let engine = AetherEngine()
 
     var body: some Scene {
         Window("AetherEngine Demo", id: "main") {

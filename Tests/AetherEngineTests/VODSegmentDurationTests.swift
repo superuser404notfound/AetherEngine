@@ -229,7 +229,7 @@ struct VODSegmentDurationTests {
     func optionReachesTheSession() async throws {
         let url = try fixture(OneSecondGOPFixture.data)
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         try await engine.load(url: url, options: LoadOptions(
             sourceTailPrefetchBytes: 512 * 1024, vodSegmentDuration: 1, vodStartsPromptly: true, autoplay: false))

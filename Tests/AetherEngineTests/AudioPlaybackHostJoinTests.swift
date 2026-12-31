@@ -471,7 +471,7 @@ struct AudioPlaybackHostJoinTests {
 
     private func engineSession(_ url: URL, autoplay: Bool, headers: [String: String] = [:]) async throws
         -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.audioOnly = true
         options.autoplay = autoplay

@@ -149,7 +149,7 @@ struct LiveRequestHeaderTests {
     @Test("without a session the call installs nothing")
     @MainActor
     func noSessionInstallsNothing() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.updateRequestHeaders(["Authorization": "Bearer x"]) == .noActiveSession)
         #expect(engine.loadedOptions.httpHeaders.isEmpty)
     }

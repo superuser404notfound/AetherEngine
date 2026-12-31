@@ -38,7 +38,7 @@ struct SharedOutputEngineWiringTests {
 
     @Test("an engine's log tag is the host's")
     func logTagIsHostSet() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.logTag = "tile2"
         #expect(engine.logTag == "tile2")
     }

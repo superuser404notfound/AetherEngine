@@ -30,13 +30,7 @@ private func backgroundAudioTest(url: URL, fgSeconds: Double, bgSeconds: Double,
         AetherEngine.setForceSoftwarePathForTesting(true)
         EngineLog.handler = { print($0) }
     }
-    let engine: AetherEngine
-    do {
-        engine = try AetherEngine()
-    } catch {
-        print("engine init failed: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
     do {
         try await engine.load(url: url)
     } catch {

@@ -8,7 +8,7 @@ import Testing
 struct Issue1398SessionOptionsTests {
 
     private func loaded(_ options: LoadOptions = LoadOptions(autoplay: false, preferredDecodePath: .software)) async throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let reader = ProbeRecordingReader(data: try #require(TwoAudioTrackFixture.data))
         try await engine.load(source: .custom(reader, formatHint: "matroska"), options: options)
         return engine
@@ -16,7 +16,7 @@ struct Issue1398SessionOptionsTests {
 
     @Test("nothing before a load, the applied options after it, nothing after a stop")
     func lifetime() async throws {
-        #expect(try AetherEngine().sessionOptions == nil)
+        #expect(AetherEngine().sessionOptions == nil)
         let engine = try await loaded()
         let options = try #require(engine.sessionOptions)
         #expect(options.isApplied)

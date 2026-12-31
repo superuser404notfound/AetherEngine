@@ -20,7 +20,7 @@ final class SecondarySubtitleChannelTests: XCTestCase {
 
     @MainActor
     func testSecondaryChannelDefaultsAndIndependentClear() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         XCTAssertEqual(engine.secondarySubtitleCues.count, 0)
         XCTAssertFalse(engine.isSecondarySubtitleActive)
         XCTAssertFalse(engine.isLoadingSecondarySubtitles)
@@ -62,7 +62,7 @@ struct SecondaryBitmapSubtitleTests {
             stream.pointee.codecpar.pointee.codec_type = AVMEDIA_TYPE_SUBTITLE
             stream.pointee.codecpar.pointee.codec_id = AV_CODEC_ID_HDMV_PGS_SUBTITLE
         }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.clearSubtitle(); engine.clearSecondarySubtitle() }
         engine.loadedURL = URL(string: "https://example.invalid/movie.mkv")!
         func drain() async {

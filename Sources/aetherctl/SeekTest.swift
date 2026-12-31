@@ -86,13 +86,7 @@ private func seekTestRun(url: URL, seeks: Int, gapMs: Int, settleSeconds: Double
     print("=== SEEKTEST (issue #35 rapid-seek burst) ===")
     print(EngineLog.redacted("  url=\(url.absoluteString) seeks=\(seeks) gapMs=\(gapMs) settle=\(settleSeconds)s"))
 
-    let engine: AetherEngine
-    do {
-        engine = try AetherEngine()
-    } catch {
-        print("VERDICT: seektest FAIL: engine init error: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
     defer { engine.stop() }
 
     // #38 follow-up: record the seek-lifecycle stream for the whole run. The level signal cannot show

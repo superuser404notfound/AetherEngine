@@ -56,7 +56,7 @@ struct BackgroundScrubPreviewOptionTests {
     @Test func optionReachesLoadAndReplacementSession() async throws {
         let url = try fixture()
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         try await engine.load(url: url, options: LoadOptions(generatesBackgroundScrubPreviews: false, autoplay: false))
         let first = try #require(engine.nativeVideoSession)

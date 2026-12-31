@@ -42,7 +42,7 @@ struct NativeSubtitleReaderReadErrorTests {
     @MainActor
     func wholeProgramReadFailureIsNotCompletion() async throws {
         let data = Self.fixture()
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let store = NativeSubtitleCueStore()
         let outcome = await engine.runNativeSubtitleReaders(
             url: URL(string: "https://s/movie.mkv")!,
@@ -66,7 +66,7 @@ struct NativeSubtitleReaderReadErrorTests {
     @Test("a whole-program read that reaches the real end is an endOfFile that finishes the stores")
     @MainActor
     func wholeProgramEOFFinishes() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let store = NativeSubtitleCueStore()
         let events = (0..<50).map { (ms: 1_000 + $0 * 100, durationMs: 500) }
         let data = MatroskaSubtitleFixture.make(durationMs: 20_000, events: events)

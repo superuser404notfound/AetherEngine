@@ -262,7 +262,7 @@ struct UpscaleRouteDecisionTests {
 
     /// The owed return is dropped once the session moved on, and waits while nothing plays.
     @Test @MainActor func owedNativeReturnClearsOnANewGenerationAndWaitsOtherwise() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.upscaleNativeReturnOwed = engine.loadGeneration &+ 1
         engine.settleOwedUpscaleNativeReturn()
         #expect(engine.upscaleNativeReturnOwed == nil)

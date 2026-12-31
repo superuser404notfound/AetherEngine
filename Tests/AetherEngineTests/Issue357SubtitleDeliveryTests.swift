@@ -137,7 +137,7 @@ struct Issue357SubtitleDeliveryTests {
         // No native session and no software host, so no overlay decoder can be built. Before #357
         // the tick skipped such a channel without a word, which is the same silence a starved
         // delivery produces.
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://s/movie.mkv")!
         engine.softwareSubtitlePacketStore = SubtitlePacketStore()
         engine.subtitleDrainTargets[.primary] = 5
@@ -151,7 +151,7 @@ struct Issue357SubtitleDeliveryTests {
     @MainActor
     @Test("clearing a drain target forgets the channel's outcome, so the next selection starts fresh")
     func clearingTheTargetForgetsTheOutcome() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://s/movie.mkv")!
         engine.softwareSubtitlePacketStore = SubtitlePacketStore()
         engine.subtitleDrainTargets[.primary] = 5

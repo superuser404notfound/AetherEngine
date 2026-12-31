@@ -13,7 +13,7 @@ struct Issue459DolbyVisionLabelDetailTests {
     // proof. `sourceVideoFormat` stays `.dolbyVision`, so the evidence has to survive somewhere else.
     @Test("A Dolby Vision source's HDR10+ layer survives a late panel proof")
     func dolbyVisionSourceKeepsHDR10PlusThroughTheLateProof() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.sourceVideoFormat = .dolbyVision
         engine.videoFormat = .sdr
 
@@ -27,7 +27,7 @@ struct Issue459DolbyVisionLabelDetailTests {
 
     @Test("A Dolby Vision source already labelled HDR10 is upgraded when the payload lands")
     func dolbyVisionSourceClampedToHDR10UpgradesOnDetection() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.sourceVideoFormat = .dolbyVision
         engine.videoFormat = .hdr10
 
@@ -39,7 +39,7 @@ struct Issue459DolbyVisionLabelDetailTests {
     // On a display presenting Dolby Vision the RPU wins; the HDR10+ layer is not what is shown.
     @Test("A Dolby Vision session keeps its label when the source also carries HDR10+")
     func dolbyVisionSessionIgnoresTheHDR10PlusLayer() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.sourceVideoFormat = .dolbyVision
         engine.videoFormat = .sdr
 
@@ -50,7 +50,7 @@ struct Issue459DolbyVisionLabelDetailTests {
 
     @Test("A fresh engine reports no Dolby Vision conversion")
     func noConversionByDefault() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(engine.dolbyVisionConversion == nil)
         #expect(!engine.sourceCarriesHDR10PlusMetadata)
     }

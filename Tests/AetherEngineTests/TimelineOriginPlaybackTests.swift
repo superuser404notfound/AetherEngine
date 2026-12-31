@@ -42,7 +42,7 @@ struct TimelineOriginPlaybackTests {
     func playsOnItemTime() async throws {
         let origin = try Self.origin()
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(url: try #require(URL(string: "\(origin.baseURL)/remux/index.m3u8")),
                                   startPosition: 31, options: Self.options())
@@ -56,7 +56,7 @@ struct TimelineOriginPlaybackTests {
     func seekIntoGapPublishesAndStays() async throws {
         let origin = try Self.origin()
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var reported: [Double] = []
         let subscription = engine.timelineGapSeek.sink { reported.append($0) }
@@ -74,7 +74,7 @@ struct TimelineOriginPlaybackTests {
     func startBelowOriginClamps() async throws {
         let origin = try Self.origin()
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(url: try #require(URL(string: "\(origin.baseURL)/remux/index.m3u8")),
                                   startPosition: 5, options: Self.options())
@@ -86,7 +86,7 @@ struct TimelineOriginPlaybackTests {
     func unissuedJumpIntoGapPublishes() async throws {
         let origin = try Self.origin()
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var reported: [Double] = []
         let subscription = engine.timelineGapSeek.sink { reported.append($0) }
@@ -106,7 +106,7 @@ struct TimelineOriginPlaybackTests {
     func scrubThroughGapReportsOnce() async throws {
         let origin = try Self.origin()
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         // A viewer's drag posts its jumps milliseconds apart. Three awaited seeks on a loaded runner
         // were more than 0.3 s apart, and the first one was reported on its own (2 reports, the first
@@ -136,7 +136,7 @@ struct TimelineOriginPlaybackTests {
     func gapSeekIsARejectedSeekEvent() async throws {
         let origin = try Self.origin()
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var outcomes: [SeekEvent.Outcome] = []
         let subscription = engine.seekEvents.sink { outcomes.append($0.outcome) }
@@ -152,7 +152,7 @@ struct TimelineOriginPlaybackTests {
 
     @Test("a gap seek during load is rejected at once, not stashed for the replay")
     func gapSeekDuringLoadIsRejected() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.setLoadedOptionsForTesting(Self.options())
         engine.state = .loading
@@ -195,7 +195,7 @@ struct TimelineOriginPlaybackTests {
 
             """.utf8), contentType: "application/vnd.apple.mpegurl")
         origin.serve("/ts/seg0.ts", try LongGOPTransportStreamFixture.data(), contentType: "video/mp2t")
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = Self.options()
         options.preferredDecodePath = .software

@@ -36,7 +36,7 @@ struct ClosedCaptionTapA53Tests {
     @Test("Detection surfaces the synthetic track exactly once, even across a repeat and a stray tap",
           .timeLimit(.minutes(3)))
     func onceOnlyNotify() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let tap = ClosedCaptionTap(engine: engine, ccStreamIndex: Int32(AetherEngine.a53ClosedCaptionTrackID))
         engine.closedCaptionTap = tap
 
@@ -64,7 +64,7 @@ struct ClosedCaptionTapA53Tests {
     /// its captions on the new session and held back the new tap's until they caught up.
     @Test("A replaced tap's snapshot is ignored, the current tap's lands from its first one")
     func replacedTapSnapshotIsIgnored() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let current = ClosedCaptionTap(engine: engine, ccStreamIndex: 3)
         let replaced = ClosedCaptionTap(engine: engine, ccStreamIndex: 3)
         engine.closedCaptionTap = current

@@ -8,7 +8,7 @@ import Testing
 struct VODSeekCapabilityTests {
     @Test("A known duration never makes a forward-only source seekable")
     func rejectsForwardOnlySeek() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.state = .playing
         engine.isSessionReady = true
         engine.duration = 493.6
@@ -28,7 +28,7 @@ struct VODSeekCapabilityTests {
 
     @Test("Seekability belongs to this load and clears at stop")
     func capabilityLifecycle() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.duration = 493.6
         engine.isSessionReady = true
@@ -45,7 +45,7 @@ struct VODSeekCapabilityTests {
 
     @Test("without a duration canSeek follows the item's range on the remote HLS route only")
     func canSeekWithoutADuration() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
@@ -72,7 +72,7 @@ struct VODSeekCapabilityTests {
     }
     @Test("A deferred seek drops its optimistic clock when the source proves forward-only")
     func deferredSeekRejectedAfterProbe() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.duration = 493.6
         engine.state = .loading
@@ -94,7 +94,7 @@ struct VODSeekCapabilityTests {
         let watchdog = Task { await Self.reportIfStuck(step, path: path) }
         defer { watchdog.cancel() }
         let origin = try ProbeHTTPTestOrigin(data: TwoAudioTrackFixture.data)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop(); origin.stop() }
         var options = LoadOptions()
         options.preferredDecodePath = path

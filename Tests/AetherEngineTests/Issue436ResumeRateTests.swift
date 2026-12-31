@@ -81,7 +81,7 @@ struct Issue436ResumeRateTests {
 
     @Test("the engine remembers the clamped speed, and never remembers a pause as one")
     func engineRemembersTheRequestedSpeed() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setRate(1.5)
         #expect(engine.desiredRate == 1.5)
 
@@ -96,7 +96,7 @@ struct Issue436ResumeRateTests {
     @Test("what is not a speed changes nothing (AE#1511)", .timeLimit(.minutes(3)),
           arguments: [-1, -.infinity, .infinity, .nan] as [Float])
     func notASpeed(_ rate: Float) throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setRate(1.5)
         let pauses = engine.userPauseCount
         engine.setRate(rate)
@@ -107,7 +107,7 @@ struct Issue436ResumeRateTests {
 
     @Test("a rebuilt host is seeded, not played, and re-clamped to its own ceiling")
     func rebuiltHostIsSeeded() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let stub = StubTransport()
 
         engine.desiredRate = 3.0
@@ -126,7 +126,7 @@ struct Issue436ResumeRateTests {
 
     @Test("a reused host does not carry the previous item's speed into the next one")
     func reusedHostIsResetForANewItem() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         host.setRate(1.5)
         #expect(host.avPlayer.defaultRate == 1.5)
@@ -141,7 +141,7 @@ struct Issue436ResumeRateTests {
 
     @Test("a speed set while paused is kept for the resume and does not start playback")
     func speedWhilePausedStaysPaused() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
         engine.state = .paused
@@ -162,7 +162,7 @@ struct Issue436ResumeRateTests {
 
     @Test("AE#1187: a speed set on a paused mount before readiness does not start playback")
     func speedOnPausedMountBeforeReadinessStaysPaused() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
         var options = LoadOptions()
@@ -182,7 +182,7 @@ struct Issue436ResumeRateTests {
 
     @Test("AE#1187: a speed set while an autostarting load is still loading reaches the transport")
     func speedOnAutostartingLoadReRates() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
         engine.setLoadedOptionsForTesting(LoadOptions())
@@ -199,7 +199,7 @@ struct Issue436ResumeRateTests {
 
     @Test("AE#1187: a speed set while a rebuild of a paused session is loading does not start it")
     func speedDuringPausedRebuildStaysPaused() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
         // Mounted playing, paused since, and now in an audio switch: that rebuild raises `.loading`
@@ -217,7 +217,7 @@ struct Issue436ResumeRateTests {
 
     @Test("AE#1187: a speed set while a rebuild of a playing session is loading reaches the transport")
     func speedDuringPlayingRebuildOfPausedMountReRates() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
         // Mounted paused, playing since: the mount flag still says paused, the rebuild says playing.
@@ -235,7 +235,7 @@ struct Issue436ResumeRateTests {
 
     @Test("AE#1187: a speed set while a playing paused mount waits after a seek reaches the transport")
     func speedWhileNativeWaitsAfterSeekReRates() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
         var options = LoadOptions()
@@ -290,7 +290,7 @@ struct Issue436ResumeRateTests {
 
     @Test("AE#1190: a speed set during a paused scrub does not start the item")
     func speedDuringPausedSeekStaysPaused() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
         engine.setLoadedOptionsForTesting(LoadOptions())
@@ -307,7 +307,7 @@ struct Issue436ResumeRateTests {
 
     @Test("AE#1190: a speed set during a scrub of a playing item reaches the transport")
     func speedDuringPlayingSeekReRates() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
         engine.setLoadedOptionsForTesting(LoadOptions())
@@ -321,7 +321,7 @@ struct Issue436ResumeRateTests {
 
     @Test("AE#1190: the software host's seek intent decides, not its parked loop flag")
     func softwareSeekAnswersFromTheStash() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = SoftwarePlaybackHost()
         engine.softwareHost = host
         engine.state = .seeking
@@ -334,7 +334,7 @@ struct Issue436ResumeRateTests {
 
     @Test("AE#1190: the audio host's paused seek seeds the speed and stays paused")
     func audioHostSeekAnswersFromTheStash() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = AudioPlaybackHost()
         engine.audioHost = host
         engine.state = .seeking
@@ -346,7 +346,7 @@ struct Issue436ResumeRateTests {
 
     @Test("AE#1190: a paused audio AVPlayer seek seeds the speed without publishing it as playing")
     func audioAVPlayerSeekStaysPaused() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = AudioAVPlayerHost()
         engine.audioAVPlayerHost = host
         engine.audioAVPlayerActive = true
@@ -360,7 +360,7 @@ struct Issue436ResumeRateTests {
 
     @Test("AE#1190: a pause during an autoplay load that returned before readiness holds the speed")
     func speedAfterPauseDuringAutoplayMountStaysPaused() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
         // Autoplay mount: the load played the host and returned while AVPlayer was not ready yet,
@@ -378,7 +378,7 @@ struct Issue436ResumeRateTests {
 
     @Test("a speed set while playing still re-rates the transport")
     func speedWhilePlayingReRates() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
         engine.state = .playing

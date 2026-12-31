@@ -15,7 +15,7 @@ struct PreloadNextPreparationTests {
     }
 
     private func audioSession(_ url: URL, software: Bool = true, autoplay: Bool = false) async throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.audioOnly = true
         options.autoplay = autoplay
@@ -135,7 +135,7 @@ struct PreloadNextPreparationTests {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("preload-eac3-\(UUID().uuidString).mp4")
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         // The policy rules as on tvOS over HDMI. The factory asks the real route, so the playing track
         // still decodes on the Mac, and only the preload's own ruling can make the item a fallback.
         engine.bitstreamRouteIsHDMIForTesting = true
@@ -160,7 +160,7 @@ struct PreloadNextPreparationTests {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("preload-drift-\(UUID().uuidString).mp4")
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.bitstreamRouteIsHDMIForTesting = hdmiAtLoad
         var options = LoadOptions()
         options.audioOnly = true

@@ -185,7 +185,7 @@ struct BackgroundDecisionEngineTests {
 
     @Test("a pause the player takes itself in the background gets the decision (audit LIF-202)")
     func playerSidePause() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let log = Self.observe(engine)
         engine.state = .playing
@@ -199,7 +199,7 @@ struct BackgroundDecisionEngineTests {
 
     @Test("a PiP window closing in the background over a paused session arms the grace window (AE#1372)")
     func pictureInPictureClosedAfterThePause() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let log = Self.observe(engine)
         engine.state = .playing
@@ -217,7 +217,7 @@ struct BackgroundDecisionEngineTests {
 
     @Test("a session still playing when its PiP window closes in the background keeps its pipeline (AE#1372)")
     func pictureInPictureClosedWhilePlaying() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let log = Self.observe(engine)
         engine.state = .playing
@@ -231,7 +231,7 @@ struct BackgroundDecisionEngineTests {
 
     @Test("a PiP window closing in the foreground asks for nothing (AE#1372)")
     func pictureInPictureClosedInForeground() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let log = Self.observe(engine)
         engine.state = .paused
@@ -243,7 +243,7 @@ struct BackgroundDecisionEngineTests {
 
     @Test("pause() during a load leaves the load alone and is decided when it returns (audit LIF-201)")
     func pauseDuringLoadIsOwed() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let log = Self.observe(engine)
         engine.noteDidEnterBackground()
@@ -269,7 +269,7 @@ struct BackgroundDecisionEngineTests {
 
     @Test("a load that starts in the background owes the decision at its exit (audit LIF-201)")
     func loadInBackgroundOwesTheDecision() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let log = Self.observe(engine)
         engine.noteDidEnterBackground()
@@ -280,7 +280,7 @@ struct BackgroundDecisionEngineTests {
 
     @Test("the engine's own teardown pause does not ask for a second teardown")
     func teardownPauseIsNotDecidedAgain() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(
             source: .custom(DataIOReader(data: try ProbeTestFixtures.hdr10Plus()), formatHint: "mp4"))
@@ -296,7 +296,7 @@ struct BackgroundDecisionEngineTests {
 
     @Test("a call that pauses a playing session in the background arms the grace window, not an open hold (review R-P5-1)")
     func interruptionPauseArmsTheGraceWindow() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let log = Self.observe(engine)
         engine.state = .playing

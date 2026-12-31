@@ -317,7 +317,7 @@ struct VODResumeSnapTests {
     func loadWithinLimitSnaps() async throws {
         let url = try fixture(ScrubLadderFixture.data)
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
 
         try await engine.load(
@@ -339,7 +339,7 @@ struct VODResumeSnapTests {
     func loadOutsideLimitStaysExact() async throws {
         let url = try fixture(ScrubLadderFixture.data)
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
 
         try await engine.load(
@@ -359,7 +359,7 @@ struct VODResumeSnapTests {
     func reloadApplyingResumeSnapBackIsLoadDecided() async throws {
         let url = try fixture(ScrubLadderFixture.data)
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
 
         try await engine.load(
@@ -383,7 +383,7 @@ struct VODResumeSnapTests {
     func rebuildNeverSnaps() async throws {
         let url = try fixture(ScrubLadderFixture.data)
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
 
         try await engine.load(
@@ -411,7 +411,7 @@ struct VODResumeSnapTests {
     func rebuildAfterSnapToSegZeroStaysAtZero() async throws {
         let url = try fixture(ScrubLadderFixture.data)
         defer { try? FileManager.default.removeItem(at: url) }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
 
         try await engine.load(

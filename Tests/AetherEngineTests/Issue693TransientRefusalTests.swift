@@ -99,7 +99,7 @@ struct Issue693TransientRefusalTests {
     @MainActor
     @Test("isSequentialOrigin does not outlive the session it described")
     func sequentialFlagClearsOnStop() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.isSequentialOrigin)
         engine.isSequentialOrigin = true
         engine.stop()

@@ -81,7 +81,7 @@ struct SessionSharesSourceBytesOnlyWhenAskedTests {
     @Test("makeSourceByteStoreIfShared keeps a live store across a session-preserving reload and replaces it on a new load")
     @MainActor
     func keepExistingAcrossReload() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.sharesSourceBytes = true
         engine.makeSourceByteStoreIfShared(url: vod, options: options)
@@ -103,7 +103,7 @@ struct SessionSharesSourceBytesOnlyWhenAskedTests {
         let origin = try #require(KeepAliveRangeOrigin(data: ScrubLadderFixture.data, contentType: "video/mp4"))
         defer { origin.stop() }
         let url = try #require(URL(string: "http://127.0.0.1:\(origin.port)/movie.mp4"))
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(autoplay: false)
         options.sharesSourceBytes = true
@@ -126,7 +126,7 @@ struct SessionSharesSourceBytesOnlyWhenAskedTests {
         let origin = try #require(KeepAliveRangeOrigin(data: ScrubLadderFixture.data, contentType: "video/mp4"))
         defer { origin.stop() }
         let url = try #require(URL(string: "http://127.0.0.1:\(origin.port)/movie.mp4"))
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let extractor = engine.makeFrameExtractor(url: url)
         var options = LoadOptions(autoplay: false)
@@ -143,7 +143,7 @@ struct SessionSharesSourceBytesOnlyWhenAskedTests {
     @Test("the lookup answers for the loaded URL and headers only, follows a new load and is empty after the end")
     @MainActor
     func lookupFollowsTheSession() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.sharesSourceBytes = true
         let other = try #require(URL(string: vod.absoluteString + "?copy=1"))
@@ -171,7 +171,7 @@ struct SessionSharesSourceBytesOnlyWhenAskedTests {
         let origin = try #require(KeepAliveRangeOrigin(data: ScrubLadderFixture.data, contentType: "video/mp4"))
         defer { origin.stop() }
         let url = try #require(URL(string: "http://127.0.0.1:\(origin.port)/movie.mp4"))
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let extractor = engine.makeFrameExtractor(url: url)
         #expect(await extractor.snapshot(at: 0) != nil)
@@ -192,7 +192,7 @@ struct SessionSharesSourceBytesOnlyWhenAskedTests {
         let origin = try #require(KeepAliveRangeOrigin(data: ScrubLadderFixture.data, contentType: "video/mp4"))
         defer { origin.stop() }
         let url = try #require(URL(string: "http://127.0.0.1:\(origin.port)/movie.mp4"))
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions(autoplay: false)
         options.sharesSourceBytes = true
@@ -207,7 +207,7 @@ struct SessionSharesSourceBytesOnlyWhenAskedTests {
     @Test("a validator mismatch stays disabled through reload, including the one-request restriction")
     @MainActor
     func disabledAcrossReload() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.endSourceByteStore() }
         var options = LoadOptions()
         options.sharesSourceBytes = true

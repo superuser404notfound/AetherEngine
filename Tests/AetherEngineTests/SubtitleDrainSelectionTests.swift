@@ -10,7 +10,7 @@ import Foundation
 struct SubtitleDrainSelectionTests {
 
     private func makeLoadedEngine() throws -> AetherEngine {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://s/movie.mkv")!
         return engine
     }

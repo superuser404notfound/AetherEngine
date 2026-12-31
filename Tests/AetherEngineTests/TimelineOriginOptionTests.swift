@@ -31,7 +31,7 @@ struct TimelineOriginOptionTests {
         var options = LoadOptions()
         options.timelineOrigin = 10
         options.nativeRemoteHLS = false
-        let engine = try! AetherEngine()
+        let engine = AetherEngine()
         await #expect(throws: AetherEngineError.self) {
             try await engine.load(url: URL(fileURLWithPath: "/nonexistent/timeline-origin.m3u8"), options: options)
         }
@@ -87,7 +87,7 @@ struct TimelineOriginOptionTests {
     @Test("seek(to:) on a growing remote playlist aims at the listed end, not past it and not at 0", .timeLimit(.minutes(3)))
     @MainActor
     func seekUsesTheListedEnd() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.videoRoute = .remoteBypass
         engine.nativeSeekableEndReading = { 60 }
@@ -107,7 +107,7 @@ struct TimelineOriginOptionTests {
         // AVPlayer with 8 s listed in 2 s segments: seekable to 2 s, 6 s of hold-back.
         #expect(NativeAVPlayerHost.listedEnd(seekableEnd: 2, holdBack: 6) == 8)
         #expect(NativeAVPlayerHost.listedEnd(seekableEnd: 0, holdBack: 6) == 0)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.videoRoute = .remoteBypass
         engine.nativeSeekableEndReading = { 2 }
@@ -130,7 +130,7 @@ struct TimelineOriginOptionTests {
     @Test("a seek stashed while a growing playlist loads is bounded when it is replayed", .timeLimit(.minutes(3)))
     @MainActor
     func stashedSeekIsBoundedToo() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         engine.videoRoute = .remoteBypass
         engine.nativeSeekableEndReading = { 2 }

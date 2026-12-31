@@ -112,14 +112,14 @@ struct LiveAudioSwitchWithoutRingTests {
         if case .unavailable = await host.switchLiveAudioInPlace(to: 1) {} else {
             Issue.record("an idle host must refuse the in-place switch")
         }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.switchesAudioInPlace, "nothing loaded")
     }
 
     @MainActor
     @Test("a pick away and straight back while paused still plays", .timeLimit(.minutes(3)))
     func pickAwayAndBackWhilePaused() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let delivered = ProbeTestBox(0)
         defer { engine.stop() }
         engine.softwareHostLoadedForTesting = { host in
@@ -154,7 +154,7 @@ struct LiveAudioSwitchWithoutRingTests {
     @MainActor
     @Test("a pick during playback switches the running session and starts the track at the clock", .timeLimit(.minutes(3)))
     func pickSwitchesTheRunningSession() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let delivered = ProbeTestBox(0)
         defer { engine.stop() }
         engine.softwareHostLoadedForTesting = { host in

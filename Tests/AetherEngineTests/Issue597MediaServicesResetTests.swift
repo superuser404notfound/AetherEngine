@@ -36,7 +36,7 @@ struct Issue597MediaServicesResetTests {
     @Test("a rebuild waits from the lost notification to the reset", .timeLimit(.minutes(3)))
     @MainActor
     func rebuildWaitsForTheReset() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.noteMediaServicesReset(lost: true)
         let generation = engine.loadGeneration
         var started = false
@@ -59,7 +59,7 @@ struct Issue597MediaServicesResetTests {
     @Test("a rebuild goes ahead when the reset never comes", .timeLimit(.minutes(3)))
     @MainActor
     func rebuildGivesUpWaiting() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.noteMediaServicesReset(lost: true)
         #expect(await engine.waitForMediaServices(generation: engine.loadGeneration, cap: .milliseconds(100)))
         #expect(!engine.mediaServicesAreDown, "the next rebuild would wait the whole cap again")
@@ -68,7 +68,7 @@ struct Issue597MediaServicesResetTests {
     @Test("a stop during the wait drops the rebuild", .timeLimit(.minutes(3)))
     @MainActor
     func stopDuringTheWaitDropsTheRebuild() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.noteMediaServicesReset(lost: true)
         let generation = engine.loadGeneration
         var started = false
@@ -89,7 +89,7 @@ struct Issue597MediaServicesResetTests {
                                       options: .ignoreUnknownCharacters))
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("ms-down-\(UUID().uuidString).mp4")
         try bytes.write(to: file)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.bitstreamRouteIsHDMIForTesting = true
         var options = LoadOptions()
         options.audioOnly = true
@@ -143,7 +143,7 @@ struct Issue597MediaServicesResetTests {
     @Test("the load that consumes a reset drops the audio-only player too")
     @MainActor
     func resetDropsTheAudioOnlyPlayer() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.audioAVPlayerHost = AudioAVPlayerHost()
         engine.noteMediaServicesReset(lost: false)
 
@@ -158,7 +158,7 @@ struct Issue597MediaServicesResetTests {
     @Test("a reset drops the Atmos output activator with its invalidated player")
     @MainActor
     func resetDropsTheAtmosOutputActivator() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.atmosOutputActivator = AtmosOutputActivator()
 
         engine.noteMediaServicesReset(lost: false)
@@ -173,7 +173,7 @@ struct Issue597MediaServicesResetTests {
           .timeLimit(.minutes(3)))
     @MainActor
     func customRebuildConsumesTheReset() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(
             source: .custom(DataIOReader(data: try ProbeTestFixtures.hdr10Plus()), formatHint: "mp4"))
@@ -193,7 +193,7 @@ struct Issue597MediaServicesResetTests {
           .timeLimit(.minutes(3)))
     @MainActor
     func customRebuildKeepsTheHostWithoutAReset() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(
             source: .custom(DataIOReader(data: try ProbeTestFixtures.hdr10Plus()), formatHint: "mp4"))
@@ -207,7 +207,7 @@ struct Issue597MediaServicesResetTests {
     @Test("without a reset the audio-only player survives a load, as its Now Playing session must")
     @MainActor
     func audioOnlyPlayerSurvivesWithoutAReset() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = AudioAVPlayerHost()
         engine.audioAVPlayerHost = host
 

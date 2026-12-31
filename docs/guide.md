@@ -23,7 +23,7 @@ import AetherEngine
 import SwiftUI
 
 struct PlayerScreen: View {
-    let player: AetherEngine   // one engine for the app's lifetime: `try AetherEngine()`
+    let player: AetherEngine   // one engine for the app's lifetime: `AetherEngine()`
     let videoURL: URL
 
     var body: some View {

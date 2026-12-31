@@ -29,7 +29,7 @@ struct Issue357BackgroundTeardownSelectionTests {
 
     @Test("foreground restore is owed only after video teardown")
     func restoreRequiresTeardown() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(!engine.needsForegroundVideoRestore)
         backgroundTeardown(engine)
         #expect(engine.needsForegroundVideoRestore)
@@ -39,7 +39,7 @@ struct Issue357BackgroundTeardownSelectionTests {
 
     @Test("the selection stopInternal wipes is still there for the reload that follows minutes later")
     func teardownHandsSelectionToReload() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let track = engine.addExternalSubtitleTrack(makeTrack("picked"))
         engine.selectSubtitleTrack(index: track.id)
         engine.activeAudioTrackIndex = 2
@@ -61,7 +61,7 @@ struct Issue357BackgroundTeardownSelectionTests {
 
     @Test("restoring the carried selection re-arms the drain target, which is what went silent")
     func restoredSelectionRearmsTheDrain() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(fileURLWithPath: "/tmp/pgs.mkv")
         engine.selectSubtitleTrack(index: 3)
         #expect(engine.subtitleDrainTargets[.primary] == 3)
@@ -79,7 +79,7 @@ struct Issue357BackgroundTeardownSelectionTests {
 
     @Test("a secondary channel and a native rendition ordinal ride along")
     func secondaryAndOrdinalRideAlong() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.nativeSubtitleTrackTable = [
             AetherEngine.NativeSubtitleTrackEntry(sourceStreamIndex: 3, externalID: nil, language: "en", isForced: false),
         ]
@@ -101,7 +101,7 @@ struct Issue357BackgroundTeardownSelectionTests {
     /// already wiped and used to replace the good snapshot with it.
     @Test("a second teardown before the reload keeps the selection the first one parked")
     func secondTeardownKeepsParkedSelection() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let track = engine.addExternalSubtitleTrack(makeTrack("picked"))
         engine.selectSubtitleTrack(index: track.id)
         engine.activeAudioTrackIndex = 2
@@ -119,7 +119,7 @@ struct Issue357BackgroundTeardownSelectionTests {
 
     @Test("a pick made after the teardown is newer intent and wins over the snapshot")
     func newerIntentWins() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let old = engine.addExternalSubtitleTrack(makeTrack("old"))
         engine.selectSubtitleTrack(index: old.id)
         backgroundTeardown(engine)
@@ -135,7 +135,7 @@ struct Issue357BackgroundTeardownSelectionTests {
 
     @Test("the live registry stays authoritative, so a track added after the teardown survives")
     func registryComesFromTheLiveSession() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let before = engine.addExternalSubtitleTrack(makeTrack("before"))
         engine.selectSubtitleTrack(index: before.id)
         backgroundTeardown(engine)
@@ -148,7 +148,7 @@ struct Issue357BackgroundTeardownSelectionTests {
 
     @Test("the snapshot is consumed once; a second reload does not resurrect a dead selection")
     func consumedOnce() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let track = engine.addExternalSubtitleTrack(makeTrack("once"))
         engine.selectSubtitleTrack(index: track.id)
         backgroundTeardown(engine)
@@ -160,7 +160,7 @@ struct Issue357BackgroundTeardownSelectionTests {
 
     @Test("stop() drops the snapshot: a host leaving playback is not a reload")
     func stopDropsTheSnapshot() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let track = engine.addExternalSubtitleTrack(makeTrack("gone"))
         engine.selectSubtitleTrack(index: track.id)
         engine.playbackBackend = .software
@@ -179,7 +179,7 @@ struct Issue357BackgroundTeardownSelectionTests {
 
     @Test("the teardown keeps the host, and the load on the way back keeps it too (Sodalite#149)")
     func reloadAfterBackgroundTeardownKeepsTheNativeHost() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.nativeHost = NativeAVPlayerHost()
         engine.playbackBackend = .native
         let surface = AetherPlayerView(frame: .zero)
@@ -220,7 +220,7 @@ struct Issue357BackgroundTeardownSelectionTests {
 
     @Test("no teardown snapshot: the reload reads the live session, unchanged from before #357")
     func liveSessionPathUnchanged() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let track = engine.addExternalSubtitleTrack(makeTrack("live"))
         engine.selectSubtitleTrack(index: track.id)
         engine.activeAudioTrackIndex = 4

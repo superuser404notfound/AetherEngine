@@ -16,7 +16,7 @@ struct EmbeddedClosedCaptionPreferenceTests {
     }
 
     private func makeTap(_ preference: EmbeddedClosedCaptionPreference) throws -> (AetherEngine, ClosedCaptionTap) {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let tap = ClosedCaptionTap(engine: engine, ccStreamIndex: Self.mainID, preference: preference)
         engine.closedCaptionTap = tap
         return (engine, tap)
@@ -389,7 +389,7 @@ struct EmbeddedClosedCaptionPreferenceTests {
         for (preference, kept) in [(EmbeddedClosedCaptionPreference.both, [Int(Self.mainID), base + 1, base + 2]),
                                    (.prefer708, [Int(Self.mainID), base + 2]),
                                    (.prefer608, [Int(Self.mainID)])] {
-            let engine = try AetherEngine()
+            let engine = AetherEngine()
             engine.subtitleTracks = carried
             engine.resetClosedCaptionStateForSessionStart(preference: preference)
             #expect(engine.subtitleTracks.map(\.id) == kept)
@@ -399,7 +399,7 @@ struct EmbeddedClosedCaptionPreferenceTests {
     @Test("A session start under prefer708 lists the main track where service 1 had its own")
     func sessionStartMovesServiceOneToTheMainTrack() throws {
         let base = AetherEngine.cea708ClosedCaptionTrackIDBase
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         // A stream without 608, played under `.both`: the main track was never listed.
         engine.subtitleTracks = [base + 1, base + 2].map {
             TrackInfo(id: $0, name: "CC", codec: "eia_708", language: nil, isDefault: false)
@@ -542,7 +542,7 @@ struct EmbeddedClosedCaptionPreferenceTests {
     @Test("A reload under prefer608 turns subtitles off when the selected service has no 608 copy")
     func reselectingAfterReloadClearsAnUnfedService() throws {
         let base = AetherEngine.cea708ClosedCaptionTrackIDBase
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(fileURLWithPath: "/synthetic.ts")
         engine.subtitleTracks = [TrackInfo(id: base + 2, name: "CC", codec: "eia_708", language: nil, isDefault: false)]
         engine.selectSubtitleTrack(index: base + 2, startAt: 0)
@@ -556,7 +556,7 @@ struct EmbeddedClosedCaptionPreferenceTests {
 
     @Test("Synthetic caption tracks are never taken for a demuxable caption stream")
     func syntheticTracksAreNotDemuxable() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let base = AetherEngine.cea708ClosedCaptionTrackIDBase
         engine.subtitleTracks = [
             TrackInfo(id: base + 1, name: "CC", codec: "eia_708", language: nil, isDefault: false),

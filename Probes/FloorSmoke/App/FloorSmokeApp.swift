@@ -29,8 +29,7 @@ struct SmokeView: View {
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard !clips.isEmpty else { return finish(false, "no clips in \(docs.path)") }
 
-        let player: AetherEngine
-        do { player = try AetherEngine() } catch { return finish(false, "engine init: \(error)") }
+        let player = AetherEngine()
         engine = player
 
         var passed = true

@@ -204,7 +204,7 @@ struct HDR10PlusStripTests {
     @Test("A hdr10PlusHandling correction forgets the HDR10+ the outgoing session saw")
     @MainActor
     func correctionForgetsEvidence() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.sourceCarriesHDR10PlusMetadata = true
         engine.sourceVideoFormat = .hdr10Plus
         engine.routeVideoFormat = .hdr10Plus

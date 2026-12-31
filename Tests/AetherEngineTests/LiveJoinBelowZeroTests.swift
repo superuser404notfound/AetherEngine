@@ -11,7 +11,7 @@ struct LiveJoinBelowZeroTests {
 
     @Test("the session's clock starts below zero and the renderers' clock does not", arguments: [nil, 600.0] as [Double?])
     func renderersStartAboveZero(window: Double?) async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.volume = 0
         defer { engine.stop() }
         let delivered = ProbeTestBox(0)

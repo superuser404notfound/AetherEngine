@@ -18,13 +18,7 @@ func runAudio(url: URL, seconds playSeconds: Double, gainDB: Double? = nil) -> I
 
 @MainActor
 private func audioSmokeTest(url: URL, seconds playSeconds: Double, gainDB: Double?) async -> Int32 {
-    let engine: AetherEngine
-    do {
-        engine = try AetherEngine()
-    } catch {
-        print("engine init failed: \(error.localizedDescription)")
-        return 1
-    }
+    let engine = AetherEngine()
     do {
         try await engine.load(url: url, options: LoadOptions(audioOnly: true, normalizationGainDB: gainDB))
     } catch {

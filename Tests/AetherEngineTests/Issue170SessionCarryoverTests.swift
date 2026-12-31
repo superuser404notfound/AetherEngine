@@ -22,7 +22,7 @@ struct Issue170CarryoverCaptureTests {
     /// Audit SUB-204: a one-shot sidecar on another origin carries its own headers across a rebuild.
     @Test("capture keeps the explicit headers of a one-shot sidecar, primary and secondary")
     func captureKeepsSidecarHeaders() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedSidecarURL = URL(string: "https://subs.example/a.srt")
         engine.loadedSidecarHeaders = ["Authorization": "Bearer x"]
         engine.isSubtitleActive = true
@@ -39,7 +39,7 @@ struct Issue170CarryoverCaptureTests {
 
     @Test("capture preserves mid-session external tracks with exact ids, including removal gaps")
     func captureExternalRegistry() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let first = engine.addExternalSubtitleTrack(makeTrack("one"))
         let second = engine.addExternalSubtitleTrack(makeTrack("two"))
         #expect(first.id == Self.base)
@@ -54,7 +54,7 @@ struct Issue170CarryoverCaptureTests {
 
     @Test("capture records the host's explicit subtitle authority and active pick")
     func captureExplicitSelection() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let track = engine.addExternalSubtitleTrack(makeTrack("mid"))
         engine.selectSubtitleTrack(index: track.id)
 
@@ -65,7 +65,7 @@ struct Issue170CarryoverCaptureTests {
 
     @Test("capture records explicit subtitles-off with no active pick")
     func captureExplicitOff() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.clearSubtitle()
 
         let carryover = engine.captureSubtitleSessionCarryover()
@@ -75,7 +75,7 @@ struct Issue170CarryoverCaptureTests {
 
     @Test("capture flags whether the reapply ordinal maps to the active track (rendering-derived vs host-positional)")
     func captureOrdinalDerivation() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.nativeSubtitleTrackTable = [
             AetherEngine.NativeSubtitleTrackEntry(sourceStreamIndex: 4, externalID: nil, language: "en", isForced: false),
             AetherEngine.NativeSubtitleTrackEntry(sourceStreamIndex: 6, externalID: nil, language: "de", isForced: false),
@@ -104,7 +104,7 @@ struct Issue170CarryoverSeedTests {
 
     @Test("seeding restores registry entries id-exactly, the ordinal counter, and the authority flag")
     func seedRestoresRegistry() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var carryover = SubtitleSessionCarryover()
         carryover.externalTracks = [
             .init(id: Self.base + 1, track: makeTrack("survivor")),
@@ -128,7 +128,7 @@ struct Issue170CarryoverSeedTests {
 
     @Test("an empty carryover seeds nothing and leaves auto-selection authority untouched")
     func emptySeedIsInert() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.applySubtitleSessionCarryoverRegistrations(SubtitleSessionCarryover())
         #expect(engine.externalSubtitleRegistry.isEmpty)
         #expect(engine.subtitleTracks.isEmpty)
@@ -249,7 +249,7 @@ struct Issue170PendingRenderingLatchTests {
 
     @Test("setNativeSubtitleRendering during a session-preserving reload is deferred, not misread as deselect")
     func latchDefersRequest() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.sessionPreservingReloadInFlight = true
         engine.setNativeSubtitleRendering(true)
         #expect(engine.nativeSubtitleReapplyOrdinal == nil)
@@ -261,7 +261,7 @@ struct Issue170PendingRenderingLatchTests {
 
     @Test("outside a reload the request maps immediately (deselect when nothing is active)")
     func normalPathUnaffected() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.setNativeSubtitleSelected(track: 1)
         engine.setNativeSubtitleRendering(true)   // no active track -> deselect, documented contract
         #expect(engine.nativeSubtitleReapplyOrdinal == nil)

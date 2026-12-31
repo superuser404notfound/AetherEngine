@@ -49,7 +49,7 @@ struct LiveDemuxerProbeBudgetTests {
     @Test("playbackOpenProfile selects .playback for VOD, .livePlayback for live, and .liveHLSAudioIngest for audio-only live HLS")
     @MainActor
     func playbackOpenProfileSelectsByLiveAndAudioOnly() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
 
         var vodOptions = LoadOptions()
         vodOptions.isLive = false
@@ -86,7 +86,7 @@ struct LiveDemuxerProbeBudgetTests {
     @Test("playbackOpenProfile honors explicit probesize and maxAnalyzeDuration overrides on live and VOD")
     @MainActor
     func playbackOpenProfileHonorsExplicitOverrides() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
 
         var vodOptions = LoadOptions()
         vodOptions.isLive = false
@@ -175,7 +175,7 @@ struct LiveDemuxerProbeBudgetTests {
         """
         origin.serve("/live.m3u8", Data(playlist.utf8), contentType: "application/vnd.apple.mpegurl")
         let url = try #require(URL(string: "\(origin.baseURL)/live.m3u8"))
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.isLive = true
@@ -348,7 +348,7 @@ struct LiveDemuxerProbeBudgetTests {
         origin.serve("/v1.ts", segmentBytes, contentType: "video/mp2t")
         origin.serve("/a1.ts", fullTS, contentType: "video/mp2t")
 
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         let masterURL = try #require(URL(string: "\(origin.baseURL)/master.m3u8"))
         let reader = HLSLiveIngestReader(playlistURL: masterURL)

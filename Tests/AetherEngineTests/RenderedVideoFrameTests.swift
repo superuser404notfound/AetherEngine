@@ -9,14 +9,14 @@ struct RenderedVideoFrameTests {
 
     @Test("No session has no presented frame")
     func idleEngine() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         #expect(await engine.hasRenderedVideoFrame() == false)
     }
 
     @Test("A retained software host cannot answer for a non-software backend",
           arguments: [PlaybackBackend.none, .audio, .aether, .native])
     func inactiveHost(backend: PlaybackBackend) async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.softwareHost = SoftwarePlaybackHost()
         engine.playbackBackend = backend
         let result = await engine.hasRenderedVideoFrame { _ in
@@ -28,7 +28,7 @@ struct RenderedVideoFrameTests {
 
     @Test("An unavailable metrics read does not turn enqueue readiness into presentation")
     func unavailableMetrics() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.softwareHost = SoftwarePlaybackHost()
         engine.playbackBackend = .software
         engine.hasFirstFrameReadyForDisplay = true
@@ -38,7 +38,7 @@ struct RenderedVideoFrameTests {
     @Test("Only a non-dropped frame is evidence of presentation",
           arguments: [(0, 0, false), (2, 2, false), (2, 1, true), (1, 0, true)])
     func rendererVerdict(total: Int, dropped: Int, expected: Bool) async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = SoftwarePlaybackHost()
         engine.softwareHost = host
         engine.playbackBackend = .software
@@ -52,7 +52,7 @@ struct RenderedVideoFrameTests {
     @Test("A metrics completion cannot outlive its load, host, backend or caller",
           arguments: ["load", "host", "backend", "cancel"])
     func supersededRead(change: String) async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.softwareHost = SoftwarePlaybackHost()
         engine.playbackBackend = .software
         var continuation: CheckedContinuation<SampleBufferRenderer.RenderMetrics?, Never>?

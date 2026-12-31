@@ -16,7 +16,7 @@ struct Issue188SurfaceRebindTests {
     @MainActor
     @Test("A view bound to a second engine takes over its layer; the first engine's layer is dropped")
     func rebindSwapsLayerOwnership() async throws {
-        let engineA = try AetherEngine()
+        let engineA = AetherEngine()
         try await engineA.loadRemoteHLS(
             url: URL(string: "http://127.0.0.1:9/a.m3u8")!,
             options: LoadOptions(isLive: true, nativeRemoteHLS: true))
@@ -30,7 +30,7 @@ struct Issue188SurfaceRebindTests {
         // Host swaps to a fresh engine at the same structural position. SwiftUI reuses `view` and
         // calls updateUIView, which now rebinds. Simulate exactly that: a second engine binds the
         // same view.
-        let engineB = try AetherEngine()
+        let engineB = AetherEngine()
         try await engineB.loadRemoteHLS(
             url: URL(string: "http://127.0.0.1:9/b.m3u8")!,
             options: LoadOptions(isLive: true, nativeRemoteHLS: true))
@@ -47,7 +47,7 @@ struct Issue188SurfaceRebindTests {
     @MainActor
     @Test("Rebinding the same engine to the same view is an idempotent no-op swap")
     func steadyStateRebindIsIdempotent() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         try await engine.loadRemoteHLS(
             url: URL(string: "http://127.0.0.1:9/live.m3u8")!,
             options: LoadOptions(isLive: true, nativeRemoteHLS: true))

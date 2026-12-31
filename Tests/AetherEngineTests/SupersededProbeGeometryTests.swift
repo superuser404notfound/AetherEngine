@@ -126,7 +126,7 @@ struct SupersededProbeGeometryTests {
     func supersededAuditPublishesNothing() async throws {
         let origin = try ProbeHTTPTestOrigin(data: try Self.dolbyVisionProfile5OverHDR10())
         defer { origin.stop() }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         defer { engine.stop() }
         // The probe task ends on its own thread before the load reads its result, so every request
         // from here on is the audit's. A `.streamsProbed` sink used to set the hold. Once the probe

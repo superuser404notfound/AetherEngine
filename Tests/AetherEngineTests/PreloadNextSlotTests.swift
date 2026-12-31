@@ -31,7 +31,7 @@ struct PreloadNextSlotTests {
     /// An engine holding a real audio-only VOD session (a generated FLAC, no autoplay).
     private func engineWithAudioSession() async throws -> AetherEngine {
         let url = try GaplessAudioFixture.writeFLAC(seconds: 2)
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         var options = LoadOptions()
         options.audioOnly = true
         options.autoplay = false
@@ -51,7 +51,7 @@ struct PreloadNextSlotTests {
 
     @Test("preloadNext without an audio-only session fails", .timeLimit(.minutes(3)))
     func preloadNextOnNonAudioSessionFails() throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.preloadNext(item("a"))
         #expect(engine.preloadedNext == .failed(token: "a"))
     }

@@ -16,7 +16,7 @@ struct LiveRecordingAPITests {
 
     @Test("a session that is not live refuses")
     func refusesNonLive() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         await #expect(throws: RecordingFailure.notLive) {
             try await engine.startRecording(to: tempURL())
         }
@@ -25,7 +25,7 @@ struct LiveRecordingAPITests {
 
     @Test("the remote bypass route refuses, because the engine holds no source connection")
     func refusesRemoteBypass() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine._testSetLiveRoute(isLive: true, route: .remoteBypass)
         await #expect(throws: RecordingFailure.unsupportedRoute(.remoteBypass)) {
             try await engine.startRecording(to: tempURL())
@@ -35,7 +35,7 @@ struct LiveRecordingAPITests {
 
     @Test("a live session with no route component refuses rather than recording nothing")
     func refusesWithoutHost() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine._testSetLiveRoute(isLive: true, route: .loopback)
         await #expect(throws: RecordingFailure.unsupportedRoute(.loopback)) {
             try await engine.startRecording(to: tempURL())
@@ -44,7 +44,7 @@ struct LiveRecordingAPITests {
 
     @Test("stopRecording on an idle engine is a no-op and does not throw")
     func stopWhenIdleIsNoOp() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         await engine.stopRecording()
         #expect(engine.recordingState == .idle)
     }
@@ -53,7 +53,7 @@ struct LiveRecordingAPITests {
 
     @Test("a source reset ends the recording rather than writing past the seam")
     func sourceResetEndsRecording() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = AetherEngine.TestRecordingHost()
         let url = tempURL()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -71,7 +71,7 @@ struct LiveRecordingAPITests {
 
     @Test("ending twice keeps the first reason")
     func endingIsIdempotent() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = AetherEngine.TestRecordingHost()
         let url = tempURL()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -85,7 +85,7 @@ struct LiveRecordingAPITests {
 
     @Test("a second start while recording refuses and names the running file")
     func refusesWhileAlreadyRecording() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = AetherEngine.TestRecordingHost()
         let url = tempURL()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -99,7 +99,7 @@ struct LiveRecordingAPITests {
 
     @Test("stopRecording ends a running recording")
     func stopEndsRunningRecording() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = AetherEngine.TestRecordingHost()
         let url = tempURL()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -113,7 +113,7 @@ struct LiveRecordingAPITests {
     /// ended that recording and started the next.
     @Test("a late failure of the previous recording does not end the next one")
     func staleFailureDoesNotEndTheNextRecording() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = AetherEngine.TestRecordingHost()
         let first = tempURL()
         let second = tempURL()
@@ -146,7 +146,7 @@ struct LiveRecordingAPITests {
     /// the one before it must not overwrite `.recording`.
     @Test("a stop followed at once by a new recording leaves the new one's state standing")
     func lateEndedDoesNotOverwriteTheNextRecording() async throws {
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         let host = AetherEngine.TestRecordingHost()
         let first = tempURL()
         let second = tempURL()

@@ -138,7 +138,7 @@ struct Issue628PGSOffMainDecodeTests {
             var p: UnsafeMutablePointer<AVPacket>? = pkt
             trackedPacketFree(&p)
         }
-        let engine = try AetherEngine()
+        let engine = AetherEngine()
         engine.loadedURL = URL(string: "https://s/movie.mkv")!
         engine.softwareSubtitlePacketStore = store
         engine.isSubtitleActive = true
