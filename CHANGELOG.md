@@ -60,6 +60,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **`makeFrameExtractor(url:)` reuses the bytes the session already fetched.** With `sharesSourceBytes`, an extractor on
   the loaded URL (and with the same headers) reads what the session still holds instead of downloading it again. It also
   works when the host builds it before `load()`. Any other URL, and a one-request origin, keeps its own requests. See [api.md › sharesSourceBytes](docs/api.md#sharessourcebytes).
+- **FFmpegBuild 4.5.0.** H.266 (VVC) plays on the software path (decoder by @jstvn). `deinterlaceDecomb` keeps news
+  tickers whole and combs less (AE#1501, by @classicjazz), and the GPU deinterlacers send both fields of a frame in one
+  go (AE#1493, by @classicjazz). Software decoding on Intel Macs uses FFmpeg's assembly, up to 2.8 times fewer CPU
+  cycles in @jstvn's measurements. dav1d 1.6.0 and libzvbi 0.2.47, which closes two out-of-bounds writes with teletext
+  and XDS data. The frameworks grow by about 1 MB on iOS and tvOS.
 - **FFmpeg comes from FFmpegBuild-SPM (FFmpegBuild#20, reported by @altaywtf).** A fresh clone of FFmpegBuild carries
   every binary ever released, about 890 MB. The new package downloads the ZIPs of one release, about 90 MB, with the
   same frameworks. **If your app lists FFmpegBuild itself, change that line to

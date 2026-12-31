@@ -140,7 +140,7 @@ The engine gets FFmpeg from [FFmpegBuild-SPM](https://github.com/superuser404not
 **If your app lists FFmpegBuild itself,** for example to import `AetherLibavformat`, change it together with the engine:
 
 ```swift
-.package(url: "https://github.com/superuser404notfound/FFmpegBuild-SPM", from: "4.4.0")
+.package(url: "https://github.com/superuser404notfound/FFmpegBuild-SPM", from: "4.5.0")
 
 // Target:
 .product(name: "AetherLibavformat", package: "FFmpegBuild-SPM")
