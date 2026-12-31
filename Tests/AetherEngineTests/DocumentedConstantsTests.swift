@@ -42,6 +42,12 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("then it waits for that tick, for at most 50 ms (AE#1522)", try documentation())
     }
 
+    /// docs/architecture-native.md › A panel at a multiple of the title's rate (#449, AE#1523).
+    func testPanelMultipleDwellMatchesDocumentation() throws {
+        XCTAssertEqual(DisplayCriteriaController.panelMultipleDwellMs, 300)
+        assertDocumented("So the gate wants to see it for 300 ms without a break (#449)", try documentation())
+    }
+
     /// docs/architecture-native.md › how long audio ahead of the picture waits for its keyframe (AE#1319).
     func testHeldAudioLimitMatchesDocumentation() throws {
         XCTAssertEqual(HLSSegmentProducer.heldAudioMaxLeadSeconds, 4)

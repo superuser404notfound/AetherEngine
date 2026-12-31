@@ -2,7 +2,8 @@ import Testing
 @testable import AetherEngine
 
 // What the play gate of a rate-only criteria write does with the panel reading taken before that write:
-// the write waits a moment for the reading (AE#1522).
+// the write waits a moment for the reading (AE#1522), and a multiple of the requested rate that the panel held
+// before the write needs no dwell after it (AE#1523).
 @Suite("The panel reading before a rate-only criteria write", .timeLimit(.minutes(3)))
 @MainActor
 struct PreWritePanelReadingTests {
@@ -57,5 +58,57 @@ struct PreWritePanelReadingTests {
         #expect(outcome(25) == .unchanged)
         #expect(outcome(29.97) == .applied)
         #expect(outcome(nil) == .applied)
+    }
+
+    // MARK: - AE#1523: a multiple held since before the write
+
+    private let doubled = DisplayCriteriaController.PanelRateRelation.multiple(panelRate: 59.944, factor: 2)
+
+    private func record(_ relation: DisplayCriteriaController.PanelRateRelation, switchInFlight: Bool = false,
+                        rangeWasSDR: Bool = true) -> DisplayCriteriaController.PreWriteRecord {
+        .init(armGeneration: 1, relation: relation, switchInFlight: switchInFlight, writtenAtNanos: 0,
+              rangeWasSDR: rangeWasSDR)
+    }
+
+    /// Whether the gate opens on its first reading of 59.94 Hz for a 29.97 fps title.
+    private func opensAtOnce(after record: DisplayCriteriaController.PreWriteRecord?) -> Bool {
+        DisplayCriteriaController.rateOnlySwitchIsSettled(
+            attribution: .engineRateOnly, relation: doubled, heldForMs: 0, preWrite: record?.relation,
+            heldSinceBeforeWrite: DisplayCriteriaController.multipleHeldSinceBeforeWrite(
+                relation: doubled, record: record))
+    }
+
+    @Test("AE#1523 29.97 fps on a panel that ran 59.94 Hz SDR before the write opens on the first reading")
+    func multipleFromBeforeTheWriteNeedsNoDwell() {
+        // The per-tick figure moves in the fourth decimal, so the two readings are never equal.
+        #expect(opensAtOnce(after: record(.multiple(panelRate: 59.9401, factor: 2))))
+    }
+
+    @Test("AE#1523 the dwell stays where the reading before the write does not vouch for the panel")
+    func dwellStaysWithoutThatEvidence() {
+        #expect(!opensAtOnce(after: nil))
+        #expect(!opensAtOnce(after: record(.unmeasured)))
+        #expect(!opensAtOnce(after: record(.multiple(panelRate: 119.88, factor: 4))))
+        // The reset of the title before is still switching back, and its rate is the reading.
+        #expect(!opensAtOnce(after: record(doubled, switchInFlight: true)))
+        // From an HDR home screen the write is a real switch, at the same rate.
+        #expect(!opensAtOnce(after: record(doubled, rangeWasSDR: false)))
+        #expect(DisplayCriteriaController.rateOnlySwitchIsSettled(
+            attribution: .engineRateOnly, relation: doubled,
+            heldForMs: DisplayCriteriaController.panelMultipleDwellMs, preWrite: doubled))
+    }
+
+    @Test("AE#1523 an HDR write is never settled by a held rate")
+    func hdrWriteKeepsWaiting() {
+        #expect(!DisplayCriteriaController.rateOnlySwitchIsSettled(
+            attribution: .engineHDR, relation: doubled, heldForMs: 0, preWrite: doubled, heldSinceBeforeWrite: true))
+    }
+
+    @Test("AE#1523 only a panel without any sign of HDR counts as SDR before the write",
+          arguments: [(false, false, false, true), (true, false, false, false),
+                      (false, true, false, false), (false, false, true, false)])
+    func rangeBeforeTheWrite(headroom: Bool, proven: Bool, lastWasHDR: Bool, sdr: Bool) {
+        #expect(DisplayCriteriaController.rangeBeforeWriteWasSDR(
+            headroomAboveOne: headroom, panelProvenToEngageHDR: proven, lastAppliedWasHDR: lastWasHDR) == sdr)
     }
 }

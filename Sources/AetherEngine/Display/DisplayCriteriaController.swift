@@ -84,12 +84,14 @@ final class DisplayCriteriaController {
     /// by the arm generation of that write so a later gate without a write of its own cannot read it.
     /// `switchInFlight` is the system's in-progress flag read just before that write (AE#950 round 2).
     /// `writtenAtNanos` is the uptime timestamp of the write, used to credit elapsed load time against
-    /// `.brief` Stage 1 grace.
+    /// `.brief` Stage 1 grace. `rangeWasSDR` says that the panel showed no sign of HDR just before the write
+    /// (`rangeBeforeWriteWasSDR`, AE#1523).
     struct PreWriteRecord: Equatable {
         let armGeneration: Int
         let relation: PanelRateRelation
         let switchInFlight: Bool
         let writtenAtNanos: UInt64
+        var rangeWasSDR = false
     }
 
     private var preWriteRelation: PreWriteRecord?
@@ -607,8 +609,9 @@ final class DisplayCriteriaController {
         /// request measured on a panel held at 50.002 Hz, #449), so nothing is wrong with it.
         ///
         /// Unlike an exact match this reading cannot rule out a switch to the requested rate still being
-        /// in flight, because both cadences satisfy the request. It settles only after `panelMultipleDwellMs`
-        /// of holding it unbroken; see `rateOnlySwitchIsSettled`.
+        /// in flight, because both cadences satisfy the request. It settles after `panelMultipleDwellMs` of
+        /// holding it unbroken, or at once when the panel ran it before the write (AE#1523); see
+        /// `rateOnlySwitchIsSettled`.
         case multiple(panelRate: Double, factor: Int)
         /// Measured, and neither. A switch may still be running, or the panel ignored the criteria.
         case different(panelRate: Double)
@@ -706,17 +709,57 @@ final class DisplayCriteriaController {
     /// the cap, as an HDR write does. The #449 panel read the requested rate before the write, which keeps
     /// its fast exit; a missing pre-write reading changes nothing, which is why the write waits a moment for
     /// one (`preWriteReadingWaitMs`, AE#1522).
+    ///
+    /// AE#1523: a multiple that the panel already held before the write needs no dwell
+    /// (`multipleHeldSinceBeforeWrite`).
     nonisolated static func rateOnlySwitchIsSettled(attribution: CriteriaAttribution,
                                                     relation: PanelRateRelation,
                                                     heldForMs: Int,
-                                                    preWrite: PanelRateRelation? = nil) -> Bool {
+                                                    preWrite: PanelRateRelation? = nil,
+                                                    heldSinceBeforeWrite: Bool = false) -> Bool {
         guard attribution == .engineRateOnly else { return false }
         if case .different = preWrite { return false }
         switch relation {
         case .exact: return true
-        case .multiple: return heldForMs >= panelMultipleDwellMs
+        case .multiple: return heldSinceBeforeWrite || heldForMs >= panelMultipleDwellMs
         case .different, .unmeasured: return false
         }
+    }
+
+    /// AE#1523: whether the multiple the gate reads is the mode the panel ran before the write, so the gate may
+    /// open without the dwell.
+    ///
+    /// This is a measurement, not a proof: tvOS could still take the panel from the multiple to the rate
+    /// itself. On an Apple TV 4K (3rd generation) it kept 59.94 Hz for 29.97 fps in every logged start.
+    /// Where it does switch, the display link reads the new rate within about 0.4 s, and that exact reading
+    /// opened the gate inside the switch before this change too.
+    ///
+    /// The dwell is not only 300 ms. tvOS announces a mode switch for such a write all the same (start to end
+    /// 2.50 s on an Apple TV 4K, 3rd generation, with the panel at 59.94 Hz throughout), and AVPlayer holds the
+    /// first frame until that end when `play()` comes more than about 0.2 s after the item is ready: 14 of 14
+    /// such starts held for about 2 s, against 0 of 32 with `play()` inside 0.17 s. The dwell is what puts
+    /// `play()` that late.
+    ///
+    /// Three things have to hold, or the dwell stays: the same factor on both sides of the write, no switch
+    /// in flight at the write (its cadence would be the reading), and an SDR range before it, because from a
+    /// home screen in HDR the same write is a real switch whose rate does not show it.
+    nonisolated static func multipleHeldSinceBeforeWrite(relation: PanelRateRelation,
+                                                         record: PreWriteRecord?) -> Bool {
+        guard case .multiple = relation, let record else { return false }
+        return record.rangeWasSDR && !record.switchInFlight && record.relation.describesSameStateAs(relation)
+    }
+
+    /// AE#1523: whether the panel's range before a write reads as SDR. Raised headroom is HDR. Without it the
+    /// panel may still be in HDR, because HDR video pulls the value down for a while (`panelPresentsHDR`), so
+    /// a panel that has engaged HDR in this process, or whose last criteria were HDR, counts as HDR here.
+    ///
+    /// A display whose headroom never moves shows none of these signs before its first accepted HDR master, and
+    /// from an HDR home screen it reads as SDR (an Apple TV 4K, 3rd generation, on tvOS 27.0 read 1.00 in front
+    /// of every load, HDR films included). The dwell does not catch that switch either, because the display link
+    /// goes on ticking while a switch runs (AE#1522).
+    nonisolated static func rangeBeforeWriteWasSDR(headroomAboveOne: Bool, panelProvenToEngageHDR: Bool,
+                                                   lastAppliedWasHDR: Bool) -> Bool {
+        !headroomAboveOne && !panelProvenToEngageHDR && !lastAppliedWasHDR
     }
 
     /// How long the panel must hold an integer multiple of the requested rate before that reading is
@@ -1057,6 +1100,10 @@ final class DisplayCriteriaController {
         // is being built, and observers registered at gate entry miss both notifications; that is why two of
         // three device runs in Sodalite#49 never saw an end for a switch that was already over.
         let switchInFlight = displayManager.isDisplayModeSwitchInProgress
+        let rangeWasSDR = Self.rangeBeforeWriteWasSDR(
+            headroomAboveOne: window.screen.currentEDRHeadroom > 1.001,
+            panelProvenToEngageHDR: panelProvenToEngageHDR,
+            lastAppliedWasHDR: lastApplied?.isHDR == true)
         observation.arm()
         displayManager.preferredDisplayCriteria = criteria
         let writtenAtNanos = DispatchTime.now().uptimeNanoseconds
@@ -1064,7 +1111,8 @@ final class DisplayCriteriaController {
             armGeneration: observation.snapshot().generation,
             relation: preWrite,
             switchInFlight: switchInFlight,
-            writtenAtNanos: writtenAtNanos
+            writtenAtNanos: writtenAtNanos,
+            rangeWasSDR: rangeWasSDR
         )
         didApply = true
         lastCriteriaWasHDR = isHDR
@@ -1518,11 +1566,13 @@ final class DisplayCriteriaController {
                 reportedSwitchedReading = true
                 EngineLog.emit("[DisplayCriteria] #950: \(relation.logDescription) after \(stage2Ms)ms of the wait, but before the write it read \(preWrite.logDescription); the panel switched to it and the sink may still be re-locking, so waiting for the end", category: .engine)
             }
+            let heldSinceBeforeWrite = Self.multipleHeldSinceBeforeWrite(relation: relation, record: writeRecord)
             if Self.rateOnlySwitchIsSettled(
-                attribution: attribution,
-                relation: relation, heldForMs: heldMs, preWrite: preWrite) {
+                attribution: attribution, relation: relation, heldForMs: heldMs, preWrite: preWrite,
+                heldSinceBeforeWrite: heldSinceBeforeWrite) {
                 let dwell: String = {
                     guard case .multiple = relation else { return "" }
+                    if heldSinceBeforeWrite { return ", the same as before the write (#1523)" }
                     return ", held unbroken for \(heldMs)ms"
                 }()
                 EngineLog.emit("[DisplayCriteria] rate-only criteria already satisfied (\(timing()), \(relation.logDescription)\(dwell); released \(capMs - Self.elapsedMs(since: stage2Entry))ms before the \(capMs)ms cap)", category: .engine)
