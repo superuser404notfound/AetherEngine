@@ -186,6 +186,11 @@ enum RemoteHLSStreamDescription {
         let language: String?
     }
 
+    /// Reads can overlap, and one that began before AVPlayer listed the tracks must not empty what is known.
+    static func audioReadings(known: [AudioReading], read: [AudioReading]) -> [AudioReading] {
+        read.isEmpty ? known : read
+    }
+
     static func audioReading(from description: CMFormatDescription, isEnabled: Bool, language: String?) -> AudioReading? {
         guard CMFormatDescriptionGetMediaType(description) == kCMMediaType_Audio,
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee else { return nil }

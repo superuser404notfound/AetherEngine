@@ -490,6 +490,8 @@ final class NativeAVPlayerHost {
     /// remote-HLS route publishes its buffer frontier from it (AE#935).
     @Published private(set) var loadedVideoRanges: [(Double, Double)] = []
     private var loadedVideoObservation: NSKeyValueObservation?
+    private var itemTracksObservation: NSKeyValueObservation?
+    private var saidNoAudioTrackRead = false
     private var videoHealthSummaryAt: Double?
     /// Whether the loopback source has pictures between the shown ones, given by item time (AE#1346).
     var sourceHasMorePictures: (_ shown: [Double]) -> Bool = { _ in false }
@@ -1022,6 +1024,13 @@ final class NativeAVPlayerHost {
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 self.noteLoadedRanges(ranges, arrivedAt: arrivedAt)
+            }
+        }
+
+        itemTracksObservation = item.observe(\.tracks, options: []) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self, self.sessionID == sid else { return }
+                await self.readTracksListedAfterReady()
             }
         }
 
@@ -3480,6 +3489,8 @@ final class NativeAVPlayerHost {
         liveOffsetFloorObservation = nil
         loadedVideoObservation?.invalidate()
         loadedVideoObservation = nil
+        itemTracksObservation?.invalidate()
+        itemTracksObservation = nil
         loadedVideoRanges = []
         videoHealthSummaryAt = nil
         if !inPlaceSwap {
@@ -3521,6 +3532,7 @@ final class NativeAVPlayerHost {
         detectedVideoCodecName = nil
         detectedVideoDescription = nil
         detectedAudioTracks = []
+        saidNoAudioTrackRead = false
         // #168 follow-up: the carriage verdict belongs to the outgoing item.
         carriageWatchdogTask?.cancel()
         carriageWatchdogTask = nil
@@ -3875,8 +3887,9 @@ final class NativeAVPlayerHost {
 
     /// AetherEngine#168: read the item's video-track dynamic range back from AVPlayer's parsed
     /// CMFormatDescription and publish it, so the probe-free `nativeRemoteHLS` bypass can report the real
-    /// format instead of the `.sdr` default. Called at readyToPlay and again at first `.playing` (an HLS
-    /// video track can be absent from `item.tracks` at the readyToPlay instant). No-op for the item once it
+    /// format instead of the `.sdr` default. Called at readyToPlay, again at first `.playing` (an HLS
+    /// video track can be absent from `item.tracks` at the readyToPlay instant), and from
+    /// `readTracksListedAfterReady` while no format is known and the item's track list changes. No-op for the item once it
     /// has been replaced; leaves `detectedVideoFormat` nil while no video track resolves (audio-only black).
     ///
     /// AE#515: this runs on every native session, the loopback route included, where the engine reads it
@@ -3914,7 +3927,7 @@ final class NativeAVPlayerHost {
         }
     }
 
-    /// The audio half of the read above, at the same two points. Language comes from the track, and where
+    /// The audio half of the read above, at the same three points. Language comes from the track, and where
     /// the track has none (muxed HLS audio rarely does) from the audible option AVPlayer selected.
     @MainActor
     private func publishDetectedAudioTracks(from item: AVPlayerItem) async {
@@ -3939,7 +3952,29 @@ final class NativeAVPlayerHost {
             }
         }
         guard sessionID == sid, playerItem === item else { return }
-        if detectedAudioTracks != readings { detectedAudioTracks = readings }
+        if readings.isEmpty, detectedAudioTracks.isEmpty, !saidNoAudioTrackRead {
+            saidNoAudioTrackRead = true
+            let kinds = item.tracks.map { $0.assetTrack?.mediaType.rawValue ?? "?" }.joined(separator: ",")
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(sid) no audio track read back (item.tracks=[\(kinds)])",
+                category: .engine)
+        }
+        if !readings.isEmpty, detectedAudioTracks.isEmpty, saidNoAudioTrackRead {
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(sid) \(readings.count) audio track(s) read back after an empty read",
+                category: .engine)
+        }
+        let known = RemoteHLSStreamDescription.audioReadings(known: detectedAudioTracks, read: readings)
+        if detectedAudioTracks != known { detectedAudioTracks = known }
+    }
+
+    /// AVPlayer can list an HLS item's tracks, or only some of them, after the reads at readyToPlay and
+    /// behind the first `.playing`. Whatever half is still missing is read again when the list changes.
+    @MainActor
+    private func readTracksListedAfterReady() async {
+        guard let item = playerItem, item.status == .readyToPlay, !item.tracks.isEmpty else { return }
+        if detectedVideoFormat == nil { await publishDetectedVideoFormat(from: item) }
+        if detectedAudioTracks.isEmpty { await publishDetectedAudioTracks(from: item) }
     }
 
     /// Compact video track summary: dimensions + color attachments (primaries/transfer/matrix). Mismatch vs source-side codecpar signals DV/HDR signaling didn't survive the muxer.

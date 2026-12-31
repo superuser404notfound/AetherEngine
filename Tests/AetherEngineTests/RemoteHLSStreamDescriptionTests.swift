@@ -256,6 +256,17 @@ struct RemoteHLSStreamDescriptionTests {
         #expect(RemoteHLSStreamDescription.audioTracks([]).tracks.isEmpty)
     }
 
+    @Test("an empty read keeps the known tracks, any other read replaces them")
+    func emptyReadKeepsKnownTracks() throws {
+        let stereo = try Self.audioDescription(formatID: kAudioFormatMPEG4AAC, sampleRate: 48_000, channels: 2)
+        let surround = try Self.audioDescription(formatID: kAudioFormatAC3, sampleRate: 48_000, channels: 6)
+        let aac = try #require(RemoteHLSStreamDescription.audioReading(from: stereo, isEnabled: true, language: "en"))
+        let ac3 = try #require(RemoteHLSStreamDescription.audioReading(from: surround, isEnabled: false, language: "de"))
+        #expect(RemoteHLSStreamDescription.audioReadings(known: [aac], read: []) == [aac])
+        #expect(RemoteHLSStreamDescription.audioReadings(known: [aac], read: [aac, ac3]) == [aac, ac3])
+        #expect(RemoteHLSStreamDescription.audioReadings(known: [], read: []).isEmpty)
+    }
+
     @Test("a video description is not an audio one")
     func videoIsNotAudio() throws {
         let desc = try Self.videoDescription(subType: Self.avc1, width: 16, height: 16, extensions: [:])
