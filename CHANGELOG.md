@@ -10,7 +10,11 @@ the public-API contract.
 
 ## [Unreleased]
 
-The next release is a major (8.0.0), because an app that lists FFmpegBuild itself has to change that line.
+_Nothing yet._
+
+## [8.0.0] - 2026-12-31
+
+A major version, because an app that lists FFmpegBuild itself has to change that line.
 
 ### Added
 
@@ -29,7 +33,6 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **`captureDisplayedFrame(.decodedOnly)` takes a screenshot without touching the player (AE#1499, asked for by
   @meguoe).** The normal read attaches a video output to the paused item, and on an iPhone 12 Pro Max that flashed the
   picture. This one decodes the frame at the playhead from the segment the session holds, and is nil when it cannot.
-
 - **The playback speed can be observed (AE#1483, asked for by @jihongboo).** `$playbackRate` is the clamped speed and
   keeps its value while paused. `$maxSupportedRate` is published as well.
 - **`$airPlayActive` is public (AE#1484, asked for by @jihongboo).** It holds across the short drop AVPlayer reports while
@@ -77,7 +80,6 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   `https://github.com/superuser404notfound/FFmpegBuild-SPM` and its `package:` name in the same step.** With both in the
   graph SwiftPM refuses to resolve. Apps that only list AetherEngine have nothing to do. See
   [installation.md › The FFmpeg package](docs/installation.md#the-ffmpeg-package).
-
 - **The ticker fix runs above 576 lines only (AE#1413).** `strict_still` gains at 1080i, and stays on there. On 480i and
   576i television it gained no more than about 0.1 dB, so those sizes now save its GPU time. See
   [formats.md › Deinterlacing](docs/formats.md#deinterlacing).
@@ -148,7 +150,6 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **A paused seek to the start no longer skips the sound before a late picture (by @playovahq).** On the software path, a
   film whose video begins seconds after its audio had its stopped clock moved onto the first picture, so play went on
   from there and the sound before it was never heard. The clock now stays where the viewer put it.
-
 - **Apple TV keeps Atmos when playback starts on centre dialogue.** The stereo check mistook the dialogue
   for silence and fell back to 5.1. The check now includes the centre channel in a 7.1 decode.
 - **H.264 4:4:4 films play on an iPhone (by @playovahq).** VideoToolbox answers that it can decode High 4:4:4 Predictive,
@@ -164,12 +165,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   times within 20 to 80 ms, and then failed. While not one byte arrives it now waits 2 to 15 s between tries, for a
   minute in all. A retry nobody asked for by seeking is no longer reported as `isSeeking`, also when AVPlayer has two
   requests out and repeats the older one.
-
 - **The software path asks a lost source again while it still has film to play (AE#1497, reported and measured by
   @samimt55).** After a failed read it played what it held and then failed, even when the source had been back for half
   a minute. It now goes back to the last stored keyframe and reads on, every 5 to 30 s until that works or the stored
   film has run out.
-
 - **`bufferedPosition` follows the read-ahead on VP9 and AV1 in Matroska.** The software path measured these two by packet
   duration, and Matroska writes 16 ms durations over 16/17 ms timestamps at 60 fps, so the position stopped at the first
   1 ms gap and a player saw nothing ahead with 20 s held. Each picture now lasts until the next one, as for H.264 and HEVC.
