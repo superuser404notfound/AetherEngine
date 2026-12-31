@@ -638,6 +638,7 @@ For most remote HLS you do not choose the route; the engine does. This table sho
 | A standard remote `master.m3u8` (for example a Jellyfin live channel) with `LoadOptions.nativeRemoteHLS` | Goes straight to AVPlayer, skipping the demuxer probe and the loopback server. AVPlayer handles the live edge and reconnects. |
 | A live master that advertises HEVC (or Dolby Vision / AV1) but delivers MPEG-TS | Rerouted onto the live ingest (#168) |
 | A live `nativeRemoteHLS` bypass that the origin refuses (HTTP 401 / 403) | Handed to the live ingest (#363) |
+| A `nativeRemoteHLS` master the display refuses (`-11868` or `-11848`, for example HDR10 on an external screen) | Its highest-bandwidth variant that carries its own sound is mounted in place, once. The master's subtitles leave the track list. Without such a variant, or behind a relay or a master that carries host sidecars, the session ends with `.masterPlaylistRejected` (#98) |
 | A live remote `m3u8` on the default (loopback) path | Rerouted onto the live ingest (#363) |
 | A non-live remote `m3u8` on the default (loopback) path | Rerouted onto the AVPlayer bypass (#154) |
 | A finished MPEG-TS playlist AVPlayer refuses, or one loaded with `preferredDecodePath: .software` | Played on the software host from the seekable TS ingest, seeks included (AE#990) |

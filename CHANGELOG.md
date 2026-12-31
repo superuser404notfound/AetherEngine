@@ -73,6 +73,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   start at 1.4 s when ffmpeg wrote them, and the clock started at zero: a still picture without sound for 1.4 s at every
   open, and every position published 1.4 s late. The first segment is now zero, as the playlist says. A resume position
   stored from such a playlist before this release lands up to that much later in the content.
+- **An HDR title on the remote-HLS bypass plays when the display refuses its master (by @playovahq).** An iPhone with an external
+  screen on USB-C can refuse a master with `VIDEO-RANGE=PQ` (`-11868`). The loopback route already fell back to its media
+  playlist there (#98); the bypass did not, showed nothing and reported nothing. It now mounts the variant behind the
+  master. A master whose variants all keep their sound apart ends with `.masterPlaylistRejected` instead.
 - **Skipping in a Blu-ray film no longer freezes the picture on the Apple TV 4K (1st generation) (reported by DerPicknicker on
   Discord).** After a skip or a resume the sound went on and the picture stood still or stayed black, for up to 17 s.
   Most keyframes of such a film are not IDRs, and this device showed a picture only from certain later keyframes on.

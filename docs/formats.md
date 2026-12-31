@@ -2428,6 +2428,8 @@ When AVPlayer rejects the served master, the engine reloads the bare media playl
 - `-11848` for an SDR-parked panel,
 - `-1002` when every variant was filtered at master parse time.
 
+On the `nativeRemoteHLS` bypass the engine mounts the variant behind the origin's master instead, for the first two codes only: `-1002` can mean a bad address there. See [guide.md › Which route a remote HLS source takes](guide.md#which-route-a-remote-hls-source-takes).
+
 A VOD session comes back where the refused item was placed (after a stage-2 recovery reload, that is the recovered position, not the session's first start). A live session rejoins at the edge instead of replaying its stale start position.
 
 So HDR / DV on an SDR external display plays from the media playlist, and the `SUBTITLES` renditions do not travel there. This is an AVKit limitation: forcing `VIDEO-RANGE=SDR` does not fool the external-display compatibility gate, which checks the real `colr` / codec, not the manifest string.

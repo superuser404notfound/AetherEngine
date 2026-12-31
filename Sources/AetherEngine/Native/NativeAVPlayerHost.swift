@@ -132,6 +132,8 @@ final class NativeAVPlayerHost {
     /// not where the session first started (#98). A startup-failed item has no reliable
     /// `renderedTime`, which is why the fallback reads the placement rather than the clock.
     private(set) var mountedStartPosition: Double?
+    /// The URL the current item was mounted from, which behind a stand-in is not the origin's.
+    private(set) var mountedURL: URL?
     /// How the current load settled its mount seek (`LiveMountSeek`).
     private(set) var liveMountSeek: LiveMountSeek = .none
     /// The mount seek a live join left to its first playlist, for the session that left it and the
@@ -808,6 +810,7 @@ final class NativeAVPlayerHost {
 
         self.sessionContract = contract
         self.sourceDiagnosticContext = diagnosticContext
+        mountedURL = url
         mountedStartPosition = skipInitialSeek ? nil : (startPosition ?? 0)
         noteSeekLanding(mountedStartPosition)
         mountSeekPending = Self.mountHoldsClock(inPlaceSwap: inPlaceSwap, skipInitialSeek: skipInitialSeek,
@@ -3755,6 +3758,13 @@ final class NativeAVPlayerHost {
     @MainActor
     private func currentVideoTrackCount() -> Int {
         playerItem?.tracks.filter { $0.assetTrack?.mediaType == .video }.count ?? 0
+    }
+
+    /// For a refusal the engine has published itself: the deadline would replace it with its own later.
+    @MainActor
+    func cancelReadinessDeadline() {
+        readinessDeadlineTask?.cancel()
+        readinessDeadlineTask = nil
     }
 
     /// #334: fail a bypass session that neither becomes ready nor fails. Runs from the mount rather than
