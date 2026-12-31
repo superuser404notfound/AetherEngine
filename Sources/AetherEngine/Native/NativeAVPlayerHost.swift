@@ -3109,7 +3109,7 @@ final class NativeAVPlayerHost {
 
     /// An EVENT playlist that gains its ENDLIST while it plays can leave AVPlayer with a seekable range
     /// collapsed onto the end. Every seek to exactly zero is then answered `finished == false` at once,
-    /// with the playhead left where it was, while any later position still lands (measured on tvOS 27).
+    /// with the playhead left where it was, while any later position still lands (measured on tvOS 26.6.1).
     /// A live window that merely slid past zero is wider than that and is left alone.
     /// The second ask is past zero, so it can never be taken for another refusal.
     nonisolated static func startWasRefused(finished: Bool, asked: Double, actual: Double,
