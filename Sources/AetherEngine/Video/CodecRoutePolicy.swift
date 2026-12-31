@@ -20,7 +20,7 @@ extension HLSVideoEngine {
         case av1Profile101     // AV1 P10.1 with HDR10-compat base  → av01 + PQ + SUPPLEMENTAL dav1
         case av1Profile104     // AV1 P10.4 with HLG-compat base    → av01 + HLG + SUPPLEMENTAL dav1
         case av1Profile102     // AV1 P10.2 with SDR-compat base    → play Rec.709 base as plain av01
-        case unknown           // anything else                     → reject
+        case unknown           // anything else                     → its compatible base layer, else reject
     }
 
     // MARK: - DV / HDR detection
@@ -754,7 +754,26 @@ extension HLSVideoEngine {
         case .unknown:
             let p = Int(dvRecord?.dv_profile ?? 0)
             let c = Int(dvRecord?.dv_bl_signal_compatibility_id ?? 0)
-            throw HLSVideoEngineError.unsupportedDVProfile(profile: p, compatID: c)
+            // A profile no Apple decoder takes, on a base layer that is ordinary HEVC (compat 1 HDR10,
+            // 2 SDR, 4 HLG): play that base layer, the way P8.2 is played, in the range the record names,
+            // since the VUI of such a file may say less. Without one there is nothing to show.
+            guard dvRecord?.bl_present_flag == 1, [1, 2, 4].contains(c) else {
+                throw HLSVideoEngineError.unsupportedDVProfile(profile: p, compatID: c)
+            }
+            EngineLog.emit(
+                "[HLSVideoEngine] HEVC DV Profile \(p) compat=\(c) is not DV-routable; "
+                + "playing its base layer as plain hvc1 (DV config stripped)",
+                category: .session
+            )
+            return CodecRoute(
+                codecTagOverride: "hvc1",
+                videoRange: c == 1 ? .pq : c == 4 ? .hlg : manifestVideoRange(codecpar),
+                primaryCodecs: plainHEVCCodecs(codecpar: codecpar, fallbackLevel: hevcLevel),
+                supplementalCodecs: nil,
+                doviConfig: .strip,
+                convertP7ToProfile81: false,
+                dvVariant: .none
+            )
         case .none, .profile82:
             // P8.2 (SDR-compat base): no Apple P8.2 DV decoder; strip dvcC and play as plain hvc1.
             if dvVariant == .profile82 {
