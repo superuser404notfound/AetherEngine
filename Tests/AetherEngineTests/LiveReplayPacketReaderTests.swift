@@ -16,12 +16,13 @@ struct LiveReplayPacketReaderTests {
     private func reader() -> LiveReplayPacketReader {
         .init(videoIndex: 0, audioIndex: 1, videoTimeBase: 0.1, audioTimeBase: 0.1)
     }
-    private func read(_ input: [Sample], reader: LiveReplayPacketReader) throws -> [Sample] {
+    private func read(_ input: [Sample], reader: LiveReplayPacketReader, onRead: (Int) -> Void = { _ in }) throws -> [Sample] {
         var index = 0
         var result: [Sample] = []
         while let packet = try reader.read(from: {
             guard index < input.count else { return nil }
             let sample = input[index]; index += 1
+            onRead(index)
             let packet = try #require(av_packet_alloc())
             #expect(av_new_packet(packet, 1) == 0)
             packet.pointee.stream_index = sample.stream
@@ -44,6 +45,78 @@ struct LiveReplayPacketReaderTests {
         let output = try read(input, reader: reader())
         #expect(output.map(\.time) == packets(0..<80).map(\.time))
         #expect(output.map(\.stream) == packets(0..<80).map(\.stream))
+    }
+
+    @Test("a recording aired over and over keeps every round its playlist announces", arguments: [false, true])
+    func announcedRoundsAreNotReplay(damagedEnd: Bool) throws {
+        var round = packets(0..<200)
+        if damagedEnd { round.append(Sample(stream: 0, time: 200, byte: 9, corrupt: true)) }
+        let input = round + round + round
+        var delivered = 0
+        let looped = LiveReplayPacketReader(videoIndex: 0, audioIndex: 1, videoTimeBase: 0.1, audioTimeBase: 0.1,
+                                            announcedClockRestarts: { delivered <= round.count ? 0 : (delivered - 1) / round.count })
+        let output = try read(input, reader: looped) { delivered = $0 }
+        #expect(output.map(\.time) == input.map(\.time))
+        #expect(output.map(\.stream) == input.map(\.stream))
+    }
+
+    @Test("restarts that are all announced before the first step back keep every round", arguments: [2, 3])
+    func announcementsAheadOfThePackets(restarts: Int) throws {
+        let round = packets(0..<60)
+        let input = Array(repeating: round, count: restarts + 1).flatMap { $0 }
+        var delivered = 0
+        let looped = LiveReplayPacketReader(videoIndex: 0, audioIndex: 1, videoTimeBase: 0.1, audioTimeBase: 0.1,
+                                            announcedClockRestarts: { delivered > 20 ? restarts : 0 })
+        let output = try read(input, reader: looped) { delivered = $0 }
+        #expect(output.map(\.time) == input.map(\.time))
+        #expect(output.map(\.stream) == input.map(\.stream))
+    }
+
+    @Test("sound that steps back later than the picture does not spend the next round's announcement")
+    func soundStepsBackBehindThePicture() throws {
+        let video = { (range: Range<Int64>) in range.map { Sample(stream: 0, time: $0) } }
+        let audio = { (range: Range<Int64>) in range.map { Sample(stream: 1, time: $0) } }
+        let seam = video(0..<20) + audio(50..<60) + packets(0..<20).filter { $0.stream == 1 } + packets(20..<50)
+        let input = packets(0..<50) + video(50..<60) + seam + video(50..<60) + seam
+        var delivered = 0
+        let looped = LiveReplayPacketReader(videoIndex: 0, audioIndex: 1, videoTimeBase: 0.1, audioTimeBase: 0.1,
+                                            announcedClockRestarts: { delivered > 20 ? 2 : 0 })
+        let output = try read(input, reader: looped) { delivered = $0 }
+        #expect(output.map(\.time) == input.map(\.time))
+        #expect(output.map(\.stream) == input.map(\.stream))
+    }
+
+    @Test("media delivered twice behind an announced restart is still removed")
+    func replayAfterAnAnnouncedRound() throws {
+        let round = packets(0..<200)
+        let input = round + packets(0..<100) + packets(50..<150)
+        var delivered = 0
+        let looped = LiveReplayPacketReader(videoIndex: 0, audioIndex: 1, videoTimeBase: 0.1, audioTimeBase: 0.1,
+                                            announcedClockRestarts: { delivered > round.count ? 1 : 0 })
+        let output = try read(input, reader: looped) { delivered = $0 }
+        #expect(output.map(\.time) == (round + packets(0..<150)).map(\.time))
+    }
+
+    @Test("an announced restart whose clock went on does not excuse a later replay")
+    func unspentAnnouncementExpires() throws {
+        let input = packets(0..<1000) + packets(900..<1100)
+        var delivered = 0
+        let continuing = LiveReplayPacketReader(videoIndex: 0, audioIndex: 1, videoTimeBase: 0.1, audioTimeBase: 0.1,
+                                                announcedClockRestarts: { delivered > 200 ? 1 : 0 }, ingestQueueBytes: 1000)
+        let output = try read(input, reader: continuing) { delivered = $0 }
+        #expect(output.map(\.time) == packets(0..<1100).map(\.time))
+    }
+
+    @Test("on a low bitrate the queue holds more than 60 s, and the announcement outlives them")
+    func announcementOutlivesALongQueue() throws {
+        let round = packets(0..<1000)
+        let input = round + round
+        var delivered = 0
+        let looped = LiveReplayPacketReader(videoIndex: 0, audioIndex: 1, videoTimeBase: 0.1, audioTimeBase: 0.1,
+                                            announcedClockRestarts: { delivered > 200 ? 1 : 0 }, ingestQueueBytes: 2000)
+        let output = try read(input, reader: looped) { delivered = $0 }
+        #expect(output.map(\.time) == input.map(\.time))
+        #expect(output.map(\.stream) == input.map(\.stream))
     }
 
     @Test("a final duplicate PES released after paired verification is still removed")

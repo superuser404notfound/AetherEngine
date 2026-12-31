@@ -98,7 +98,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
 
     private let role: Role
     private let allowsCompanionAudio: Bool
-    private let fifo = ByteFIFO(capacity: 16 * 1024 * 1024)
+    static let maximumQueuedBytes = 16 * 1024 * 1024
+    private let fifo = ByteFIFO(capacity: maximumQueuedBytes)
     /// Wider than the VOD reader's 2 MB: a live window with hours of DVR at short segments is a
     /// legitimately long playlist, and this one is refetched every few seconds rather than once.
     static let maximumPlaylistBytes = 8 * 1024 * 1024
@@ -327,6 +328,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     public var upstreamSegmentDurationSeconds: Double? {
         startLock.withLock { _upstreamSegmentDurationSeconds }
     }
+
+    private var _announcedClockRestarts = 0
+    var announcedClockRestarts: Int { startLock.withLock { _announcedClockRestarts } }
 
     var joinBacklogSeconds: Double? {
         startLock.withLock { _joinBacklogSeconds }
@@ -1144,6 +1148,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     ready[nextToCommit] = nil
                     nextToCommit += 1
                     if segment.discontinuityBefore {
+                        if !segment.isRejoin { startLock.withLock { _announcedClockRestarts += 1 } }
                         // Phase 1 decision (design spec): the seam is logged, the actual
                         // timestamp handling rides on the producer's PTS-leap rebase
                         // heuristic downstream; a deterministic force-cut hint is a P2 item.

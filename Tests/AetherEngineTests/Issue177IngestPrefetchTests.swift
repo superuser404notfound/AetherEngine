@@ -41,18 +41,20 @@ struct Issue177IngestPrefetchTests {
         /// The first playlist response advertises only `initialWindow` segments without ENDLIST
         /// (the join takes the last few per the tracker's edge policy); every later response
         /// advertises all segments with ENDLIST, so the refresh delivers one large fresh batch.
-        init?(segments: [Data], delaysMs: [Int], initialWindow: Int) {
+        init?(segments: [Data], delaysMs: [Int], initialWindow: Int,
+              discontinuitiesBefore: Set<Int> = [], refreshedMediaSequence: Int = 0) {
             self.segments = segments
             self.delaysMs = delaysMs
 
-            func playlist(count: Int, endList: Bool) -> Data {
+            func playlist(count: Int, endList: Bool, mediaSequence: Int = 0) -> Data {
                 var lines = [
                     "#EXTM3U",
                     "#EXT-X-VERSION:3",
                     "#EXT-X-TARGETDURATION:1",
-                    "#EXT-X-MEDIA-SEQUENCE:0",
+                    "#EXT-X-MEDIA-SEQUENCE:\(mediaSequence)",
                 ]
                 for index in 0..<count {
+                    if discontinuitiesBefore.contains(index) { lines.append("#EXT-X-DISCONTINUITY") }
                     lines.append("#EXTINF:1.0,")
                     lines.append("seg\(index).ts")
                 }
@@ -60,7 +62,7 @@ struct Issue177IngestPrefetchTests {
                 return Data(lines.joined(separator: "\n").utf8)
             }
             firstPlaylist = playlist(count: initialWindow, endList: false)
-            finalPlaylist = playlist(count: segments.count, endList: true)
+            finalPlaylist = playlist(count: segments.count, endList: true, mediaSequence: refreshedMediaSequence)
 
             guard let listener = LoopbackListener(backlog: 16) else { return nil }
             self.listener = listener
@@ -248,6 +250,23 @@ struct Issue177IngestPrefetchTests {
         #expect(reader.terminalError == nil)
         #expect(got == expected)
         #expect(origin.concurrencyHighWater == 1, "the ingest overran the host's declared request ceiling")
+    }
+
+    /// 0: the refresh goes on where the join ended. 500: the window slid past the reader, which joins again.
+    @Test("only a discontinuity the playlist declares counts as an announced clock restart", arguments: [0, 500])
+    func announcedClockRestartsLeaveOutTheRejoin(refreshedMediaSequence: Int) async throws {
+        let segments = (0..<16).map { makeSegment(index: $0) }
+        let origin = try #require(LoopbackHLSOrigin(
+            segments: segments, delaysMs: [Int](repeating: 5, count: 16), initialWindow: 8,
+            discontinuitiesBefore: [12, 14], refreshedMediaSequence: refreshedMediaSequence))
+        defer { origin.stop() }
+
+        let reader = HLSLiveIngestReader(playlistURL: try #require(URL(string: "http://127.0.0.1:\(origin.port)/media.m3u8")))
+        defer { reader.close() }
+
+        let got = try await drain(reader, expectedBytes: .max)
+        #expect(got.suffix(188 * 4) == segments[15])
+        #expect(reader.announcedClockRestarts == 2)
     }
 
     @Test("the prefetch window narrows to the origin's request budget")

@@ -89,6 +89,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   `.avKit`, `suppressDisplayCriteria`, or `audioOnly`, the engine now resets any previously applied display criteria
   (deferring while another engine stays active). Engine-owned remote HLS video sessions also clear stale criteria once
   AVPlayer reports SDR, without bouncing HDR-to-HDR transitions.
+- **A live channel that airs one recording over and over keeps playing on the software path.** Each round repeats the
+  one before it to the byte. The replay guard took that for a source sending itself again after a reconnect and held back
+  whole rounds, so the picture stood still from the second one on. The guard now starts over when the HLS playlist
+  announces the restart (`EXT-X-DISCONTINUITY`). See
+  [formats.md](docs/formats.md#discontinuities-in-a-live-mpeg-ts-source).
 - **Skipping in a Blu-ray film no longer freezes the picture on the Apple TV 4K (1st generation) (reported by DerPicknicker on
   Discord).** After a skip or a resume the sound went on and the picture stood still or stayed black, for up to 17 s.
   Most keyframes of such a film are not IDRs, and this device showed a picture only from certain later keyframes on.

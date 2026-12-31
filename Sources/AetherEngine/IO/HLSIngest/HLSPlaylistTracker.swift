@@ -233,6 +233,7 @@ struct HLSPlaylistTracker {
                     programDateTime: first.programDateTime, byteRange: first.byteRange,
                     initSection: first.initSection
                 )
+                result[0].isRejoin = true
             }
             return result
         }

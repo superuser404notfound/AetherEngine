@@ -1127,6 +1127,7 @@ public final class Demuxer: @unchecked Sendable {
         // hint, which the engine's own reroutes and existing hosts pass as "mpegts".
         let source = (reader as? ProbeIOReader)?.wrappedReader ?? reader
         var hint = formatHint
+        liveIngest = source as? LiveIngestSourceInfo
         if let ingest = source as? LiveIngestSourceInfo,
            let resolved = ingest.resolveSegmentFormatHint(abortingWhen: { self.isCloseRequested }) {
             if resolved != formatHint {
@@ -4599,6 +4600,10 @@ public final class Demuxer: @unchecked Sendable {
     var timeSeekableReader: TimeSeekableIOReader? {
         (avioProvider as? CustomIOReaderBridge)?.timeSeekableReader
     }
+
+    private weak var liveIngest: LiveIngestSourceInfo?
+    /// Clock restarts a live HLS playlist announced so far; 0 for every other source.
+    var announcedClockRestarts: Int { liveIngest?.announcedClockRestarts ?? 0 }
 
     /// AE#1075: the open went through `openDASH`, so the container is the virtual fragmented MP4.
     /// Read from the provider rather than the container name, which a plain MP4 shares.

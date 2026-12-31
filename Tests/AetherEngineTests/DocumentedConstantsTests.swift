@@ -229,6 +229,13 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("Quarantine is bounded to 96 MiB and 10,000 packets", try documentation())
     }
 
+    func testAnnouncedRestartExpiryMatchesDocumentation() throws {
+        XCTAssertEqual(LiveReplayPacketReader.announcementHoldsForSeconds, 60)
+        XCTAssertEqual(LiveReplayPacketReader.announcementHoldsForBytes, 32 * 1_024 * 1_024)
+        assertDocumented("after 60 s of source clock and more than 32 MiB of packets", try documentation())
+        assertDocumented("after 60 s of source clock and 32 MiB of packets without one", try documentation())
+    }
+
     func testEndedSwitchFlagGraceMatchesDocumentation() throws {
         XCTAssertEqual(DisplayCriteriaController.endedSwitchFlagGraceMs, 1000)
         assertDocumented("until one second after the recorded end", try documentation())

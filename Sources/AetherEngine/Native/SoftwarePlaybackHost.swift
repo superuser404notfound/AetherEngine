@@ -4370,7 +4370,8 @@ final class SoftwarePlaybackHost {
         var lastSeenExtradata: Data? = nil
         let replayReader = LiveReplayPacketReader(videoIndex: videoStreamIndex, audioIndex: audioStreamIndex,
             videoTimeBase: videoTimeBaseSeconds, audioTimeBase: audioTimeBaseSeconds,
-            reconnectedAt: { demuxer.liveConnectionReplacedAt }, context: replayContext)
+            reconnectedAt: { demuxer.liveConnectionReplacedAt }, context: replayContext,
+            announcedClockRestarts: { demuxer.announcedClockRestarts })
 
         func awaitReaderAdmission() -> Bool {
             condition.lock()
@@ -5200,7 +5201,8 @@ final class SoftwarePlaybackHost {
         var loggedSeamCount = 0
         let replayReader = isLive && directLiveSource == nil ? LiveReplayPacketReader(videoIndex: videoStreamIndex,
             audioIndex: audioStreamIndex, videoTimeBase: videoTimeBaseSeconds,
-            audioTimeBase: audioTimeBaseSeconds, reconnectedAt: { demuxer.liveConnectionReplacedAt }, context: replayContext) : nil
+            audioTimeBase: audioTimeBaseSeconds, reconnectedAt: { demuxer.liveConnectionReplacedAt }, context: replayContext,
+            announcedClockRestarts: { demuxer.announcedClockRestarts }) : nil
         var replayGeneration = seekGeneration()
 
         // Clock-arming fallback bookkeeping: a declared audio track whose
