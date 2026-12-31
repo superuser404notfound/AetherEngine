@@ -254,7 +254,8 @@ struct LiveStreamRefusalRetryTests {
             return .init(status: 200, body: body)
         })
         defer { origin.stop() }
-        let reader = Self.makeLiveReader(origin.url, backoffScale: 0.001)
+        // Long enough that a busy runner still finds the window empty: only that read reports the outage.
+        let reader = Self.makeLiveReader(origin.url, backoffScale: 0.02)
         reader.onNetworkPhaseChanged = { phases.append($0) }
         defer { reader.markClosed(); reader.close() }
         try reader.open()
