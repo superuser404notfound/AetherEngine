@@ -130,13 +130,14 @@ extension AetherEngine {
             let reasonRaw = info[AVAudioSessionRouteChangeReasonKey] as? UInt
             let previous = info[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
             let portTypes = previous?.outputs.map(\.portType.rawValue) ?? []
+            // Each task captures `self` weakly on its own, Xcode 26 refuses two that share one capture.
             #if os(tvOS)
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
                 await self?.noteRouteChangeForHDMI(reasonRaw: reasonRaw, previousOutputPortTypes: portTypes)
             }
             #endif
             guard Self.routeRemovalShouldPause(reasonRaw: reasonRaw, previousOutputPortTypes: portTypes) else { return }
-            Task { @MainActor in self?.noteOutputRouteRemoved() }
+            Task { @MainActor [weak self] in self?.noteOutputRouteRemoved() }
         }
         retainLifecycleObserver(observer)
     }
