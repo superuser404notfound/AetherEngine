@@ -81,8 +81,6 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
-- **A pause on a very busy device no longer jumps back to before the last start (software path, AE#1325).** The clock of
-  the renderers can take more than a second to take over a new position. A pause in that time wrote the old one back.
 - **`setRate(_:)` ignores what is not a speed (AE#1511, reported by @jihongboo).** A negative rate or NaN passed the upper
   limit and ended up in `playbackRate`. Negative rates, NaN and the infinities now change nothing. 0 is still a pause.
 - **A dead live channel is no longer asked 180 times a second (AE#1520, reported by @cmcpherson274).** Some servers answer every

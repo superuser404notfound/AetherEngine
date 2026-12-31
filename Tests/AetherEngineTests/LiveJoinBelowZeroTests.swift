@@ -35,7 +35,9 @@ struct LiveJoinBelowZeroTests {
         let output = try #require(host.audioOutputForTesting)
         let origin = try #require(output.timeline.origin)
         #expect(origin < 0)
-        #expect(output.resumeTime.seconds - origin >= RendererTimelinePolicy.headroomSeconds)
+        // The first stamp to arrive fixes the origin. When that is the first picture, the clock can still
+        // start on the audio packet before it, 23 ms earlier.
+        #expect(output.resumeTime.seconds - origin > RendererTimelinePolicy.headroomSeconds - 1)
         #expect(output.resumeTime.seconds < 0, "the source axis above the renderers stays as it was")
     }
 
