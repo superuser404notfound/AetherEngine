@@ -1958,6 +1958,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         // A segment served from disk is part of the player's run too. Without it the restart for the next
         // one was published as a seek, and a host saw `isSeeking` while the picture played on.
         noteRequest(index)
+        noteServed(index)
         return url
     }
 
@@ -2356,10 +2357,13 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// file when progressive delivery is on (`SegmentCache.fetchSource`).
     func mediaSegmentSource(at index: Int, onSlow: (@Sendable () -> Void)?) -> SegmentSource? {
         noteRequest(index)
-        guard let onSlow, !isLive else { return serveSource(at: index) }
-        let signal = SlowServeSignal(thresholdSeconds: slowServeThresholdSeconds, onSlow: onSlow)
-        defer { signal.complete() }
-        return serveSource(at: index)
+        let signal = isLive ? nil : onSlow.map {
+            SlowServeSignal(thresholdSeconds: slowServeThresholdSeconds, onSlow: $0)
+        }
+        defer { signal?.complete() }
+        let source = serveSource(at: index)
+        if source != nil { noteServed(index) }
+        return source
     }
 
     // MARK: - Read-ahead restarts (AE#1217)
@@ -2378,32 +2382,54 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         return index > previous && index - previous <= 2
     }
 
+    /// Which of the player's segment requests continue its run.
+    struct RequestRun {
+        private var last: Int?
+        private var continuing = Set<Int>()
+        /// Asked for and not served yet. AVPlayer has two of these out at times, and its retry of the first
+        /// looks like a jump back from the second (3 of 42 outage runs, AE#1496).
+        private var open = Set<Int>()
+
+        func continues(_ index: Int) -> Bool { continuing.contains(index) }
+
+        mutating func request(_ index: Int) {
+            if open.contains(index) { return }
+            if let last, VideoSegmentProvider.requestContinuesRun(
+                index: index, previous: last, continuedBefore: continuing.contains(index)) {
+                // Bounded: only the requests still waiting on a restart decision matter.
+                if continuing.count > 32 { continuing.removeAll() }
+                continuing.insert(index)
+            } else {
+                // The player went elsewhere. Coming back to a segment it left waiting is a jump again.
+                continuing.remove(index)
+                open.removeAll()
+            }
+            open.insert(index)
+            last = index
+        }
+
+        mutating func served(_ index: Int) { open.remove(index) }
+    }
+
     private let requestRunLock = NSLock()
-    private var lastRequestIndex: Int?
-    private var continuingRequests = Set<Int>()
+    private var requestRun = RequestRun()
     private var readAheadRestarts = Set<Int>()
     /// Runs the restart at the gap after a resident jump target, off the thread serving the target.
     private let residentGapRestartQueue = DispatchQueue(
         label: "AetherEngine.VideoSegmentProvider.residentGapRestart", qos: .userInitiated)
 
     private func noteRequest(_ index: Int) {
-        requestRunLock.lock()
-        defer { requestRunLock.unlock() }
-        if let last = lastRequestIndex, Self.requestContinuesRun(
-            index: index, previous: last, continuedBefore: continuingRequests.contains(index)) {
-            // Bounded: only the requests still waiting on a restart decision matter.
-            if continuingRequests.count > 32 { continuingRequests.removeAll() }
-            continuingRequests.insert(index)
-        } else {
-            continuingRequests.remove(index)
-        }
-        lastRequestIndex = index
+        requestRunLock.withLock { requestRun.request(index) }
+    }
+
+    private func noteServed(_ index: Int) {
+        requestRunLock.withLock { requestRun.served(index) }
     }
 
     /// Recorded right before a restart fires, read by the session when it publishes the restart.
     private func noteRestartReason(_ index: Int) {
         requestRunLock.lock()
-        if continuingRequests.contains(index) {
+        if requestRun.continues(index) {
             if readAheadRestarts.count > 32 { readAheadRestarts.removeAll() }
             readAheadRestarts.insert(index)
         }

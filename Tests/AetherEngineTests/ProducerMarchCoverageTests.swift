@@ -145,4 +145,30 @@ struct ProducerMarchCoverageTests {
         // A retry of the same segment stays what its first request was.
         #expect(VideoSegmentProvider.requestContinuesRun(index: 32, previous: 32, continuedBefore: true))
     }
+
+    @Test("AE#1496: with two requests out, a retry of either one is no jump")
+    func retryOfAnOlderOpenRequest() {
+        var run = VideoSegmentProvider.RequestRun()
+        run.request(59)
+        run.served(59)
+        for index in [60, 61, 60, 61, 60] { run.request(index) }
+        #expect(run.continues(60) && run.continues(61))
+        // The next segment still follows the newest request, not the retried one.
+        run.served(60)
+        run.served(61)
+        run.request(63)
+        #expect(run.continues(63))
+    }
+
+    @Test("AE#1496: a jump back to a segment that was served, or left behind by another jump, stays a jump")
+    func jumpBackStaysAJump() {
+        var run = VideoSegmentProvider.RequestRun()
+        for index in [59, 60, 61] { run.request(index); run.served(index) }
+        run.request(60)
+        #expect(!run.continues(60))
+
+        var left = VideoSegmentProvider.RequestRun()
+        for index in [59, 60, 10, 60] { left.request(index) }
+        #expect(!left.continues(60))
+    }
 }

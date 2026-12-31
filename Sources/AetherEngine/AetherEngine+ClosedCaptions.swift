@@ -442,6 +442,13 @@ final class ClosedCaptionTap: @unchecked Sendable {
     }
 }
 
+extension TrackInfo {
+    /// Whether this is a CEA-608 or CEA-708 caption track, one with its own stream or one inside the video.
+    /// False for a caption track of an HLS playlist that AVPlayer plays itself: AVFoundation lists those as
+    /// ordinary subtitles (see `isHearingImpaired`).
+    public var isClosedCaption: Bool { AetherEngine.isEmbeddedClosedCaptionCodec(codec) }
+}
+
 extension AetherEngine {
 
     /// True when the subtitle stream at `streamIndex` is an in-band CEA-608/708 track (rendered by the CC

@@ -49,6 +49,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   Vision metadata, the way dovi_tool does. The picture data stays as it is. The HDR10+ tone curves are not carried over.
   Off by default. On an Apple TV 4K (A19), a Philips 65OLED810/12 switches to Dolby Vision for it. See
   [formats.md › HDR10+ to Dolby Vision](docs/formats.md#hdr10-to-dolby-vision).
+- **External subtitle tracks can be found by their URL (AE#1510, asked for by @jihongboo).** `externalSubtitleTrackIDs(for:)`
+  returns every id registered for a file, so a host needs no list of its own.
+- **A host can ask which tracks work as the second subtitle (AE#1512, asked for by @jihongboo).**
+  `canSelectSecondarySubtitleTrack(index:)` answers for the running session, and `TrackInfo.isClosedCaption` marks
+  CEA-608 and CEA-708 tracks.
 
 ### Changed
 
@@ -61,6 +66,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   `https://github.com/superuser404notfound/FFmpegBuild-SPM` and its `package:` name in the same step.** With both in the
   graph SwiftPM refuses to resolve. Apps that only list AetherEngine have nothing to do. See
   [installation.md › The FFmpeg package](docs/installation.md#the-ffmpeg-package).
+
+- **The ticker fix runs above 576 lines only (AE#1413).** `strict_still` gains at 1080i, and stays on there. On 480i and
+  576i television it gained no more than about 0.1 dB, so those sizes now save its GPU time. See
+  [formats.md › Deinterlacing](docs/formats.md#deinterlacing).
 
 ### Fixed
 
@@ -138,7 +147,8 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **A source that is still down no longer uses up every retry in a tenth of a second (AE#1496, reported and measured by
   @samimt55).** Once the reader's own reconnects were spent, the native path opened the source again at once, up to five
   times within 20 to 80 ms, and then failed. While not one byte arrives it now waits 2 to 15 s between tries, for a
-  minute in all. A retry nobody asked for by seeking is no longer reported as `isSeeking`.
+  minute in all. A retry nobody asked for by seeking is no longer reported as `isSeeking`, also when AVPlayer has two
+  requests out and repeats the older one.
 
 - **The software path asks a lost source again while it still has film to play (AE#1497, reported and measured by
   @samimt55).** After a failed read it played what it held and then failed, even when the source had been back for half

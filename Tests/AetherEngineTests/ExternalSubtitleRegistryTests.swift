@@ -36,6 +36,44 @@ struct ExternalSubtitleRegistryTests {
         #expect(c.id == AetherEngine.externalSubtitleTrackIDBase + 2)
     }
 
+    @Test("AE#1510: a file URL finds every track registered for it, and none once they are gone")
+    func idsForAURL() throws {
+        let engine = try AetherEngine()
+        let file = URL(fileURLWithPath: "/movies/film.mks")
+        let first = engine.addExternalSubtitleTrack(ExternalSubtitleTrack(url: file, sourceStreamIndex: 0))
+        _ = engine.addExternalSubtitleTrack(makeTrack("a"))
+        let second = engine.addExternalSubtitleTrack(ExternalSubtitleTrack(url: file, sourceStreamIndex: 1))
+        #expect(engine.externalSubtitleTrackIDs(for: URL(fileURLWithPath: "/movies/extras/../film.mks")) == [first.id, second.id])
+        #expect(engine.externalSubtitleTrackIDs(for: URL(string: "https://s/a.srt")!).count == 1)
+        #expect(engine.externalSubtitleTrackIDs(for: URL(string: "https://s/b.srt")!).isEmpty)
+        engine.removeExternalSubtitleTrack(id: first.id)
+        #expect(engine.externalSubtitleTrackIDs(for: file) == [second.id])
+        engine.stop()
+        #expect(engine.externalSubtitleTrackIDs(for: file).isEmpty)
+    }
+
+    @Test("AE#1512: which tracks can be the second subtitle")
+    func secondaryEligibility() throws {
+        func track(_ id: Int, _ codec: String, native: Bool = false) -> TrackInfo {
+            TrackInfo(id: id, name: "t", codec: codec, language: nil, isDefault: false, isNativelyRenderedSubtitle: native)
+        }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.loadedURL = URL(string: "https://s/film.mkv")!
+        engine.subtitleTracks = [
+            track(2, "subrip"), track(3, "hdmv_pgs_subtitle"), track(4, "eia_608"),
+            track(AetherEngine.a53ClosedCaptionTrackID, "eia_608"),
+            track(AetherEngine.cea708ClosedCaptionTrackIDBase + 2, "eia_708"),
+            track(200_000, "webvtt", native: true),
+            track(AetherEngine.liveSubtitleRenditionTrackIDBase, "webvtt"),
+        ]
+        let sidecar = engine.addExternalSubtitleTrack(makeTrack("a"))
+        #expect(engine.subtitleTracks.map(\.id).filter { engine.canSelectSecondarySubtitleTrack(index: $0) }
+                == [2, 3, sidecar.id])
+        #expect(!engine.canSelectSecondarySubtitleTrack(index: 9))
+        #expect(engine.subtitleTracks.filter(\.isClosedCaption).count == 3)
+    }
+
     @Test("removing the ACTIVE external track clears the primary subtitle")
     func removeActiveClears() throws {
         let engine = try AetherEngine()

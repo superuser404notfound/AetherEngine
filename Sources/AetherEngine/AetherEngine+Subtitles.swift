@@ -210,6 +210,17 @@ extension AetherEngine {
         selectSecondarySubtitleTrack(index: index, startAt: sourceTime)
     }
 
+    /// Whether `selectSecondarySubtitleTrack(index:)` can show this track in the running session: a registered
+    /// external file, or a track inside the source that the engine decodes itself. False for closed captions,
+    /// for tracks AVPlayer or a live playlist renders, and for an id that is not listed. The track already
+    /// showing as the primary one is not left out.
+    public func canSelectSecondarySubtitleTrack(index: Int) -> Bool {
+        if externalSubtitleRegistry[index] != nil { return true }
+        guard loadedURL != nil, let track = subtitleTracks.first(where: { $0.id == index }) else { return false }
+        return !track.isExternal && !track.isNativelyRenderedSubtitle && !track.isClosedCaption
+            && !Self.isLiveSubtitleRenditionTrackID(index)
+    }
+
     /// `selectSecondarySubtitleTrack(index:)` with an explicit source-PTS start anchor. The public form passes the
     /// live `sourceTime`; the audio-switch reload passes the pre-stopInternal snapshot, because a sourceTime read
     /// mid-reload has collapsed to the playlist axis and would re-arm the side demuxer ~producer-shift seconds
@@ -1797,6 +1808,15 @@ extension AetherEngine {
         } else {
             for track in options.externalSubtitles { registerExternalSubtitleTrack(track) }
         }
+    }
+
+    /// The ids of the registered external subtitle tracks that read `url`, in registration order. More than one
+    /// when a container is registered once per `sourceStreamIndex`. File URLs match in their standardized form,
+    /// others only when they are equal. Empty after `stop()` and for a new source.
+    public func externalSubtitleTrackIDs(for url: URL) -> [Int] {
+        func key(_ url: URL) -> URL { url.isFileURL ? url.standardizedFileURL : url }
+        let wanted = key(url)
+        return externalSubtitleRegistry.filter { key($0.value.url) == wanted }.keys.sorted()
     }
 
     /// Registration without the preference re-run; the load path runs its own selection at load end.

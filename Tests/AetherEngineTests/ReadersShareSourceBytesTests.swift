@@ -57,7 +57,7 @@ struct ReadersShareSourceBytesTests {
     }
 
     @Test("a reopened reader reads the head and the delivered range from the store, not the origin")
-    func reopenReadsFromTheStore() throws {
+    func reopenReadsFromTheStore() async throws {
         let size = 24 * Self.mb
         let data = Self.blob(size)
         let origin = try #require(KeepAliveRangeOrigin(data: data))
@@ -68,6 +68,8 @@ struct ReadersShareSourceBytesTests {
         let pump = Self.reader(origin, label: "pump", store: store, priority: .playback)
         try pump.open()
         #expect(Self.read(pump, at: 0, count: 8 * Self.mb) == data.prefix(8 * Self.mb))
+        // The reader hands bytes on before the store has them, and a close there drops the last few KB (AE#1325).
+        try await waitFor { store.status.residentBytes >= Int64(8 * Self.mb) }
         pump.markClosed(); pump.close()
 
         let reopen = Self.reader(origin, label: "pump", store: store, priority: .playback)
