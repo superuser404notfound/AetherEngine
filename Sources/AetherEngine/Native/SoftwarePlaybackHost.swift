@@ -133,42 +133,52 @@ final class SoftwarePlaybackHost {
     }
 
     /// Run off-main: disk construction queries volume capacity and opens temporary files.
+    ///
+    /// `.automatic` takes the memory store when the disk has no room or refuses. Without a store the decode
+    /// loop reads the source itself, and a source that stops answering then stops the loop but not the clock:
+    /// the film ran on without picture or sound, the defect of AE#1401. Nil only for `.disk`.
     nonisolated static func makePacketStore(
         storage: SoftwarePacketCacheStorage, forwardSegments: Int?,
         requestedBytes: Int? = nil, directory: URL = SoftwarePacketDiskFIFO.defaultParentDirectory,
         claims: RetentionClaims = .shared
     ) throws -> (any SoftwarePacketStore, Int, RetentionClaims.Claim?)? {
-        let memoryBudget: (forwardBytes: Int, historyBytes: Int)?
         switch storage {
-        case .automatic: memoryBudget = memoryPacketStoreBudget
-        case .disk: memoryBudget = nil
-        case .memory: memoryBudget = memoryPacketStoreBounds
+        case .memory: return makeMemoryPacketStore(memoryPacketStoreBounds)
+        case .disk: return try makeDiskPacketStore(forwardSegments: forwardSegments, requestedBytes: requestedBytes,
+                                                   directory: directory, claims: claims)
+        case .automatic:
+            if let budget = memoryPacketStoreBudget { return makeMemoryPacketStore(budget) }
+            if let store = try? makeDiskPacketStore(forwardSegments: forwardSegments, requestedBytes: requestedBytes,
+                                                    directory: directory, claims: claims) { return store }
+            EngineLog.emit("[SWHost] no room for the packet cache on disk", category: .swPlayback)
+            return makeMemoryPacketStore(memoryPacketStoreBounds)
         }
+    }
+
+    nonisolated private static func makeMemoryPacketStore(
+        _ budget: (forwardBytes: Int, historyBytes: Int)
+    ) -> (any SoftwarePacketStore, Int, RetentionClaims.Claim?) {
+        EngineLog.emit("[SWHost] packet cache in memory: forward \(budget.forwardBytes >> 20) MB, "
+               + "history \(budget.historyBytes >> 20) MB", category: .swPlayback)
+        return (SoftwarePacketMemoryFIFO(historyCapBytes: budget.historyBytes), budget.forwardBytes, nil)
+    }
+
+    nonisolated private static func makeDiskPacketStore(
+        forwardSegments: Int?, requestedBytes: Int?, directory: URL, claims: RetentionClaims
+    ) throws -> (any SoftwarePacketStore, Int, RetentionClaims.Claim?)? {
         let segments = HLSVideoEngine.clampedForwardWindow(forwardSegments)
-        let fifo: any SoftwarePacketStore
-        let bytes: Int
-        var claim: RetentionClaims.Claim?
-        if let memory = memoryBudget {
-            bytes = memory.forwardBytes
-            fifo = SoftwarePacketMemoryFIFO(historyCapBytes: memory.historyBytes)
-            EngineLog.emit("[SWHost] packet cache in memory: forward \(memory.forwardBytes >> 20) MB, "
-                   + "history \(memory.historyBytes >> 20) MB", category: .swPlayback)
-        } else {
-            let temp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            let available = (try? temp.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?
-                .volumeAvailableCapacity.map(Int64.init)
-            let capRelaxed = HLSVideoEngine.retentionCapRelaxed(forwardWindowSegments: segments)
-            let diskClaim = claims.claim(volumeAvailableBytes: available) {
-                packetCacheBudgetBytes(requestedBytes: requestedBytes, availableBytes: $0, capRelaxed: capRelaxed)
-            }
-            bytes = diskClaim.bytes
-            guard bytes > 0 else { return nil }
-            fifo = try SoftwarePacketDiskFIFO(
-                chunkTargetBytes: min(4 << 20, max(8, bytes)),
-                parentDirectory: directory)
-            claim = diskClaim
+        let temp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let available = (try? temp.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?
+            .volumeAvailableCapacity.map(Int64.init)
+        let capRelaxed = HLSVideoEngine.retentionCapRelaxed(forwardWindowSegments: segments)
+        let claim = claims.claim(volumeAvailableBytes: available) {
+            packetCacheBudgetBytes(requestedBytes: requestedBytes, availableBytes: $0, capRelaxed: capRelaxed)
         }
-        return (fifo, bytes, claim)
+        guard claim.bytes > 0 else { return nil }
+        let fifo = try SoftwarePacketDiskFIFO(
+            chunkTargetBytes: min(4 << 20, max(8, claim.bytes)),
+            parentDirectory: directory)
+        return (fifo, claim.bytes, claim)
     }
 
     // MARK: - Published state (mirrors NativeAVPlayerHost surface)

@@ -49,6 +49,29 @@ struct SoftwarePacketCacheStorageTests {
         #endif
     }
 
+    #if !os(tvOS)
+    @Test("Automatic takes the memory store when the disk has no room or refuses")
+    func automaticFallsBackToMemory() throws {
+        let full = RetentionClaims()
+        let others = full.claim(volumeAvailableBytes: 1 << 50) { _ in 1 << 50 }
+        defer { others.release() }
+        #expect(try SoftwarePlaybackHost.makePacketStore(storage: .disk, forwardSegments: 10, claims: full) == nil)
+        let (store, _, claim) = try #require(try SoftwarePlaybackHost.makePacketStore(
+            storage: .automatic, forwardSegments: 10, claims: full))
+        defer { try? store.close() }
+        #expect(store is SoftwarePacketMemoryFIFO)
+        #expect(claim == nil)
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([0]).write(to: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (refused, _, _) = try #require(try SoftwarePlaybackHost.makePacketStore(
+            storage: .automatic, forwardSegments: 10, directory: root, claims: RetentionClaims()))
+        defer { try? refused.close() }
+        #expect(refused is SoftwarePacketMemoryFIFO)
+    }
+    #endif
+
     @Test("A disk construction failure releases its claim and never substitutes memory")
     func diskFailureReleasesClaim() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -3516,7 +3516,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
    - It is on by default since AE#1129. A file whose first keyframe interval was 10.7 s started after 5.8 s without it and 2.8 s with it, at 25 Mbit/s. Set it to false to serve each segment only once it is cut.
    - A segment the producer abandons (restart, failed cut) ends its connection without the final chunk, so AVPlayer asks for it again.
 3. **`softwarePacketCacheStorage`.**
-   - `automatic` keeps the defaults: purgeable memory on tvOS, disk on other platforms.
+   - `automatic` keeps the defaults: purgeable memory on tvOS, disk on other platforms. When that disk has no room, the packets go to memory there too.
    - `disk` opts into temporary files, with the existing safeguards for the volume and the multi-session budget. Disk can compete with tvOS flash I/O; choosing it is no performance recommendation.
    - `memory` uses the existing bounded purgeable-memory store. Played history in memory may disappear and then need a source seek.
    - Local files that bypass packet caching, live DVR, and native HLS are unchanged.

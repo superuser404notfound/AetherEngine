@@ -84,6 +84,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **On a nearly full disk, a film on the software path ran on without picture and sound when its source stopped
+  answering.** The packet cache was left out when the disk had no room, and with it the pause from AE#1401. The cache now
+  moves to memory. iPhone, iPad and Mac only, since Apple TV keeps it in memory anyway. Found by a test that hung on a
+  loaded Mac (AE#1325).
 - **`setRate(_:)` ignores what is not a speed (AE#1511, reported by @jihongboo).** A negative rate or NaN passed the upper
   limit and ended up in `playbackRate`. Negative rates, NaN and the infinities now change nothing. 0 is still a pause.
 - **A dead live channel is no longer asked 180 times a second (AE#1520, reported by @cmcpherson274).** Some servers answer every

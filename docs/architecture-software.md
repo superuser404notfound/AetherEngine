@@ -886,7 +886,8 @@ Each session gets its own directory under `$TMPDIR/aether-software-packets/`, a 
 
 - Metadata reads and seek intent are main-thread safe. Disk operations and source reads stay on worker threads.
 - Stop releases the session's directory. Bounded stale cleanup uses session leases, without following symlinks or deleting live stores.
-- If creating the store fails, the original direct playback loop is still available.
+- If the disk has no room, or creating the store fails, the session keeps its packets in memory, with the bounds tvOS uses below. Free space that other sessions have already claimed counts as taken.
+- With `.disk` forced by the host there is no switch to memory. Playback then reads the source inside the decode loop, and a source that stops answering no longer pauses the film.
 - Cache corruption at runtime is a reported playback failure, not silently skipped data.
 
 **tvOS: memory.** On tvOS the same records live in purgeable memory instead (`SoftwarePacketMemoryFIFO`, bounds in `SoftwarePlaybackHost.memoryPacketStoreBudget`):
