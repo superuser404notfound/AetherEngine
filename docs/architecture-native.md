@@ -1102,7 +1102,7 @@ The host contract for all of this is in that api.md section; this page covers th
 
 A loss seen while video is wanted (`kVTInvalidSessionErr` from a decode) is reported by `HardwareVideoDecoder.onSessionLost`. The host rebuilds the session and repositions to the playhead, so the picture comes back on the frame the audio is at. If that happens in the background, or VT refuses the rebuild, the recovery waits for the next foreground return.
 
-**Scope.** The combined VOD loop, and live-without-DVR, which shares it. The DVR feeder loop is unchanged. Test it headless with `aetherctl bgaudio` (see [cli.md](cli.md)).
+**Scope.** The combined VOD loop, and live-without-DVR, which shares it. The DVR feeder loop is unchanged; `backgroundAudioOnly` also disables the live ring reader's headroom hold so the video gate does not stall audio when the display layer stops draining (see [architecture-software.md](architecture-software.md#live-audio-look-ahead-and-edge-rebuffer)). Test it headless with `aetherctl bgaudio` (see [cli.md](cli.md)).
 
 ### Paused-background grace window (iOS)
 

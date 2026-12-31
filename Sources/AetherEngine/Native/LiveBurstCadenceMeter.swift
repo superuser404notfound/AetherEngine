@@ -12,8 +12,9 @@ import Foundation
 /// to 4 s, so the session stalled three times in 40 s while KSPlayer, 22 to 27 s behind, played on.
 ///
 /// The meter is fed by the ring reader only. That reader runs ahead of playback whatever the
-/// transport does, so a gap it sees is the source's. The one wait the engine puts on it (a DVR
-/// recovery or a seek window) is reported through `interrupt()` and closes no gap.
+/// transport does, so a gap it sees is the source's. The waits the engine puts on it (a DVR
+/// recovery, a seek window, or a ring-headroom hold before evicting unplayed media) are reported
+/// through `interrupt()` and close no gap.
 ///
 /// Value type; the host keeps it under its own lock.
 struct LiveBurstCadenceMeter: Equatable, Sendable {

@@ -210,6 +210,498 @@ struct LiveSourceReplayTests {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    private final class HoldRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _heldCount = 0
+        private var _cursor = 0
+        private var _stopped = false
+        private var _done = false
+        var heldCount: Int { lock.withLock { _heldCount } }
+        var cursor: Int { get { lock.withLock { _cursor } } set { lock.withLock { _cursor = newValue } } }
+        var shouldStop: Bool { lock.withLock { _stopped } }
+        var done: Bool { lock.withLock { _done } }
+        func noteHeld() { lock.withLock { _heldCount += 1 } }
+        func stop() { lock.withLock { _stopped = true } }
+        func finish() { lock.withLock { _done = true } }
+    }
+
+    @Test("continuous reader holds before evicting the active cursor and resumes when it advances")
+    func readerHoldsBeforeEvictingCursorAndResumes() async throws {
+        let reader = MonotonicLoopingLiveReader(TinyTransportStreamFixture.data, stepSeconds: 8)
+        let demuxer = Demuxer()
+        try demuxer.open(reader: reader, formatHint: "mpegts", isLive: true)
+        let video = demuxer.videoStreamIndex
+        let tb = try #require(demuxer.stream(at: video)).pointee.time_base
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ring = try PacketRingBuffer(windowSeconds: 4, scratch: directory, byteBudget: 64 << 20)
+        let condition = NSCondition()
+        let state = HoldRecorder()
+        defer {
+            state.stop()
+            reader.close()
+            condition.withLock { condition.broadcast() }
+            ring.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        Thread.detachNewThread {
+            defer { demuxer.close(); state.finish() }
+            SoftwarePlaybackHost.runLiveReaderLoop(
+                demuxer: demuxer,
+                videoStreamIndex: video, audioStreamIndex: -1,
+                condition: condition, ring: ring,
+                videoTimeBaseSeconds: Double(tb.num) / Double(tb.den), audioTimeBaseSeconds: 0,
+                noteEdge: { _ in },
+                noteReaderHeld: { state.noteHeld() },
+                shouldHoldForBuffer: { ring.isNearEviction(cursorSeq: state.cursor) },
+                stopRequested: { state.shouldStop },
+                onError: { _ in state.stop() },
+                onSourceEnded: { state.stop() }
+            )
+        }
+        try await waitFor { state.heldCount > 0 }
+        let heldEnd = ring.seqBounds.end
+        #expect(ring.seqBounds.first <= state.cursor)
+        // Ring stops growing while held.
+        let advanced = try await waitFor(upTo: .milliseconds(120)) { ring.seqBounds.end > heldEnd }
+        #expect(!advanced)
+        #expect(ring.seqBounds.end == heldEnd)
+        #expect(ring.seqBounds.first <= state.cursor)
+
+        // Advancing the cursor opens headroom and reading resumes.
+        state.cursor = max(0, heldEnd - 1)
+        condition.withLock { condition.broadcast() }
+        try await waitFor { ring.seqBounds.end > heldEnd }
+        #expect(ring.seqBounds.first <= state.cursor)
+
+        // Stopping ends the hold cleanly.
+        state.stop()
+        condition.withLock { condition.broadcast() }
+        try await waitFor { state.done }
+    }
+
+    private final class AdmissionAndHeadroomGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _admitted = false
+        private var _holdForBuffer = false
+        private var _admissionChecks = 0
+        private var _holdChecks = 0
+        private var _heldCount = 0
+        private var _stopped = false
+        private var _done = false
+
+        var admissionChecks: Int { lock.withLock { _admissionChecks } }
+        var holdChecks: Int { lock.withLock { _holdChecks } }
+        var heldCount: Int { lock.withLock { _heldCount } }
+        var shouldStop: Bool { lock.withLock { _stopped } }
+        var done: Bool { lock.withLock { _done } }
+
+        func mayAdvance() -> Bool {
+            lock.withLock {
+                _admissionChecks += 1
+                // Admit the initial pre-read check so packet #1 is read and reaches the post-read
+                // wait before `ring.append`, then hold admission until the test settles the seek.
+                if _admissionChecks == 1 { return true }
+                return _admitted
+            }
+        }
+
+        func shouldHold() -> Bool {
+            lock.withLock {
+                if _holdForBuffer { _holdChecks += 1 }
+                return _holdForBuffer
+            }
+        }
+
+        /// Atomically mirrors `seekLiveDVR` settling: admission opens (`seekWindowOpen = false`)
+        /// at the same time playback resumes (`isPlaying = true`), engaging buffer headroom hold.
+        func openAdmissionAndEngageHeadroomHold() {
+            lock.withLock {
+                _admitted = true
+                _holdForBuffer = true
+            }
+        }
+
+        func releaseHeadroomHold() { lock.withLock { _holdForBuffer = false } }
+        func noteHeld() { lock.withLock { _heldCount += 1 } }
+        func stop() { lock.withLock { _stopped = true } }
+        func finish() { lock.withLock { _done = true } }
+    }
+
+    @Test("reader re-checks buffer headroom when admission clears instead of appending through a seek settle")
+    func readerReChecksHeadroomWhenAdmissionClearsWithoutAppending() async throws {
+        let reader = MonotonicLoopingLiveReader(TinyTransportStreamFixture.data, stepSeconds: 8)
+        let demuxer = Demuxer()
+        try demuxer.open(reader: reader, formatHint: "mpegts", isLive: true)
+        let video = demuxer.videoStreamIndex
+        let tb = try #require(demuxer.stream(at: video)).pointee.time_base
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ring = try PacketRingBuffer(windowSeconds: 30, scratch: directory, byteBudget: 64 << 20)
+        let condition = NSCondition()
+        let gate = AdmissionAndHeadroomGate()
+        defer {
+            gate.stop()
+            reader.close()
+            condition.withLock { condition.broadcast() }
+            ring.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        Thread.detachNewThread {
+            defer { demuxer.close(); gate.finish() }
+            SoftwarePlaybackHost.runLiveReaderLoop(
+                demuxer: demuxer,
+                videoStreamIndex: video, audioStreamIndex: -1,
+                condition: condition, ring: ring,
+                videoTimeBaseSeconds: Double(tb.num) / Double(tb.den), audioTimeBaseSeconds: 0,
+                noteEdge: { _ in },
+                noteReaderHeld: { gate.noteHeld() },
+                readerMayAdvance: { gate.mayAdvance() },
+                shouldHoldForBuffer: { gate.shouldHold() },
+                stopRequested: { gate.shouldStop },
+                onError: { _ in gate.stop() },
+                onSourceEnded: { gate.stop() }
+            )
+        }
+        // Wait until packet #1 is in hand and parked on the post-read admission gate (headroom hold off).
+        try await waitFor { gate.admissionChecks >= 2 || gate.done }
+        #expect(ring.seqBounds.end == 0)
+
+        // Admission opens and buffer headroom engages together (as when seekLiveDVR finishes).
+        gate.openAdmissionAndEngageHeadroomHold()
+        condition.withLock { condition.broadcast() }
+        try await waitFor { gate.holdChecks >= 1 || ring.seqBounds.end > 0 || gate.done }
+        #expect(gate.holdChecks >= 1)
+        #expect(ring.seqBounds.end == 0)
+
+        // Once headroom clears, reading proceeds normally.
+        gate.releaseHeadroomHold()
+        condition.withLock { condition.broadcast() }
+        try await waitFor { ring.seqBounds.end > 0 || gate.done }
+        #expect(ring.seqBounds.end > 0)
+
+        gate.stop()
+        condition.withLock { condition.broadcast() }
+        try await waitFor { gate.done }
+    }
+
+    /// Repeats an MPEG-TS clip with monotonically advancing PES timestamps so `LiveReplayPacketReader`
+    /// treats each loop as new forward broadcast media (simulating a multi-minute recording in progress).
+    private static func shiftedTransportStream(_ base: Data, offsetTicks: Int64) -> Data {
+        guard offsetTicks != 0 else { return base }
+        var out = base
+        let mask: Int64 = (1 << 33) - 1
+        func readStamp(at i: Int) -> Int64 {
+            let b0 = Int64(out[i])
+            let b1 = Int64(out[i + 1])
+            let b2 = Int64(out[i + 2])
+            let b3 = Int64(out[i + 3])
+            let b4 = Int64(out[i + 4])
+            return ((b0 & 0x0E) << 29) | (b1 << 22) | ((b2 & 0xFE) << 14) | (b3 << 7) | (b4 >> 1)
+        }
+        func writeStamp(_ value: Int64, marker: UInt8, at i: Int) {
+            let v = value & mask
+            out[i] = marker | UInt8((v >> 29) & 0x0E) | 0x01
+            out[i + 1] = UInt8((v >> 22) & 0xFF)
+            out[i + 2] = UInt8((v >> 14) & 0xFE) | 0x01
+            out[i + 3] = UInt8((v >> 7) & 0xFF)
+            out[i + 4] = UInt8((v << 1) & 0xFE) | 0x01
+        }
+        var pkt = 0
+        while pkt + 188 <= out.count {
+            defer { pkt += 188 }
+            guard out[pkt] == 0x47, (out[pkt + 1] & 0x40) != 0 else { continue } // PUSI set
+            let afc = (out[pkt + 3] >> 4) & 0x03
+            guard afc == 1 || afc == 3 else { continue }
+            var off = pkt + 4
+            if afc == 3 {
+                let len = Int(out[off])
+                off += 1 + len
+            }
+            guard off + 14 <= pkt + 188,
+                  out[off] == 0, out[off + 1] == 0, out[off + 2] == 1 else { continue }
+            let streamID = out[off + 3]
+            guard streamID >= 0xC0 && streamID <= 0xEF else { continue }
+            let flags = out[off + 7]
+            let ptsDts = (flags >> 6) & 0x03
+            let hdrStart = off + 9
+            if ptsDts == 2, hdrStart + 5 <= pkt + 188 {
+                let pts = (readStamp(at: hdrStart) + offsetTicks) & mask
+                writeStamp(pts, marker: 0x20, at: hdrStart)
+            } else if ptsDts == 3, hdrStart + 10 <= pkt + 188 {
+                let pts = (readStamp(at: hdrStart) + offsetTicks) & mask
+                let dts = (readStamp(at: hdrStart + 5) + offsetTicks) & mask
+                writeStamp(pts, marker: 0x30, at: hdrStart)
+                writeStamp(dts, marker: 0x10, at: hdrStart + 5)
+            }
+        }
+        return out
+    }
+
+    private final class MonotonicLoopingLiveReader: IOReader, @unchecked Sendable {
+        private let base: Data
+        private let stepTicks: Int64
+        private let lock = NSLock()
+        private var current: Data
+        private var loopIndex: Int64 = 0
+        private var position = 0
+        private var closed = false
+        init(_ base: Data, stepSeconds: Double) {
+            self.base = base
+            self.stepTicks = Int64(stepSeconds * 90_000)
+            self.current = base
+        }
+        var discImageProbeEnabled: Bool { false }
+        func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
+            guard let buffer, size > 0 else { return -1 }
+            return lock.withLock {
+                guard !closed, !current.isEmpty else { return 0 }
+                let n = min(Int(size), current.count - position)
+                current.withUnsafeBytes { raw in
+                    _ = memcpy(buffer, raw.baseAddress! + position, n)
+                }
+                position += n
+                if position >= current.count {
+                    position = 0
+                    loopIndex += 1
+                    current = LiveSourceReplayTests.shiftedTransportStream(base, offsetTicks: loopIndex * stepTicks)
+                }
+                return Int32(n)
+            }
+        }
+        func seek(offset: Int64, whence: Int32) -> Int64 { -1 }
+        func close() { lock.withLock { closed = true } }
+        func cancel() { close() }
+    }
+
+    @Test("continuous reader does not hold a large DVR ring past sixty seconds")
+    func readerDoesNotHoldLargeDVRRingPastSixtySeconds() async throws {
+        // TinyTransportStreamFixture is 8 s; looping with +8 s PTS steps delivers > 75 s of genuinely
+        // new forward media at link speed.
+        let reader = MonotonicLoopingLiveReader(TinyTransportStreamFixture.data, stepSeconds: 8)
+        let demuxer = Demuxer()
+        try demuxer.open(reader: reader, formatHint: "mpegts", isLive: true)
+        let video = demuxer.videoStreamIndex
+        let tb = try #require(demuxer.stream(at: video)).pointee.time_base
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ring = try PacketRingBuffer(windowSeconds: 4 * 3600, scratch: directory, byteBudget: 64 << 20)
+        let condition = NSCondition()
+        let state = HoldRecorder()
+        defer {
+            state.stop()
+            reader.close()
+            condition.withLock { condition.broadcast() }
+            ring.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        Thread.detachNewThread {
+            defer { demuxer.close(); state.finish() }
+            SoftwarePlaybackHost.runLiveReaderLoop(
+                demuxer: demuxer,
+                videoStreamIndex: video, audioStreamIndex: -1,
+                condition: condition, ring: ring,
+                videoTimeBaseSeconds: Double(tb.num) / Double(tb.den), audioTimeBaseSeconds: 0,
+                noteEdge: { _ in },
+                noteReaderHeld: { state.noteHeld() },
+                shouldHoldForBuffer: { ring.isNearEviction(cursorSeq: state.cursor) },
+                stopRequested: { state.shouldStop },
+                onError: { _ in state.stop() },
+                onSourceEnded: { state.stop() }
+            )
+        }
+        // Wait until > 75 s of video has landed in the ring ahead of cursor 0.
+        let hasDepth: @Sendable () -> Bool = {
+            let bounds = ring.seqBounds
+            guard bounds.end > bounds.first,
+                  let startPts = ring.pts(atSeq: bounds.first),
+                  let endPts = ring.pts(atSeq: bounds.end - 1) else { return false }
+            return endPts - startPts >= 75
+        }
+        try await waitFor { hasDepth() || state.done }
+        #expect(hasDepth())
+        #expect(state.heldCount == 0)
+        state.stop()
+        condition.withLock { condition.broadcast() }
+        try await waitFor { state.done }
+    }
+
+    @Test("continuous reader holds a byte-capped ring before evicting the active cursor")
+    func readerHoldsByteCappedRingBeforeEvictingCursor() async throws {
+        let clip = try LongGOPTransportStreamFixture.data()
+        let reader = MonotonicLoopingLiveReader(clip, stepSeconds: 32)
+        let demuxer = Demuxer()
+        try demuxer.open(reader: reader, formatHint: "mpegts", isLive: true)
+        let video = demuxer.videoStreamIndex
+        let tb = try #require(demuxer.stream(at: video)).pointee.time_base
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Huge time window (4 h), tight byte cap (32 KiB) so byte eviction hits long before time.
+        let ring = try PacketRingBuffer(windowSeconds: 4 * 3600, scratch: directory, byteBudget: 32 << 10,
+                                        chunkTargetBytes: 4 << 10)
+        let condition = NSCondition()
+        let state = HoldRecorder()
+        defer {
+            state.stop()
+            reader.close()
+            condition.withLock { condition.broadcast() }
+            ring.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        Thread.detachNewThread {
+            defer { demuxer.close(); state.finish() }
+            SoftwarePlaybackHost.runLiveReaderLoop(
+                demuxer: demuxer,
+                videoStreamIndex: video, audioStreamIndex: -1,
+                condition: condition, ring: ring,
+                videoTimeBaseSeconds: Double(tb.num) / Double(tb.den), audioTimeBaseSeconds: 0,
+                noteEdge: { _ in },
+                noteReaderHeld: { state.noteHeld() },
+                shouldHoldForBuffer: { ring.isNearEviction(cursorSeq: state.cursor) },
+                stopRequested: { state.shouldStop },
+                onError: { _ in state.stop() },
+                onSourceEnded: { state.stop() }
+            )
+        }
+        try await waitFor { state.heldCount > 0 || state.done }
+        #expect(state.heldCount > 0)
+        #expect(ring.seqBounds.first <= state.cursor)
+        state.stop()
+        condition.withLock { condition.broadcast() }
+        try await waitFor { state.done }
+    }
+
+    private final class BroadcastWaitProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _parked = false
+        private var _woke = false
+        var parked: Bool { lock.withLock { _parked } }
+        var woke: Bool { lock.withLock { _woke } }
+        func markParked() { lock.withLock { _parked = true } }
+        func markWoke() { lock.withLock { _woke = true } }
+    }
+
+    @Test("reader does not hold during backgroundAudioOnly and advances freely past the cursor")
+    @MainActor
+    func readerDoesNotHoldDuringBackgroundAudioOnly() async throws {
+        let reader = MonotonicLoopingLiveReader(TinyTransportStreamFixture.data, stepSeconds: 8)
+        let demuxer = Demuxer()
+        try demuxer.open(reader: reader, formatHint: "mpegts", isLive: true)
+        let video = demuxer.videoStreamIndex
+        let tb = try #require(demuxer.stream(at: video)).pointee.time_base
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ring = try PacketRingBuffer(windowSeconds: 4, scratch: directory, byteBudget: 64 << 20)
+        let host = SoftwarePlaybackHost()
+        host.isPlaying = true
+        host.markLiveJoinCompletedForTesting()
+        host.enterBackgroundAudioOnly()
+        let condition = host.ringConditionForTesting
+        let state = HoldRecorder()
+        defer {
+            state.stop()
+            host.stop()
+            condition.withLock { condition.broadcast() }
+            reader.close()
+            ring.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        Thread.detachNewThread {
+            defer { demuxer.close(); state.finish() }
+            SoftwarePlaybackHost.runLiveReaderLoop(
+                demuxer: demuxer,
+                videoStreamIndex: video, audioStreamIndex: -1,
+                condition: condition, ring: ring,
+                videoTimeBaseSeconds: Double(tb.num) / Double(tb.den), audioTimeBaseSeconds: 0,
+                noteEdge: { _ in },
+                noteReaderHeld: { state.noteHeld() },
+                shouldHoldForBuffer: { host.isRingAtBufferHeadroom(ring) },
+                stopRequested: { host.stopRequested || state.shouldStop },
+                onError: { _ in state.stop() },
+                onSourceEnded: { state.stop() }
+            )
+        }
+        try await waitFor { ring.seqBounds.first > 0 || state.heldCount > 0 || state.done }
+        #expect(ring.seqBounds.first > 0)
+        #expect(state.heldCount == 0)
+        host.stopRequested = true
+        try await waitFor { state.done }
+    }
+
+    @Test("entering backgroundAudioOnly wakes an already-held reader promptly")
+    @MainActor
+    func enteringBackgroundAudioOnlyWakesHeldReaderPromptly() async throws {
+        let reader = MonotonicLoopingLiveReader(TinyTransportStreamFixture.data, stepSeconds: 8)
+        let demuxer = Demuxer()
+        try demuxer.open(reader: reader, formatHint: "mpegts", isLive: true)
+        let video = demuxer.videoStreamIndex
+        let tb = try #require(demuxer.stream(at: video)).pointee.time_base
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ring = try PacketRingBuffer(windowSeconds: 4, scratch: directory, byteBudget: 64 << 20)
+        let host = SoftwarePlaybackHost()
+        host.isPlaying = true
+        host.markLiveJoinCompletedForTesting()
+        let condition = host.ringConditionForTesting
+        let state = HoldRecorder()
+        let broadcastProbe = BroadcastWaitProbe()
+        defer {
+            state.stop()
+            host.stop()
+            condition.withLock { condition.broadcast() }
+            reader.close()
+            ring.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        Thread.detachNewThread {
+            defer { demuxer.close(); state.finish() }
+            SoftwarePlaybackHost.runLiveReaderLoop(
+                demuxer: demuxer,
+                videoStreamIndex: video, audioStreamIndex: -1,
+                condition: condition, ring: ring,
+                videoTimeBaseSeconds: Double(tb.num) / Double(tb.den), audioTimeBaseSeconds: 0,
+                noteEdge: { _ in },
+                noteReaderHeld: { state.noteHeld() },
+                shouldHoldForBuffer: { host.isRingAtBufferHeadroom(ring) },
+                stopRequested: { host.stopRequested || state.shouldStop },
+                onError: { _ in state.stop() },
+                onSourceEnded: { state.stop() }
+            )
+        }
+        try await waitFor { state.heldCount > 0 || state.done }
+        #expect(state.heldCount > 0)
+        let heldEnd = ring.seqBounds.end
+        #expect(ring.seqBounds.first == 0)
+
+        // Park a detached waiter on an unbounded condition.wait() so this test proves the
+        // setter's own transport.broadcast() wakes waiters (not masked by 50 ms reader polling).
+        Thread.detachNewThread {
+            condition.lock()
+            broadcastProbe.markParked()
+            while !host.backgroundAudioOnly && !state.shouldStop {
+                condition.wait()
+            }
+            broadcastProbe.markWoke()
+            condition.unlock()
+        }
+        try await waitFor { broadcastProbe.parked }
+        // Acquiring `condition` here proves the waiter has already entered `condition.wait()`,
+        // which atomically releases the lock.
+        condition.withLock {}
+
+        host.enterBackgroundAudioOnly()
+        try await waitFor { broadcastProbe.woke }
+        #expect(broadcastProbe.woke)
+        try await waitFor { (ring.seqBounds.end > heldEnd && ring.seqBounds.first > 0) || state.done }
+        #expect(ring.seqBounds.end > heldEnd)
+        #expect(ring.seqBounds.first > 0)
+
+        state.stop()
+        host.stopRequested = true
+        condition.withLock { condition.broadcast() }
+        try await waitFor { state.done }
+    }
+
     @Test("software admission removes real H264/AAC replay before the DVR timeline")
     func softwarePacketAdmission() throws {
         let clip = try fixture(data: Self.audioVideoFixture(), headFrames: 12, replayStartFrame: 2)
