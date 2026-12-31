@@ -936,7 +936,7 @@ See [whole-probe limits and cancellation](api.md#whole-probe-limits-and-cancella
 
 `LoadOptions.convertsHDR10PlusToDolbyVision` plays an HDR10+ film as Dolby Vision. It is for a TV that has Dolby Vision and no HDR10+ (LG, Sony, most projectors). Such a TV ignores the HDR10+ and shows the film as plain HDR10, with one static grade from start to end. Off by default. Built by @stoleneggplant.
 
-**Not tried on a TV yet.** The generated metadata is checked against dovi_tool, but nobody has seen the result on a display.
+**On a TV.** On an Apple TV 4K (A19, tvOS 27.3.1) with 4K SDR as its format and Match Dynamic Range on, a Philips 65OLED810/12 switches to Dolby Vision for an HDR10+ title. The generated metadata is checked against dovi_tool.
 
 **What the engine sends.** Dolby Vision Profile 8.1, on the same route as a film that has it on disc (`hvc1`, `dvvC`, `SUPPLEMENTAL-CODECS="dvh1.08.LL/db1p"`, Dolby Vision display criteria).
 

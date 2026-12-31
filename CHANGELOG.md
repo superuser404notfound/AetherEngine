@@ -44,7 +44,7 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   FunnyBoy on Discord).** Such a TV gets an HDR10+ film as plain HDR10 otherwise, with one setting for the whole film.
   With `LoadOptions.convertsHDR10PlusToDolbyVision` the engine turns the brightness values of each scene into Dolby
   Vision metadata, the way dovi_tool does. The picture data stays as it is. The HDR10+ tone curves are not carried over.
-  Off by default, and not tried on a TV yet. See
+  Off by default. Tried on an Apple TV 4K (A19) with a Philips 65OLED810/12. See
   [formats.md › HDR10+ to Dolby Vision](docs/formats.md#hdr10-to-dolby-vision).
 
 ### Changed
