@@ -39,7 +39,9 @@ final class LiveReplayPacketReader: @unchecked Sendable {
     /// An announced restart whose clock goes on (an ad break) excuses no later step back. It expires once this much
     /// source clock has passed and more was read than the ingest can queue in front of the announced segment. The
     /// queue is bounded by bytes, so on a low bitrate it holds more than this many seconds.
+    /// A full queue still takes one whole segment more, hence twice its capacity.
     static let announcementHoldsForSeconds = 60.0
+    static let announcementHoldsForBytes = 2 * HLSLiveIngestReader.maximumQueuedBytes
     private let ingestQueueBytes: Int
     private var readBytes = 0
 
@@ -81,7 +83,7 @@ final class LiveReplayPacketReader: @unchecked Sendable {
     init(videoIndex: Int32, audioIndex: Int32, videoTimeBase: Double, audioTimeBase: Double,
          reconnectedAt: @escaping () -> Date? = { nil }, context: LiveReplayContext? = nil,
          announcedClockRestarts: @escaping () -> Int = { 0 },
-         ingestQueueBytes: Int = HLSLiveIngestReader.maximumQueuedBytes) {
+         ingestQueueBytes: Int = announcementHoldsForBytes) {
         self.videoIndex = videoIndex
         self.audioIndex = audioIndex
         self.videoTimeBase = videoTimeBase

@@ -231,9 +231,9 @@ final class DocumentedConstantsTests: XCTestCase {
 
     func testAnnouncedRestartExpiryMatchesDocumentation() throws {
         XCTAssertEqual(LiveReplayPacketReader.announcementHoldsForSeconds, 60)
-        XCTAssertEqual(HLSLiveIngestReader.maximumQueuedBytes, 16 * 1_024 * 1_024)
-        assertDocumented("after 60 s of source clock and more than 16 MiB of packets", try documentation())
-        assertDocumented("after 60 s of source clock and 16 MiB of packets without one", try documentation())
+        XCTAssertEqual(LiveReplayPacketReader.announcementHoldsForBytes, 32 * 1_024 * 1_024)
+        assertDocumented("after 60 s of source clock and more than 32 MiB of packets", try documentation())
+        assertDocumented("after 60 s of source clock and 32 MiB of packets without one", try documentation())
     }
 
     func testEndedSwitchFlagGraceMatchesDocumentation() throws {
