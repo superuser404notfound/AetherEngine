@@ -3579,7 +3579,11 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                     rateLimitStreak = 0             // real progress clears the 429 give-up streak (#71)
                     credentialRefusalStreak = 0     // and the credential one (#792)
                     rateLimitStreakStartedAt = nil
-                    emitNetworkPhase(.flowing)      // recovered: source delivering again (#85/#410)
+                    // A dead channel that repeats itself has not recovered: between two waits its answer
+                    // read `.playing` for as long as it took (AE#1520).
+                    if !(liveFloodCharged && liveConnectionRepeatsLocked && liveSourceFloodsLocked) {
+                        emitNetworkPhase(.flowing)      // recovered: source delivering again (#85/#410)
+                    }
                 }
                 // No flow installed and the consumer has drawn down to low water: request at the
                 // frontier. #220/#310 built this for PLANNED ends (a range delivered in full, a

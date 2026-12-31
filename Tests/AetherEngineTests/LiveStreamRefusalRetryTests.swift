@@ -243,6 +243,35 @@ struct LiveStreamRefusalRetryTests {
         #expect(origin.requestCount < 40, "\(origin.requestCount) requests")
     }
 
+    @Test("a dead channel stays reconnecting between the waits, and one that comes back reads as delivering")
+    func repeatedAnswersAreNoRecovery() throws {
+        let tail = Self.streamBytes(count: 1089)
+        let phases = Phases()
+        // Fifteen of the same: ten until the rule applies, then a few waits. Then the channel is back.
+        let origin = try #require(ScriptedOrigin { index in
+            var body = tail
+            if index >= 15 { body[1] = 0x55 }
+            return .init(status: 200, body: body)
+        })
+        defer { origin.stop() }
+        let reader = Self.makeLiveReader(origin.url, backoffScale: 0.001)
+        reader.onNetworkPhaseChanged = { phases.append($0) }
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        let drained = Self.drain(reader, expectedBytes: tail.count * 16)
+
+        #expect(drained.failure == nil)
+        #expect(phases.all == [.flowing, .reconnecting, .flowing])
+    }
+
+    private final class Phases: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen: [ReaderNetworkPhase] = []
+        func append(_ phase: ReaderNetworkPhase) { lock.withLock { seen.append(phase) } }
+        var all: [ReaderNetworkPhase] { lock.withLock { seen } }
+    }
+
     @Test("a looped clip longer than a dead channel's tail keeps playing")
     func longerLoopKeepsGoing() throws {
         let clip = Self.streamBytes(count: 3_000)   // 564 KB
