@@ -27,6 +27,7 @@ final class LiveRecordingTap: @unchecked Sendable {
     private var ring: RecordingLookbackRing?
 
     var lookbackRing: RecordingLookbackRing? { lock.withLock { ring } }
+    var isRecording: Bool { lock.withLock { sink != nil } }
 
     /// Starts keeping `seconds` of source packets. Called once the route knows its streams, before
     /// its read loop runs. A ring that cannot be created leaves the lookback off and says so.

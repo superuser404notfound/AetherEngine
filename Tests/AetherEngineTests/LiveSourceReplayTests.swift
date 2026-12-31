@@ -595,6 +595,7 @@ struct LiveSourceReplayTests {
         let host = SoftwarePlaybackHost()
         host.isPlaying = true
         host.markLiveJoinCompletedForTesting()
+        host.armClockForTesting()
         host.enterBackgroundAudioOnly()
         let condition = host.ringConditionForTesting
         let state = HoldRecorder()
@@ -642,6 +643,7 @@ struct LiveSourceReplayTests {
         let host = SoftwarePlaybackHost()
         host.isPlaying = true
         host.markLiveJoinCompletedForTesting()
+        host.armClockForTesting()
         let condition = host.ringConditionForTesting
         let state = HoldRecorder()
         let broadcastProbe = BroadcastWaitProbe()

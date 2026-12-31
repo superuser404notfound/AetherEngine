@@ -1175,13 +1175,18 @@ final class SoftwarePlaybackHost {
     /// paused (timeshift keeps advancing the live edge), and while `backgroundAudioOnly` is active
     /// (the display layer stops draining in the background, so the ring feeder parks at the video
     /// gate and holding the reader would starve background audio into silence).
+    ///
+    /// Off until the clock runs: a declared audio track that starts late has to be read before anything
+    /// can start, and a held reader would never get to it. Off while a recording runs, which takes its packets
+    /// from this reader: a source that drops off during a hold would leave a hole in the file.
     nonisolated func isRingAtBufferHeadroom(_ ring: PacketRingBuffer) -> Bool {
         guard isPlaying, !backgroundAudioOnly else { return false }
         feedLock.lock()
         let joined = _liveJoinCompleted
         let cursor = _feedCursor
+        let armed = _clockArmed
         feedLock.unlock()
-        guard joined else { return false }
+        guard joined, armed, !recordingTap.isRecording else { return false }
         return ring.isNearEviction(cursorSeq: cursor)
     }
 
@@ -3189,6 +3194,7 @@ final class SoftwarePlaybackHost {
     var videoSessionRetryAttemptsForTesting: Int { videoSessionRetry.attempts }
     var appInBackgroundForTesting: Bool { appInBackground }
     nonisolated var ringConditionForTesting: NSCondition { transport.condition }
+    func armClockForTesting() { clockArmed = true }
     nonisolated func markLiveJoinCompletedForTesting() { markLiveJoinCompleted() }
     #endif
 

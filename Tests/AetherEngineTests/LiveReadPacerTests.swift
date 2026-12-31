@@ -513,6 +513,11 @@ struct LiveReadPacerTests {
         #expect(chunkFiles.count == 1)
     }
 
+    private final class NoSink: LiveRecordingSink, @unchecked Sendable {
+        func accept(packetBytes: UnsafeRawBufferPointer, sourceStreamIndex: Int32, pts: Int64, dts: Int64,
+                    duration: Int64, isKeyframe: Bool) {}
+    }
+
     @Test("shared ring headroom predicate is off during backgroundAudioOnly so reader and clockAction agree")
     @MainActor
     func test_isRingAtBufferHeadroom_offDuringBackgroundAudioOnly() throws {
@@ -533,6 +538,9 @@ struct LiveReadPacerTests {
         #expect(!host.isRingAtBufferHeadroom(ring))
 
         host.markLiveJoinCompletedForTesting()
+        // Before the clock runs: a late audio track still has to be read.
+        #expect(!host.isRingAtBufferHeadroom(ring))
+        host.armClockForTesting()
         // Paused: off so timeshift keeps advancing the live edge.
         host.isPlaying = false
         #expect(!host.isRingAtBufferHeadroom(ring))
@@ -548,6 +556,12 @@ struct LiveReadPacerTests {
             sourceEnded: false,
             ringAtHeadroom: host.isRingAtBufferHeadroom(ring)
         ) == .none)
+
+        // A running recording takes its packets from the reader, so nothing holds it.
+        host.recordingTap.setSink(NoSink())
+        #expect(!host.isRingAtBufferHeadroom(ring))
+        host.recordingTap.setSink(nil)
+        #expect(host.isRingAtBufferHeadroom(ring))
 
         // Background audio-only: shared predicate must return false so the reader does not hold
         // and ringAtHeadroom does not suppress underrun pauses into silent clock advance.

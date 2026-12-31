@@ -12,12 +12,12 @@ the public-API contract.
 
 ### Fixed
 
-- **Hold the software ring reader before evicting unplayed media.** A live source served faster than real time
+- **Hold the software ring reader before evicting unplayed media (PR #1534 by @moofone).** A live source served faster than real time
   (such as a looping clip delivered at download speed) could evict its own picture from the ring and rewrite the
   spool without end. While playing once playback has joined (and not in background audio-only mode), the reader now
   holds when the active cursor nears the ring's effective time window or byte cap, without limiting large DVR rings
   such as recordings still in progress or paused timeshift recording.
-- **Play live sources whose audio and video clocks start far apart.** Streams stamped minutes apart, or on
+- **Play live sources whose audio and video clocks start far apart (PR #1533 by @moofone).** Streams stamped minutes apart, or on
   either side of a 33-bit wrap, now start together instead of rebuffering every second.
 - **Bitstream passthrough goes silent instead of noisy when the output is on the wrong clock (AE#1302, reported by
   FunnyBoy on Discord with a Samsung HW-Q995GF).** The clock was only checked before the start, on a unit of its own.
