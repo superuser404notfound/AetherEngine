@@ -7686,6 +7686,7 @@ public final class AetherEngine: ObservableObject {
             var routesSoftware = VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
                 codecID: detectedCodecID, dvProfile: gateDVProfile, h264Profile: codecpar.pointee.profile,
                 pixelFormat: codecpar.pointee.format, eightBitPQ: eightBitPQ,
+                width: codecpar.pointee.width, height: codecpar.pointee.height,
                 canHardwareDecode: { VTCapabilityProbe.canHardwareDecode(codecpar: codecpar) })
             // AE#348: with the pre-flight gate beside the load, this probe's throwaway session can open while
             // the panel switches, which the serial order never did. Only a refusal changes the route, so a
@@ -7696,6 +7697,7 @@ public final class AetherEngine: ObservableObject {
                 routesSoftware = VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
                     codecID: detectedCodecID, dvProfile: gateDVProfile, h264Profile: codecpar.pointee.profile,
                     pixelFormat: codecpar.pointee.format, eightBitPQ: eightBitPQ,
+                    width: codecpar.pointee.width, height: codecpar.pointee.height,
                     canHardwareDecode: { VTCapabilityProbe.canHardwareDecode(codecpar: codecpar) })
             }
             if routesSoftware, h264AheadOfProbe {
