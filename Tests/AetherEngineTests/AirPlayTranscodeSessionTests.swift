@@ -325,14 +325,65 @@ struct VideoTranscoderTests {
         return try #require(buffer)
     }
 
+    private func hevcTranscoder() throws -> VideoTranscoder {
+        try VideoTranscoder(configuration: .init(
+            codec: .hevc, width: 1280, height: 720, isTenBit: false, frameRate: 24,
+            colorPrimaries: AVCOL_PRI_BT709, colorTransfer: AVCOL_TRC_BT709, colorMatrix: AVCOL_SPC_BT709,
+            fullRange: false, masteringDisplay: nil, contentLightLevel: nil))
+    }
+
+    @Test("a seek while the encoder is rebuilt leaves it to the next run",
+          .enabled(if: hardwareEncodes(.hevc), "needs a hardware HEVC encoder"), .timeLimit(.minutes(3)))
+    func cancelledRebuildIsNotAFailure() throws {
+        let transcoder = try hevcTranscoder()
+        defer { transcoder.invalidate() }
+        let picture = try frame(1280, 720)
+        let timeBase = AVRational(num: 1, den: 24)
+        let first = transcoder.beginRun()
+        transcoder.invalidateSessionForTesting(deadReplacements: 1)
+        #expect {
+            try transcoder.encode(picture, ptsTicks: 0, durationTicks: 1, timeBase: timeBase,
+                                  forceKeyframe: false, run: first, isCancelled: { true })
+        } throws: { error in
+            if case VideoTranscoderError.cancelled = error { return true }
+            return false
+        }
+        #expect(!transcoder.hasFramesInFlight)
+
+        let second = transcoder.beginRun()
+        for tick in 10..<12 {
+            try transcoder.encode(picture, ptsTicks: Int64(tick), durationTicks: 1, timeBase: timeBase,
+                                  forceKeyframe: false, run: second, isCancelled: { false })
+        }
+        transcoder.completeFrames()
+        let output = try transcoder.takeOutput(run: second)
+        #expect(output.map(\.ptsTicks) == [10, 11])
+        #expect(output.map(\.isKeyframe) == [true, false])
+    }
+
+    @Test("an encoder whose replacements are all dead fails the session",
+          .enabled(if: hardwareEncodes(.hevc), "needs a hardware HEVC encoder"), .timeLimit(.minutes(3)))
+    func givesUpAfterThreeDeadReplacements() throws {
+        let transcoder = try hevcTranscoder()
+        defer { transcoder.invalidate() }
+        let picture = try frame(1280, 720)
+        let run = transcoder.beginRun()
+        transcoder.invalidateSessionForTesting(deadReplacements: 3)
+        #expect {
+            try transcoder.encode(picture, ptsTicks: 0, durationTicks: 1, timeBase: AVRational(num: 1, den: 24),
+                                  forceKeyframe: false, run: run, isCancelled: { false })
+        } throws: { error in
+            if case VideoTranscoderError.encodeFailed = error { return true }
+            return false
+        }
+        #expect(!transcoder.hasFramesInFlight)
+    }
+
     @Test("an encoder the system invalidated is rebuilt and goes on from a keyframe, also when the first replacements are dead",
           .enabled(if: hardwareEncodes(.hevc), "needs a hardware HEVC encoder"),
           .timeLimit(.minutes(3)), arguments: [0, 2])
     func survivesInvalidation(deadReplacements: Int) throws {
-        let transcoder = try VideoTranscoder(configuration: .init(
-            codec: .hevc, width: 1280, height: 720, isTenBit: false, frameRate: 24,
-            colorPrimaries: AVCOL_PRI_BT709, colorTransfer: AVCOL_TRC_BT709, colorMatrix: AVCOL_SPC_BT709,
-            fullRange: false, masteringDisplay: nil, contentLightLevel: nil))
+        let transcoder = try hevcTranscoder()
         defer { transcoder.invalidate() }
         let picture = try frame(1280, 720)
         let run = transcoder.beginRun()

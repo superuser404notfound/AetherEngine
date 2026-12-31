@@ -200,8 +200,21 @@ final class VideoTranscoder: @unchecked Sendable {
         let reportedInvalid = sessionReportedInvalid
         sessionReportedInvalid = false
         lock.unlock()
+        // The transcoder outlives this producer: a seek during a rebuild leaves the next one to try again.
+        func replacement(for dead: VTCompressionSession) throws -> VTCompressionSession? {
+            do {
+                return try rebuildSession(replacing: dead, isCancelled: isCancelled)
+            } catch {
+                lock.lock()
+                framesInFlight -= 1
+                sessionReportedInvalid = true
+                lock.broadcast()
+                lock.unlock()
+                throw error
+            }
+        }
         if reportedInvalid {
-            guard let rebuilt = rebuildSession(replacing: session, isCancelled: isCancelled) else {
+            guard let rebuilt = try replacement(for: session) else {
                 lock.lock()
                 framesInFlight -= 1
                 failure = kVTInvalidSessionErr
@@ -244,7 +257,7 @@ final class VideoTranscoder: @unchecked Sendable {
         var status = submit(to: session, keyframe: keyframe)
         var resubmits = 0
         while status == kVTInvalidSessionErr, resubmits < Self.maxRebuildAttempts,
-              let rebuilt = rebuildSession(replacing: session, isCancelled: isCancelled) {
+              let rebuilt = try replacement(for: session) {
             // The frames the dead session held are gone, so this one starts the stream again.
             session = rebuilt
             status = submit(to: rebuilt, keyframe: true)
@@ -267,9 +280,9 @@ final class VideoTranscoder: @unchecked Sendable {
     /// produces another record, or after `invalidate()`.
     ///
     /// A replacement can be dead as well while the system is still resetting, so a failed one is made
-    /// again after a short wait.
+    /// again after a short wait. Throws `.cancelled`, and nothing else, when the caller gives up meanwhile.
     private func rebuildSession(replacing dead: VTCompressionSession,
-                                isCancelled: () -> Bool) -> VTCompressionSession? {
+                                isCancelled: () -> Bool) throws -> VTCompressionSession? {
         lock.lock()
         if invalidated { lock.unlock(); return nil }
         if session !== dead {
@@ -281,7 +294,7 @@ final class VideoTranscoder: @unchecked Sendable {
         lock.unlock()
         var made: (session: VTCompressionSession, record: [UInt8])?
         for attempt in 1...Self.maxRebuildAttempts {
-            if attempt > 1, !waitBeforeRebuild(isCancelled: isCancelled) { return nil }
+            if attempt > 1, try !waitBeforeRebuild(isCancelled: isCancelled) { return nil }
             do {
                 made = try makeReplacement()
                 break
@@ -317,13 +330,13 @@ final class VideoTranscoder: @unchecked Sendable {
     private static let maxRebuildAttempts = 3
     private static let rebuildRetryDelay: TimeInterval = 0.25
 
-    /// False once the transcoder was invalidated or the caller cancelled.
-    private func waitBeforeRebuild(isCancelled: () -> Bool) -> Bool {
+    /// False once the transcoder was invalidated.
+    private func waitBeforeRebuild(isCancelled: () -> Bool) throws -> Bool {
         let deadline = Date().addingTimeInterval(Self.rebuildRetryDelay)
         lock.lock()
         defer { lock.unlock() }
         while !invalidated, Date() < deadline {
-            if isCancelled() { return false }
+            if isCancelled() { throw VideoTranscoderError.cancelled }
             lock.wait(until: min(deadline, Date().addingTimeInterval(0.05)))
         }
         return !invalidated
