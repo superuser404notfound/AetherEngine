@@ -19,9 +19,13 @@ enum DecodedStillBuffer {
     /// `frame` at source size with its colour, aspect and HDR10 attachments. A frame in main memory, not
     /// a VideoToolbox one. Dolby Vision without a displayable base layer (`isDolbyVisionNoBaseLayer`) is
     /// reshaped to BT.2020 PQ, and is nil without its RPU or its trait: the planes alone are no picture.
+    /// Also nil for grey and RGB pictures. `sws_scale` picks their range and matrix by itself, and the
+    /// buffer would not say what is in it.
+    ///
+    /// `hdr10` is the static metadata in force at this frame, attached to a PQ one.
     static func buffer(from frame: UnsafeMutablePointer<AVFrame>, sar: AVRational,
-                       isDolbyVisionNoBaseLayer: Bool) -> CVPixelBuffer? {
-        let made = isDolbyVisionNoBaseLayer ? reshaped(frame) : copied(frame)
+                       isDolbyVisionNoBaseLayer: Bool, hdr10: HDR10StaticMetadataSEI.Values = .none) -> CVPixelBuffer? {
+        let made = isDolbyVisionNoBaseLayer ? reshaped(frame) : copied(frame, hdr10: hdr10)
         guard let made else { return nil }
         if sar.num > 0, sar.den > 0, sar.num != sar.den {
             CVBufferSetAttachment(made, kCVImageBufferPixelAspectRatioKey, [
@@ -45,7 +49,10 @@ enum DecodedStillBuffer {
         #endif
     }
 
-    private static func copied(_ frame: UnsafeMutablePointer<AVFrame>) -> CVPixelBuffer? {
+    private static func copied(_ frame: UnsafeMutablePointer<AVFrame>, hdr10: HDR10StaticMetadataSEI.Values) -> CVPixelBuffer? {
+        guard let layout = av_pix_fmt_desc_get(AVPixelFormat(rawValue: frame.pointee.format)),
+              layout.pointee.nb_components >= 3,
+              layout.pointee.flags & UInt64(AV_PIX_FMT_FLAG_RGB) == 0 else { return nil }
         let format = SoftwareVideoDecoder.outputFormat(
             pixelFormat: frame.pointee.format, colorRange: frame.pointee.color_range,
             streamIs10Bit: ColorAttachments.isHDRTransfer(frame.pointee.color_trc))
@@ -64,7 +71,7 @@ enum DecodedStillBuffer {
             CVBufferSetAttachment(buffer, kCVImageBufferCGColorSpaceKey, space, .shouldPropagate)
         }
         if frame.pointee.color_trc == AVCOL_TRC_SMPTE2084 {
-            SoftwareVideoDecoder.setHDR10(HDR10StaticMetadataSEI.fromFrameSideData(frame), on: buffer)
+            SoftwareVideoDecoder.setHDR10(hdr10, on: buffer)
         }
         return buffer
     }

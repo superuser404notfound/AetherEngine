@@ -28,10 +28,10 @@ public struct CapturedFrame: @unchecked Sendable {
     /// by CoreGraphics. A non-square-pixel source is drawn at its display aspect, so the width is
     /// the coded width and the height follows the pixel aspect.
     public let image: CGImage
-    /// The decoded frame at source size, in its own depth and colour space, with its colour
+    /// The decoded frame at source size, 4:2:0 in 8 or 10 bits, in its own colour space, with its colour
     /// attachments. Read-only: the renderer or the player may still hold the same surface.
     ///
-    /// Dolby Vision comes as HDR10 or HLG: a base layer that is one is handed over as it is, without the
+    /// Dolby Vision comes as its base layer (HDR10, HLG, or SDR for Profile 8.2 and 9), without the
     /// RPU's per-frame mapping, and Profile 5 / AV1 Profile 10.0 is reshaped to 10-bit BT.2020 PQ. nil when
     /// no buffer could be made for the frame, `image` is all there is then.
     public let pixelBuffer: CVPixelBuffer?

@@ -78,6 +78,25 @@ struct DecodedCaptureBufferTests {
         #expect(CVBufferCopyAttachment(buffer, kCVImageBufferPixelAspectRatioKey, nil) == nil)
     }
 
+    @Test("the static metadata in force goes onto a PQ frame, grey and RGB give no buffer")
+    func metadataAndUnusualLayouts() throws {
+        var made: UnsafeMutablePointer<AVFrame>? = try frame(
+            AV_PIX_FMT_YUV420P10LE, transfer: AVCOL_TRC_SMPTE2084, primaries: AVCOL_PRI_BT2020,
+            matrix: AVCOL_SPC_BT2020_NCL, luma: 601, chroma: 515)
+        defer { av_frame_free(&made) }
+        let source = try #require(made)
+        let level = Data([0x03, 0xE8, 0x01, 0x90])
+        let square = AVRational(num: 1, den: 1)
+        let buffer = try #require(DecodedStillBuffer.buffer(from: source, sar: square, isDolbyVisionNoBaseLayer: false,
+                                                            hdr10: .init(masteringDisplay: nil, contentLightLevel: level)))
+        #expect(CVBufferCopyAttachment(buffer, kCVImageBufferContentLightLevelInfoKey, nil) as? Data == level)
+        for format in [AV_PIX_FMT_GRAY10LE, AV_PIX_FMT_GBRP] {
+            source.pointee.format = format.rawValue
+            #expect(DecodedStillBuffer.buffer(from: source, sar: square, isDolbyVisionNoBaseLayer: false) == nil)
+        }
+        source.pointee.format = AV_PIX_FMT_YUV420P10LE.rawValue
+    }
+
     @Test("planes that are no picture without their RPU give no buffer")
     func noRPU() throws {
         var made: UnsafeMutablePointer<AVFrame>? = try frame(
@@ -126,6 +145,10 @@ struct DecodedCaptureBufferTests {
             let buffer = try #require(captured.pixelBuffer)
             #expect(CVPixelBufferGetWidth(buffer) == 3840)
             #expect(tag(buffer, kCVImageBufferTransferFunctionKey) == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
+            if url == Self.profile81 {
+                // Five seconds in is no keyframe.
+                #expect(CVBufferCopyAttachment(buffer, kCVImageBufferMasteringDisplayColorVolumeKey, nil) != nil)
+            }
             sides.append(try Self.cells(buffer))
         }
         let differences = zip(sides[0], sides[1]).map { abs($0 - $1) }
