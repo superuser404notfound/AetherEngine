@@ -76,6 +76,25 @@ struct MidPlayFailureConfirmationTests {
         #expect(!session.phases[before...].contains(.paused), "\(session.phases)")
     }
 
+    @Test("a play pressed after an interruption that never got its ENDED waits for the failure too (by @cmcpherson274)",
+          .timeLimit(.minutes(3)), arguments: [true, false])
+    func playPressAfterAnInterruptionWithoutAnEnd(_ beforeTheItemDied: Bool) async throws {
+        let session = try await DyingSession.remote()
+        defer { session.close() }
+        if beforeTheItemDied {
+            session.perform(.interruption)
+            session.engine.play()
+        }
+        try await session.waitUntilItemDied()
+        if !beforeTheItemDied {
+            session.perform(.interruption)
+            session.engine.play()
+        }
+        #expect(session.engine.playbackPhase == .rebuffering)
+        try await waitFor { session.engine.playbackPhase.isError }
+        #expect(session.phases.dropLast().last == .rebuffering, "\(session.phases)")
+    }
+
     @Test("a failure that does not stand leaves a playing session alone, and its next pause is a pause")
     func remoteFailureWithdrawn() async throws {
         let session = try await DyingSession.remote(dies: false)

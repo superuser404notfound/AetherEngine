@@ -353,7 +353,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     /// Tighter backward threshold (1.5 s) because any backward leap past the 0.5 s monotonic-glitch ceiling is a program boundary.
     /// 10 s symmetric threshold left a dead zone for short SSAI bumpers (~5 s reset); audio stutter resulted.
-    static let discontinuityBackwardThresholdSeconds: Double = 1.5
+    static let discontinuityBackwardThresholdSeconds = LiveTimelineFold.shortBackwardSeconds
 
     /// #368: rebase math of the video-stream timeline rebase; pure so the 2^33 chunk-seam wrap can be
     /// pinned in a unit test against the device trace. Output dts continues one fallback frame past
@@ -686,7 +686,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// 2^33, the MPEG-TS 33-bit PTS/DTS clock. FFmpeg's wrap correction adds exactly this when the
     /// raw timestamp jumps backward across the wrap, so a source that renumbers its clock from zero
     /// reaches us as a dts of `2^33 + (small raw value)` rather than as a backward jump (#405).
-    static let mpegTSWrapTicks: Int64 = 8_589_934_592
+    static let mpegTSWrapTicks: Int64 = LiveTimelineFold.mpegTSWrapTicks
 
     /// Fallback duration (source video TB) for the last fragment packet when matroska omits BlockDuration.
     /// mp4 muxer uses pkt->duration only for the last trun sample; duration=0 writes trun.last.sample_duration=0.

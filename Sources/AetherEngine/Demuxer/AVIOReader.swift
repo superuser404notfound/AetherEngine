@@ -1133,6 +1133,34 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     /// the tick can read the volume of the last `connStallTimeout`. Both reset with the generation.
     private var genDeliveredBytes: Int64 = 0
     private var trickleSamples: [(at: DispatchTime, bytes: Int64)] = []
+
+    // AE#1520: a dead channel whose server answers every request with its last few hundred KB and a clean
+    // close. Each answer looks like a healthy source that closes often, so it was asked again at once,
+    // 180 times a second. All winCond-guarded.
+    /// When the last live connections started, newest last, at most `liveFloodConnections`.
+    private var liveConnectionStarts: [DispatchTime] = []
+    /// The first bytes of this connection and of the one before it.
+    private var liveConnectionHead = Data()
+    private var previousLiveConnectionHead = Data()
+    /// The ladder was charged for a flood, and nothing new has come since.
+    private var liveFloodCharged = false
+    static let liveFloodConnections = 10
+    static let liveFloodWindowSeconds = 1.0
+    static let liveConnectionHeadBytes = 16 * 1024
+
+    private var liveConnectionRepeatsLocked: Bool {
+        !liveConnectionHead.isEmpty && liveConnectionHead == previousLiveConnectionHead
+    }
+
+    /// Whether live connections that end after real data still have to wait: too many of them started within
+    /// a second, or the ladder already took over and the source keeps sending the same bytes. winCond held.
+    private var liveSourceFloodsLocked: Bool {
+        guard isLive else { return false }
+        if liveFloodCharged, liveConnectionRepeatsLocked { return true }
+        guard liveConnectionStarts.count >= Self.liveFloodConnections, let first = liveConnectionStarts.first,
+              let last = liveConnectionStarts.last else { return false }
+        return Double(last.uptimeNanoseconds - first.uptimeNanoseconds) / 1_000_000_000 < Self.liveFloodWindowSeconds
+    }
     /// Starved-since clock: when the consumer first blocked in the forward wait, and at which
     /// offset. It survives consecutive reads, because FFmpeg reads at most one AVIO buffer
     /// (256 KB) at a time, and a drip of 256 KB every 15 s finishes every read inside
@@ -3382,7 +3410,8 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
             // still reconnects here, unpaced and off the books.
             let endedUnplanned = connEnded && !connEndedAtRangeEnd && !connEndedByBackpressure
             let endedInError = endedUnplanned
-                && (!connFirstDataSeen || (isLive && genDeliveredBytes <= Self.liveTextNoticeMaxBytes))
+                && (!connFirstDataSeen || (isLive && genDeliveredBytes <= Self.liveTextNoticeMaxBytes)
+                    || liveSourceFloodsLocked)
             if activeTransfer == nil, !connEndedByBackpressure, !windowCanServe, !endedInError {
                 let target = position
                 // Free, but not always planned: a live connection that broke (transport error,
@@ -3527,7 +3556,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                     // every request with 18 B cleared the streak on each serve and was retried at
                     // backoff zero forever. `recordReconnectAndShouldGiveUp` resets it once a
                     // reconnect has really delivered.
-                    if !isLive || genDeliveredBytes > Self.liveTextNoticeMaxBytes {
+                    if !isLive || (genDeliveredBytes > Self.liveTextNoticeMaxBytes && !liveSourceFloodsLocked) {
                         unproductiveReconnects = 0  // real progress
                     }
                     rateLimitStreak = 0             // real progress clears the 429 give-up streak (#71)
@@ -3568,6 +3597,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                     // failed. A watchdog cancel or a transport error is not this end and stays charged.
                     let liveEndedHealthy = isLive && connEnded && connCompletedBySource
                         && connFirstDataSeen && genDeliveredBytes > Self.liveTextNoticeMaxBytes
+                        && !liveSourceFloodsLocked
                     if connEndedAtRangeEnd || connEndedByBackpressure || liveEndedHealthy {
                         refillFrom = frontier
                     } else if connEnded, Date() >= nextFaultedRefillAt {
@@ -3834,7 +3864,15 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     /// `minReconnectProgress`). Returns true when the cap is hit. Demux-thread-only.
     private func recordReconnectAndShouldGiveUp(status: Int = 0) -> Bool {
         let now = cumulativeBytesFetched
-        if now - bytesAtLastReconnect >= Self.minReconnectProgress {
+        winCond.lock()
+        let floods = liveSourceFloodsLocked
+        let repeats = liveConnectionRepeatsLocked
+        liveFloodCharged = floods
+        winCond.unlock()
+        // A flood of new bytes waits too, but it is a source that works: it never adds up to giving up.
+        if floods, !repeats {
+            unproductiveReconnects = 1
+        } else if !floods, now - bytesAtLastReconnect >= Self.minReconnectProgress {
             unproductiveReconnects = 0
         } else {
             unproductiveReconnects += 1
@@ -5257,6 +5295,11 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         throughput.resetInterval()
         lastDeliveryAt = connStartedAt       // #309: the gap is measured from here until data lands
         genDeliveredBytes = 0
+        if isLive {
+            liveConnectionStarts = (liveConnectionStarts + [connStartedAt]).suffix(Self.liveFloodConnections)
+            previousLiveConnectionHead = liveConnectionHead
+            liveConnectionHead = Data()
+        }
         trickleSamples = [(connStartedAt, 0)]
         forwardWaitSince = nil
         // `nextFaultedRefillAt` is deliberately NOT reset here. The faulted-refill ladder sets it
@@ -5763,6 +5806,9 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         let deliveryNow = DispatchTime.now()
         lastDeliveryAt = deliveryNow   // #309: the delivery-gap watchdog's only input
         genDeliveredBytes += Int64(data.count)
+        if isLive, liveConnectionHead.count < Self.liveConnectionHeadBytes {
+            liveConnectionHead.append(data.prefix(Self.liveConnectionHeadBytes - liveConnectionHead.count))
+        }
         var firstDataMs: Double? = nil
         if !connFirstDataSeen {
             connFirstDataSeen = true
@@ -5776,7 +5822,8 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                 // Delivery is the proof that ends a faulted lineage: release the refill pacing (and
                 // a give-up latch, so an origin that recovered after the faulted ladder capped out may
                 // fault again later and deserves a fresh ladder, not `.distantFuture` forever).
-                nextFaultedRefillAt = .distantPast
+                // A flooding live source delivers every time, so there it proves nothing (AE#1520).
+                if !liveFloodCharged { nextFaultedRefillAt = .distantPast }
             }
         }
         let count = data.count

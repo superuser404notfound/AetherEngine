@@ -93,6 +93,18 @@ struct Issue436ResumeRateTests {
         #expect(engine.desiredRate == engine.maxSupportedRate)
     }
 
+    @Test("what is not a speed changes nothing (AE#1511)", .timeLimit(.minutes(3)),
+          arguments: [-1, -.infinity, .infinity, .nan] as [Float])
+    func notASpeed(_ rate: Float) throws {
+        let engine = try AetherEngine()
+        engine.setRate(1.5)
+        let pauses = engine.userPauseCount
+        engine.setRate(rate)
+        #expect(engine.desiredRate == 1.5)
+        #expect(engine.playbackRate == 1.5)
+        #expect(engine.userPauseCount == pauses)
+    }
+
     @Test("a rebuilt host is seeded, not played, and re-clamped to its own ceiling")
     func rebuiltHostIsSeeded() throws {
         let engine = try AetherEngine()

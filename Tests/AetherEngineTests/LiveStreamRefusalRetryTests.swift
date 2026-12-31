@@ -207,6 +207,43 @@ struct LiveStreamRefusalRetryTests {
         #expect(origin.requestCount - 1 >= 2, "\(origin.requestCount - 1) refused attempts")
     }
 
+    // MARK: - Connections that end after real data (AE#1520)
+
+    @Test("a dead channel that answers with the same bytes every time is paced and given up on")
+    func sameBytesEveryTimeGivesUp() throws {
+        let tail = Self.streamBytes(count: 1089)
+        let origin = try #require(ScriptedOrigin { _ in .init(status: 200, body: tail) })
+        defer { origin.stop() }
+        let reader = Self.makeLiveReader(origin.url, backoffScale: 0.001)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        let drained = Self.drain(reader, expectedBytes: tail.count * 200)
+
+        #expect(drained.failure == FFmpegErr.eio)
+        #expect(origin.requestCount < 40, "\(origin.requestCount) requests")
+    }
+
+    @Test("a source that closes often but sends something new keeps its session")
+    func newBytesEveryTimeKeepsGoing() throws {
+        let body = Self.streamBytes(count: 400)
+        let origin = try #require(ScriptedOrigin { index in
+            var fresh = body
+            fresh[1] = UInt8(truncatingIfNeeded: index)
+            return .init(status: 200, body: fresh)
+        })
+        defer { origin.stop() }
+        let reader = Self.makeLiveReader(origin.url, backoffScale: 0.02)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        // Sixty in a row, far more than the ladder has tries.
+        let drained = Self.drain(reader, expectedBytes: body.count * 60)
+
+        #expect(drained.failure == nil)
+        #expect(drained.bytes == body.count * 60)
+    }
+
     // MARK: - The open
 
     @Test("a live open the origin refuses fails typed with its status at once")
@@ -411,6 +448,15 @@ struct LiveStreamRefusalRetryTests {
         #expect(origin.requestCount <= 8, "\(origin.requestCount) requests for \(drained.bytes) B")
     }
 
+    /// A healthy source that closes often: new bytes each time, and only as fast as they are broadcast. The
+    /// same bytes at once are what a dead channel sends (AE#1520).
+    private static func paced(_ chunk: Data, _ index: Int) -> ScriptedOrigin.Response {
+        if index > 0 { Thread.sleep(forTimeInterval: 0.12) }
+        var fresh = chunk
+        fresh[1] = UInt8(truncatingIfNeeded: index)
+        return .init(status: 200, body: fresh)
+    }
+
     /// What a charged reconnect writes for this reader. Every rung of the ladder logs one of these,
     /// so their absence is the property itself; a wall-clock bound stood in for it and tripped once
     /// in the full suite at 18 s while the reader logged nothing of the kind (2026-12-05).
@@ -425,7 +471,7 @@ struct LiveStreamRefusalRetryTests {
     func healthyShortConnectionsStayOffTheLadder() throws {
         // 128 KB: past what any notice is, short of minReconnectProgress, the low-bitrate shape.
         let chunk = Self.streamBytes(count: 700)
-        let origin = try #require(ScriptedOrigin { _ in .init(status: 200, body: chunk) })
+        let origin = try #require(ScriptedOrigin { Self.paced(chunk, $0) })
         defer { origin.stop() }
         let tap = EngineLogCapture()
         defer { tap.end() }
@@ -480,7 +526,7 @@ struct LiveStreamRefusalRetryTests {
     @Test("a reader that lags a healthy live source does not charge its connection ends")
     func laggingReaderDoesNotChargeHealthyEnds() throws {
         let chunk = Self.streamBytes(count: 700)
-        let origin = try #require(ScriptedOrigin { _ in .init(status: 200, body: chunk) })
+        let origin = try #require(ScriptedOrigin { Self.paced(chunk, $0) })
         defer { origin.stop() }
         let tap = EngineLogCapture()
         defer { tap.end() }
@@ -497,7 +543,7 @@ struct LiveStreamRefusalRetryTests {
         defer { buf.deallocate() }
         var total = 0
         while total < chunk.count * 6 {
-            Thread.sleep(forTimeInterval: 0.01)
+            Thread.sleep(forTimeInterval: 0.03)
             let n = reader.read(into: buf, size: Int32(min(16 * 1024, chunk.count * 6 - total)))
             if n <= 0 { break }
             total += Int(n)

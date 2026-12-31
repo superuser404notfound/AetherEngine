@@ -128,7 +128,11 @@ enum AudioTailPadding {
 
         enc.pointee.sample_rate = par.sample_rate
         enc.pointee.time_base = AVRational(num: 1, den: par.sample_rate)
-        if par.ch_layout.order == AV_CHANNEL_ORDER_UNSPEC {
+        if codecID == AV_CODEC_ID_EAC3, par.ch_layout.nb_channels > 6 {
+            // FFmpeg's encoder stops at 5.1. An E-AC-3 7.1 frame is a 5.1 frame plus a dependent one with the
+            // rest, and Apple's decoder takes a lone 5.1 frame among them, to the sample (AE#1505).
+            av_channel_layout_default(&enc.pointee.ch_layout, 6)
+        } else if par.ch_layout.order == AV_CHANNEL_ORDER_UNSPEC {
             av_channel_layout_default(&enc.pointee.ch_layout, par.ch_layout.nb_channels)
         } else {
             var layout = par.ch_layout
@@ -143,7 +147,8 @@ enum AudioTailPadding {
         }
         enc.pointee.sample_fmt = format
         if par.bit_rate > 0, codecID == AV_CODEC_ID_AC3 || codecID == AV_CODEC_ID_EAC3 || codecID == AV_CODEC_ID_AAC {
-            enc.pointee.bit_rate = par.bit_rate
+            // One E-AC-3 frame holds at most 1024 kbit/s here, and a 7.1 track can declare more for both of its frames.
+            enc.pointee.bit_rate = codecID == AV_CODEC_ID_EAC3 ? min(par.bit_rate, 640_000) : par.bit_rate
         }
         // ALAC frames are decoded against the track's magic cookie, whose frameLength the fill
         // must not exceed; FFmpeg's encoder writes 4096, as does nearly every source, but a cookie

@@ -422,12 +422,24 @@ struct PerFrameBenchmark {
             zeros = byte == 0 ? zeros + 1 : 0
         }
         rbsp.removeAll()
-        let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]
-            + (0 ..< 4).map { i in [19 << 1, 1] + (0 ..< sliceBytes / 4).map { UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1 } }
-        return nals.flatMap { nal in
-            [UInt8(nal.count >> 24 & 0xFF), UInt8(nal.count >> 16 & 0xFF), UInt8(nal.count >> 8 & 0xFF),
-             UInt8(nal.count & 0xFF)] + nal
+        // Plain statements with explicit types: Xcode 26 gives up on type-checking these as one expression (AE#1507).
+        let aud: [UInt8] = [35 << 1, 1, 0x50]
+        var nals: [[UInt8]] = [aud, sei]
+        for i in 0 ..< 4 {
+            var slice: [UInt8] = [19 << 1, 1]
+            for offset in 0 ..< sliceBytes / 4 {
+                let value = UInt8(truncatingIfNeeded: offset &* 7 &+ i)
+                slice.append((0x11 &+ value) | 1)
+            }
+            nals.append(slice)
         }
+        var packet: [UInt8] = []
+        for nal in nals {
+            let size = UInt32(nal.count)
+            for shift: UInt32 in [24, 16, 8, 0] { packet.append(UInt8(truncatingIfNeeded: size >> shift)) }
+            packet.append(contentsOf: nal)
+        }
+        return packet
     }
 
     private static func deviceName() -> String {

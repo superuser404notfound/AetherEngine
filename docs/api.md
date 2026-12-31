@@ -152,6 +152,7 @@ How these kinds arrived in earlier releases is in [measurements.md › API histo
 - **A TLS trust refusal** on either publishes `.sourceCertificateRejected`.
 - **Only a live open that reaches nothing** publishes `.liveSourceUnavailable`. The reconnect ladder first tries to ride out a transport failure. When the start gives up, the last connection's URL error domain and code are in `underlyingDomain` / `underlyingCode`. A transport failure does not prove that the media format is unsupported.
 - **A live open that gets only a few bytes per request** publishes `.liveSourceUnavailable` too. Some panels answer a channel that is still starting with a short body labelled as TS, or with text and no length. A connection that ends with 64 KiB or less does not count as delivering, so the open retries on the never-productive ladder (five requests, about 15 s) and then fails. A low-bitrate stream that closes its connection every few hundred KB still reconnects at once.
+- **A dead live channel whose server keeps answering** ends too (AE#1520). Some servers answer every request with 200, the channel's last few hundred KB and a clean close. More than ten such connections within a second wait like failed ones, 1 s and then longer. When every answer starts with the same bytes, the reader gives up after twelve of them, and the session goes on as with any lost live source. Answers with new bytes only wait and are never given up on.
 
 #### Origin refusals: `.sourceRefused` and `.sourceRateLimited`
 
@@ -1345,7 +1346,7 @@ Where a seek lands:
 
 ### Playback speed
 
-`setRate(_:)` is clamped to `maxSupportedRate`; `0` pauses. For 2.5x or 3x video load with `preferredDecodePath = .software`. The device then decodes three times as many frames, which a 1080p24 film allows and 2160p60 does not. Only the upper bound is clamped: reverse playback is not supported, so pass `0` or a positive rate.
+`setRate(_:)` is clamped to `maxSupportedRate`; `0` pauses. For 2.5x or 3x video load with `preferredDecodePath = .software`. The device then decodes three times as many frames, which a 1080p24 film allows and 2160p60 does not. Reverse playback is not supported. A negative rate, NaN or an infinity is ignored: the speed, `$playbackRate` and the transport stay as they are (AE#1511).
 
 **`$playbackRate`** publishes the speed for a control that shows it (AE#1483).
 
@@ -2826,6 +2827,7 @@ The centers are process-wide. The engine writes `MPNowPlayingInfoCenter.default(
 `rendererAudioSessionActivationEnabled` defaults to `true`. Set it to `false` before loading when the host decides which player is audible and owns `AVAudioSession.setActive(true)` across several players.
 
 - Software and audio-renderer loads, track reloads and interruption recovery then skip the engine's own activation and channel preference changes.
+- With the engine in charge, a route change that needs fewer channels is followed at once. One that allows more is followed after 2.5 s: on an Apple TV 4K, asking for 5.1 the moment an HDMI output came back hung for 10 s and restarted the media services (AE#1521).
 - The host must activate the session before audible playback.
 - The first load in the process still declares the category and multichannel support, off the main thread. That declaration is shared by concurrent engines and never repeated after it succeeds, so a host that changes the mode afterwards keeps its change. The one exception is the eight-channel bitstream route, which holds `.default` while it plays (see [The audio session](#the-audio-session)).
 - A session the host already put on `.playback` before that first load keeps its mode and policy.
@@ -3989,7 +3991,7 @@ Serves an I-frame rendition next to the master, so a stock `AVPlayerViewControll
 | `.host` | A host that writes its own criteria before `load()`, or none, so the panel stays in the output format chosen in tvOS Settings (a Dynamic Range "System" setting). See the note below. |
 
 - **`.engine`.** A primary engine load credits elapsed load time since its synchronous criteria write against the 200 ms brief play-gate grace, while still running an immediate entry poll before starting playback.
-- **`.engine` after a failed probe.** When the first open of a VOD URL fails, the engine opens it once more. On the native route it writes no criteria until that second open has read the format and frame rate (AE#1460). If the second open fails too, the load throws and the panel stays in the mode it had, which can be the previous title's HDR mode until `stop()` or the next load. On the software route it only clears what the previous title left behind; when the URL turns out to be an HLS playlist, it clears before handing off to the remote-HLS route below.
+- **`.engine` after a failed probe.** When the first open of a VOD URL fails, the engine opens it once more. On the native route it writes no criteria until that second open has read the format and frame rate (AE#1460). If the second open fails too, the load throws and the panel stays in the mode it had, which can be the previous title's HDR mode until `stop()` or the next load. On the software route it only clears what the previous title left behind; if only the second open finds that the URL is an HLS playlist, it clears before handing off to the remote-HLS route below. If the first open already finds that, nothing is cleared up front and the remote-HLS rule below applies.
 - **`.engine` on remote HLS.** There is no probe on this route, so the engine acts once AVPlayer reports the format. HDR writes criteria, and SDR clears what the previous title left behind.
 - **`.host`.** The engine never writes, and clears only criteria it left applied itself. It uses the full 200 ms brief play-gate budget instead of AVKit's one second, reads the panel as on its own path, and still waits out a switch it sees running.
 - `.avKit` and `.host` win over `suppressDisplayCriteria`. A `.secondary` engine never writes.

@@ -1695,6 +1695,8 @@ public final class AetherEngine: ObservableObject {
     var resumeAfterInterruption = false
     /// True between an audio-session interruption's BEGAN and ENDED. See `AetherEngine+InterruptionGuard.swift`.
     var audioInterruptionActive = false
+    /// The write that raises the channel count once the route has settled (AE#1521).
+    var channelPreferenceRaise: Task<Void, Never>?
     /// The HDMI output went away and nothing took its place yet (tvOS). See `noteHDMIOutput`.
     var hdmiOutputLost = false
     /// How often the HDMI output went away, so an answer about one loss is not taken for the next.
@@ -8482,6 +8484,9 @@ public final class AetherEngine: ObservableObject {
             return
         }
         nativeHost?.endSystemStop()
+        // The renderer paths clear this with a second press. A BEGAN that never gets its ENDED would keep
+        // the failure hold off until the next load here (AE#1525).
+        if nativeHost != nil { audioInterruptionActive = false; interruptionFromLostHDMI = false }
         activeTransportHost?.play()
         if let nativeHost { resumeFailureHold(host: nativeHost) }
         if state == .paused || state == .loading {
@@ -11169,12 +11174,18 @@ public final class AetherEngine: ObservableObject {
     /// changes this too, so observe `$maxSupportedRate` (AE#1483).
     @Published public private(set) var maxSupportedRate: Float = 2.0
 
-    /// Set playback speed. Clamped to `maxSupportedRate` (AetherEngine#39). 0 pauses. While paused a
+    /// Set playback speed. Clamped to `maxSupportedRate` (AetherEngine#39). 0 pauses. A negative or non-finite
+    /// rate is ignored and changes nothing (AE#1511). While paused a
     /// non-zero rate is kept for the next `play()` instead of resuming (#730).
     /// Both paths are pitch-preserving: the engine pins `audioTimePitchAlgorithm` to TimeDomain on the
     /// native `AVPlayerItem` and on the software path's audio renderer, so speed never depends on which
     /// decode route a title took (#434).
     public func setRate(_ rate: Float) {
+        // Reverse playback is not supported, and NaN would pass every comparison below (AE#1511).
+        guard rate.isFinite, rate >= 0 else {
+            EngineLog.emit("[AetherEngine] setRate(\(rate)) ignored: not a speed", category: .engine)
+            return
+        }
         let cap = currentRateCap
         let clamped = min(rate, cap)
         if clamped != rate {

@@ -96,6 +96,13 @@ struct Sodalite256ChannelPreferenceHandBackTests {
         #expect(AetherEngine.channelPreferenceTarget(preferredNow: 6, sourceChannels: 2, maxOutput: 32, route: "HDMI|1|Arc", landed: landed) == 2)
     }
 
+    @Test("a route change lowers the count at once and leaves a higher one for later (AE#1521)", .timeLimit(.minutes(3)))
+    func routeChangeOnlyLowers() {
+        #expect(AetherEngine.channelPreferenceTarget(preferredNow: 6, sourceChannels: 6, maxOutput: 2, mayRaise: false) == 2)
+        #expect(AetherEngine.channelPreferenceTarget(preferredNow: 2, sourceChannels: 6, maxOutput: 8, mayRaise: false) == nil)
+        #expect(AetherEngine.channelPreferenceTarget(preferredNow: 2, sourceChannels: 6, maxOutput: 8) == 6)
+    }
+
     @Test("a holder released without stop() leaves the hand-back to the next engine that lets go", .timeLimit(.minutes(3)))
     func releasedHolderOwesHandBack() {
         let c = SharedOutputCoordinator()

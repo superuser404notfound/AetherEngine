@@ -113,6 +113,8 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
     /// stream. False when it could not, or when the session has moved on.
     typealias ResumeSource = @Sendable (_ keyframePTS: Int64, _ isCurrent: @Sendable () -> Bool) -> Bool
     private let resumeSource: ResumeSource?
+    /// A failure that asking again cannot change, such as missing keys.
+    private let isFinalFailure: @Sendable (Error) -> Bool
     private let resumeDelay: @Sendable (_ attempt: Int, _ storedSeconds: Double?) -> TimeInterval
     /// Producer thread only.
     private var resume: SoftwareSourceResume
@@ -182,11 +184,13 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
          forwardOnly: Bool = false,
          beforeConsumerOperation: (@Sendable () -> Void)? = nil,
          resumeSource: ResumeSource? = nil,
+         isFinalFailure: @escaping @Sendable (Error) -> Bool = { _ in false },
          resumeDelay: @escaping @Sendable (Int, Double?) -> TimeInterval = SoftwareSourceResume.delay,
          readSource: @escaping @Sendable (@Sendable () -> Bool) throws -> SoftwareStoredPacket?) {
         self.cacheTiming = forwardOnly ? nil : cacheTiming
         self.forwardOnly = forwardOnly
         self.resumeSource = forwardOnly ? nil : resumeSource
+        self.isFinalFailure = isFinalFailure
         self.resumeDelay = resumeDelay
         self.resume = SoftwareSourceResume(video: video, audio: audio)
         self.anchorsOnLastKeyframe = anchorsOnLastKeyframe
@@ -791,7 +795,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         guard resumeSource != nil, let failure, failureOrigin == .sourceRead, let failedAt,
               !sourceRepositioning, count > 0, resume.aimPTS != nil,
               resumeAttempts < SoftwareSourceResume.maximumTries,
-              PlaybackErrorKind.decryptionKind(of: failure) == nil else { return nil }
+              !isFinalFailure(failure) else { return nil }
         let passed = Double(DispatchTime.now().uptimeNanoseconds - failedAt.uptimeNanoseconds) / 1_000_000_000
         return resumeDelay(resumeAttempts, reservoirSecondsLocked()) - passed
     }

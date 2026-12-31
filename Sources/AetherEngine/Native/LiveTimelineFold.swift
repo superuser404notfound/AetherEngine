@@ -63,8 +63,10 @@ struct LiveTimelineFold: Sendable {
     }
 
     static let thresholdSeconds = 10.0
+    // The numbers shared with `HLSSegmentProducer` live here, because this file is also compiled without the package.
+    static let mpegTSWrapTicks: Int64 = 8_589_934_592
     /// 2^33 ticks of the 90 kHz MPEG-TS clock.
-    static let wrapSeconds = Double(HLSSegmentProducer.mpegTSWrapTicks) / 90_000
+    static let wrapSeconds = Double(mpegTSWrapTicks) / 90_000
     /// How close a seam's own estimate has to come to the other stream's offset to count as the same
     /// seam. The estimate is off by one packet's spacing at most on a clean splice, and the
     /// shortest jump folded (`shortForwardSeconds`) is twice this, so a second leaves room either way.
@@ -81,7 +83,7 @@ struct LiveTimelineFold: Sendable {
     /// The shortest backward step folded under `foldsShortForwardJumps`, the native path's own
     /// (`HLSSegmentProducer.discontinuityBackwardThresholdSeconds`). Packets are read in decode order, where
     /// B-frames step back by their reorder depth (16 frames are 0.67 s at 24 fps), and this stays clear of it.
-    static let shortBackwardSeconds = HLSSegmentProducer.discontinuityBackwardThresholdSeconds
+    static let shortBackwardSeconds = 1.5
     /// How far past the jump's starting point the other stream plays on without a jump before a short fold
     /// counts as loss.
     static let lossEvidenceSeconds = 1.0

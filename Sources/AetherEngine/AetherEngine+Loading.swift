@@ -2451,7 +2451,8 @@ extension AetherEngine {
         if loadGeneration == generation {
             recordStartupCheckpoint(.sessionConstructed)
             // Keep rebuilds anchored to the snapped mount start instead of the raw request.
-            positionUnderReconstruction = mountStartPosition ?? 0
+            // A live rebuild has no start of its own, and its parked position must survive the mount.
+            if let snapped = session.resolvedInitialStartSeconds { positionUnderReconstruction = snapped }
         }
         host.load(url: playbackURL,
                   startPosition: mountStartPosition,

@@ -2463,7 +2463,8 @@ final class SoftwarePlaybackHost {
                         let lowest = (start == Int64.min ? 0 : start) &+ Int64(margin)
                         return dem.seek(toKeyframeBefore: max(aim, lowest), streamIndex: video.index,
                                         timeBase: vtb, asksSourceAnew: true, isCurrent: isCurrent)
-                    }
+                    },
+                    isFinalFailure: { PlaybackErrorKind.decryptionKind(of: $0) != nil }
                 ) { isCurrent in
                     guard let packet = try dem.readPacket(isCurrent: isCurrent) else { return nil }
                     defer { av_packet_unref(packet); av_packet_free_safe(packet) }

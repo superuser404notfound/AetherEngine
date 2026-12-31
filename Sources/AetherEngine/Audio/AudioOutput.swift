@@ -145,7 +145,30 @@ final class AudioOutput: @unchecked Sendable {
     /// A session that is silent on one route while its clock runs at 1.00 has nothing else that could
     /// say whether the renderer is playing what it was given, and the renderer error was only ever
     /// logged in DEBUG builds.
+    ///
+    /// The last reading, and it asks for the next one off the caller's thread. These reads are synchronous
+    /// calls to the audio server, and one that hung for 10 s froze the app through the diagnostic line (AE#1521).
     var diagRendererState: String {
+        diagLock.lock()
+        defer { diagLock.unlock() }
+        if !diagReadInFlight {
+            diagReadInFlight = true
+            DispatchQueue.global(qos: .utility).async { [self] in
+                let state = readRendererState()
+                diagLock.lock()
+                diagLastState = state
+                diagReadInFlight = false
+                diagLock.unlock()
+            }
+        }
+        return diagLastState
+    }
+
+    private let diagLock = NSLock()
+    private var diagLastState = "-"
+    private var diagReadInFlight = false
+
+    private func readRendererState() -> String {
         let status: String
         switch renderer.status {
         case .rendering: status = "rendering"

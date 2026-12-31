@@ -125,6 +125,26 @@ struct AudioDecoderTailTests {
         #expect(normal?.end == 60)
     }
 
+    @Test("E-AC-3 7.1 is filled with 5.1 silence (AE#1505)", .timeLimit(.minutes(3)), arguments: [768_000, 1_536_000] as [Int64])
+    func sevenOneEAC3IsFilled(_ bitRate: Int64) throws {
+        var parOpt = avcodec_parameters_alloc()
+        defer { avcodec_parameters_free(&parOpt) }
+        let par = try #require(parOpt)
+        par.pointee.codec_type = AVMEDIA_TYPE_AUDIO
+        par.pointee.codec_id = AV_CODEC_ID_EAC3
+        par.pointee.sample_rate = 48_000
+        par.pointee.bit_rate = bitRate
+        av_channel_layout_default(&par.pointee.ch_layout, 8)
+        try #require(avcodec_find_encoder(AV_CODEC_ID_EAC3) != nil)
+        // The hole of the report, 0.352 s, is eleven frames of 32 ms.
+        guard case .packets(let packets, _) = AudioTailPadding.silencePackets(
+            codecpar: par, startTicks: 0, endTicks: 16_896, timeBase: AVRational(num: 1, den: 48_000)) else {
+            Issue.record("not filled"); return
+        }
+        defer { for packet in packets { var p: UnsafeMutablePointer<AVPacket>? = packet; trackedPacketFree(&p) } }
+        #expect(packets.map(\.pointee.pts) == (0 ..< 11).map { $0 * 1536 })
+    }
+
     @Test("the streamed fill hands out the same stamped packets the collected one returns (AUD-209)")
     func streamingMatchesCollecting() throws {
         var parOpt = avcodec_parameters_alloc()

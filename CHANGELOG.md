@@ -64,6 +64,24 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 
 ### Fixed
 
+- **`setRate(_:)` ignores what is not a speed (AE#1511, reported by @jihongboo).** A negative rate or NaN passed the upper
+  limit and ended up in `playbackRate`. Negative rates, NaN and the infinities now change nothing. 0 is still a pause.
+- **A dead live channel is no longer asked 180 times a second (AE#1520, reported by @cmcpherson274).** Some servers answer every
+  request for a dead channel with 200, its last few hundred KB and a clean close. The reader took that for a source that
+  closes often and asked again at once, without end. More than ten connections within a second now wait like any other
+  failed one, and a source that keeps sending the same bytes is given up on. See
+  [api.md › Which kind a failed source open publishes](docs/api.md#which-kind-a-failed-source-open-publishes).
+- **A hole in an E-AC-3 7.1 track is filled again (AE#1505, reported by @Enf0).** The encoder that writes the silence stops at
+  5.1, so such a hole stayed open and the sound ran ahead of the picture until the next seek. It now gets 5.1 silence. Apple's
+  decoder took that in a 7.1 track on a Mac, with the sound after it on time; not tried on an Apple TV yet.
+- **The channel count goes up only once the output has settled (AE#1521, reported by @cmcpherson274).** After an HDMI output came back,
+  the write that raised the count hung for 10 s on an Apple TV and tvOS restarted its media services. It now waits 2.5 s. A
+  lower count still goes out at once. The `[SWDiag]` line reads the audio renderer off the main actor, so a hang there no
+  longer freezes the app.
+- **A failure after an interruption without an end reads as `.rebuffering` again (AE#1525, found and fixed by @cmcpherson274).** On
+  the native path a `play()` did not clear the interruption, so a later failure of the item showed as `.paused` first.
+- **The package builds with Xcode 26.6 again (AE#1507, fix by @qgadrian).** Its compiler gave up on one expression in
+  `PerFrameBenchmark.swift`.
 - **A seek on the software path no longer stalls the app's interface (#254).** Every seek emptied the decoders and the
   audio renderer on the main actor, and the audio renderer alone takes about 50 ms, so animations missed a few frames.
   Both now run on a queue of their own. A rewind in a live DVR window still waits. See
