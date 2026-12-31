@@ -51,6 +51,8 @@ the public-API contract.
   the other the unused bits after the metadata are not zero, so the file was not recognised as HDR10+ at all.
 - **AirPlay transcoding survives an encoder the system takes away twice in a row (AE#1325).** The replacement can be dead
   too while the system is still resetting. It is now made up to three times instead of once.
+- **The package builds in Release with Xcode 26.6 too (AE#1507).** 8.0.0 fixed the Debug build. A Release build then stopped
+  at a second place in `PerFrameBenchmark.swift`, where the compiler saw a possible data race.
 
 ## [8.0.0] - 2026-12-31
 
