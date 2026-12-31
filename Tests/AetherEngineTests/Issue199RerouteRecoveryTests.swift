@@ -139,11 +139,14 @@ final class Issue199RerouteRecoveryTests: XCTestCase {
         engine.provider = provider
         let resets = ResetBox()
         engine.onLiveSourceReset = { resets.fire() }
+        let exhausted = ResetBox()
+        engine.onNetworkPhaseChanged = { if $0 == .exhausted { exhausted.fire() } }
         XCTAssertTrue(provider.liveBlockingReloadEnabled, "advert is on before the escalation")
 
         engine.escalateLiveReopenExhaustion(transport: .url)
 
         XCTAssertEqual(resets.count, 1, "a URL source out of reopen budget must reach the host")
+        XCTAssertEqual(exhausted.count, 1, "playbackPhase must not read .playing over the dead source (AE#1520)")
         XCTAssertFalse(provider.liveBlockingReloadEnabled,
             "the halt is the half that keeps a dead provider from holding reloads it can never satisfy")
     }

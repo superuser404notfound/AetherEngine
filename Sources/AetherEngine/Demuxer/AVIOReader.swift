@@ -1144,6 +1144,12 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     private var previousLiveConnectionHead = Data()
     /// The ladder was charged for a flood, and nothing new has come since.
     private var liveFloodCharged = false
+    /// Connections in a row, the last ones first, that were as short as a dead channel's and began with the
+    /// same bytes as the one before. A server that answers slowly never starts ten within a second, so this
+    /// has its own, longer window. That window keeps a short "channel offline" clip in a loop playing: it is
+    /// asked for only as fast as it is watched.
+    private var liveRepeatStarts: [DispatchTime] = []
+    static let liveRepeatWindowSeconds = 10.0
     static let liveFloodConnections = 10
     static let liveFloodWindowSeconds = 1.0
     static let liveConnectionHeadBytes = 16 * 1024
@@ -1161,7 +1167,13 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     private var liveSourceFloodsLocked: Bool {
         guard isLive, Double(lastDeliveryAt.uptimeNanoseconds &- connStartedAt.uptimeNanoseconds) / 1_000_000_000
                 < Self.liveFloodSettledSeconds else { return false }
-        if liveFloodCharged, liveConnectionRepeatsLocked { return true }
+        if liveConnectionRepeatsLocked {
+            if liveFloodCharged { return true }
+            if genDeliveredBytes <= Self.minReconnectProgress, liveRepeatStarts.count >= Self.liveFloodConnections - 1,
+               let first = liveRepeatStarts.first,
+               Double(connStartedAt.uptimeNanoseconds - first.uptimeNanoseconds) / 1_000_000_000
+                   < Self.liveRepeatWindowSeconds { return true }
+        }
         guard liveConnectionStarts.count >= Self.liveFloodConnections, let first = liveConnectionStarts.first,
               let last = liveConnectionStarts.last else { return false }
         return Double(last.uptimeNanoseconds - first.uptimeNanoseconds) / 1_000_000_000 < Self.liveFloodWindowSeconds
@@ -5295,6 +5307,10 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         connTextNotice = nil
         connEndedByTextNotice = false
         connCompletedBySource = false
+        if isLive {
+            liveRepeatStarts = liveConnectionRepeatsLocked && genDeliveredBytes <= Self.minReconnectProgress
+                ? (liveRepeatStarts + [connStartedAt]).suffix(Self.liveFloodConnections - 1) : []
+        }
         connStartedAt = DispatchTime.now()   // #93: time-to-first-data per generation
         connFirstDataSeen = false
         throughput.resetInterval()

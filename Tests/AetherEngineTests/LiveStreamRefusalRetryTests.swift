@@ -224,6 +224,43 @@ struct LiveStreamRefusalRetryTests {
         #expect(origin.requestCount < 40, "\(origin.requestCount) requests")
     }
 
+    @Test("a dead channel on a server that answers slowly is given up on too")
+    func sameBytesSlowlyGivesUp() throws {
+        let tail = Self.streamBytes(count: 1089)
+        // Six answers a second at most, so the rule of ten within a second never applies.
+        let origin = try #require(ScriptedOrigin { _ in
+            Thread.sleep(forTimeInterval: 0.15)
+            return .init(status: 200, body: tail)
+        })
+        defer { origin.stop() }
+        let reader = Self.makeLiveReader(origin.url, backoffScale: 0.001)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        let drained = Self.drain(reader, expectedBytes: tail.count * 100)
+
+        #expect(drained.failure == FFmpegErr.eio)
+        #expect(origin.requestCount < 40, "\(origin.requestCount) requests")
+    }
+
+    @Test("a looped clip longer than a dead channel's tail keeps playing")
+    func longerLoopKeepsGoing() throws {
+        let clip = Self.streamBytes(count: 3_000)   // 564 KB
+        let origin = try #require(ScriptedOrigin { _ in
+            Thread.sleep(forTimeInterval: 0.15)
+            return .init(status: 200, body: clip)
+        })
+        defer { origin.stop() }
+        let reader = Self.makeLiveReader(origin.url, backoffScale: 0.001)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        let drained = Self.drain(reader, expectedBytes: clip.count * 40)
+
+        #expect(drained.failure == nil)
+        #expect(drained.bytes == clip.count * 40)
+    }
+
     @Test("a source that closes often but sends something new keeps its session")
     func newBytesEveryTimeKeepsGoing() throws {
         let body = Self.streamBytes(count: 400)

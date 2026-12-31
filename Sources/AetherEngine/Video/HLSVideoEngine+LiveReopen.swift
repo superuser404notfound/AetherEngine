@@ -205,6 +205,9 @@ extension HLSVideoEngine {
         if let failed {
             _ = retireLiveSourceConnection(failedProducer: failed)
         }
+        // The last reopened reader did get bytes, so the axis can still read `.flowing` over a clock that
+        // stands for good (AE#1520).
+        onNetworkPhaseChanged?(.exhausted)
         notifyLiveSourceReset(replayRejected: rejected)
     }
 

@@ -28,14 +28,18 @@ struct AudioAVPlayerHostQueueTests {
         #if os(iOS) || os(tvOS) || os(visionOS)
         let session = host.nowPlayingSession
         #endif
-        // 4 s, so the item that just started is still playing when a starved main actor gets to the
-        // check. A 1 s item had already ended there in a full-suite run (40 s for this test).
         await host.enqueueNext(url: try GaplessAudioFixture.writeWAV(seconds: 4), httpHeaders: [:],
                                normalizationGainDB: nil, nowPlayingInfo: nil, externalMetadata: nil)
         #expect(host.avPlayer.items().count == 2)
         let crossings = Counter()
         var endBeforeCrossing = false
-        let sub = host.$crossedIntoNext.dropFirst().sink { _ in crossings.value += 1 }
+        // Read at the crossing itself: on a starved main actor even a 4 s item can be over before the next
+        // line of this test runs.
+        var endAtCrossing = false
+        let sub = host.$crossedIntoNext.dropFirst().sink { _ in
+            crossings.value += 1
+            if host.didReachEnd { endAtCrossing = true }
+        }
         defer { sub.cancel() }
         host.play()
         try await waitFor {
@@ -44,7 +48,7 @@ struct AudioAVPlayerHostQueueTests {
         }
         #expect(!endBeforeCrossing)
         #expect(crossings.value == 1)
-        #expect(!host.didReachEnd)
+        #expect(!endAtCrossing)
         // The second item is the last one, so its end is a real end.
         try await waitFor { host.didReachEnd }
         #expect(crossings.value == 1)
