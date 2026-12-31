@@ -58,7 +58,15 @@ extension AetherEngine {
     /// play pressed meanwhile is still held, and runs with the end of the interruption.
     func noteHDMIOutput(_ change: HDMIOutputChange) async {
         hdmiOutputLost = change == .lost
-        if change == .lost { hdmiLossCount += 1 }
+        if change == .lost {
+            hdmiLossCount += 1
+        } else {
+            // Before the activation below, which would raise the channel count at once (AE#1521).
+            hdmiReturnedAt = .now()
+            #if os(iOS) || os(tvOS)
+            raiseChannelPreferenceOnceSettled()
+            #endif
+        }
         guard change == .returned, audioInterruptionActive, interruptionFromLostHDMI else { return }
         let rendererPath = softwareHost != nil || audioHost != nil
         if rendererPath {

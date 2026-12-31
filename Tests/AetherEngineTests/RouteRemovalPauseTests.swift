@@ -220,6 +220,17 @@ struct RouteRemovalPauseTests {
         #expect(engine.state == .playing)
     }
 
+    @Test("a native play pressed while the output is away does not cost the resume", .timeLimit(.minutes(3)))
+    func nativePlayWhileAwayKeepsTheResume() async throws {
+        let engine = try await afterHDMILoss(software: false)
+        defer { engine.stop() }
+        engine.play()
+        #expect(engine.audioInterruptionActive && engine.interruptionFromLostHDMI)
+        await engine.noteHDMIOutput(.returned)
+        #expect(!engine.audioInterruptionActive)
+        #expect(engine.state == .playing)
+    }
+
     @Test("an interruption that began for another reason is left to its own ENDED")
     func otherInterruptionsAreLeftAlone() async throws {
         let engine = try engine()

@@ -1148,14 +1148,19 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     static let liveFloodWindowSeconds = 1.0
     static let liveConnectionHeadBytes = 16 * 1024
 
+    /// A connection that has delivered for this long is a stream, whatever came before it.
+    static let liveFloodSettledSeconds = 5.0
+
+    /// As far as this connection has come: its first chunk can be read before the rest of the head is in.
     private var liveConnectionRepeatsLocked: Bool {
-        !liveConnectionHead.isEmpty && liveConnectionHead == previousLiveConnectionHead
+        !liveConnectionHead.isEmpty && previousLiveConnectionHead.starts(with: liveConnectionHead)
     }
 
     /// Whether live connections that end after real data still have to wait: too many of them started within
     /// a second, or the ladder already took over and the source keeps sending the same bytes. winCond held.
     private var liveSourceFloodsLocked: Bool {
-        guard isLive else { return false }
+        guard isLive, Double(lastDeliveryAt.uptimeNanoseconds &- connStartedAt.uptimeNanoseconds) / 1_000_000_000
+                < Self.liveFloodSettledSeconds else { return false }
         if liveFloodCharged, liveConnectionRepeatsLocked { return true }
         guard liveConnectionStarts.count >= Self.liveFloodConnections, let first = liveConnectionStarts.first,
               let last = liveConnectionStarts.last else { return false }
@@ -5823,7 +5828,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                 // a give-up latch, so an origin that recovered after the faulted ladder capped out may
                 // fault again later and deserves a fresh ladder, not `.distantFuture` forever).
                 // A flooding live source delivers every time, so there it proves nothing (AE#1520).
-                if !liveFloodCharged { nextFaultedRefillAt = .distantPast }
+                if !liveSourceFloodsLocked { nextFaultedRefillAt = .distantPast }
             }
         }
         let count = data.count

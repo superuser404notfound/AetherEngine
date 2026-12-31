@@ -2602,8 +2602,9 @@ extension AetherEngine {
         sharedOutputCoordinator.noteSourceChannels(sourceChannels, for: ObjectIdentifier(self))
         let preferred = sharedOutputCoordinator.preferredSourceChannels ?? sourceChannels
         holdRendererChannelPreference()
+        let mayRaise = channelRaiseIsSafe
         await performRendererAudioSessionActivation {
-            AetherEngine.applyRendererAudioSession(sourceChannels: preferred)
+            AetherEngine.applyRendererAudioSession(sourceChannels: preferred, mayRaise: mayRaise)
         }
         #endif
     }
@@ -2762,7 +2763,7 @@ extension AetherEngine {
 
     /// The blocking half of `activateRendererAudioSession`: activation, then the channel preference, which
     /// only takes effect on an active session. Captures no engine state.
-    nonisolated static func applyRendererAudioSession(sourceChannels: Int?) {
+    nonisolated static func applyRendererAudioSession(sourceChannels: Int?, mayRaise: Bool) {
         let session = AVAudioSession.sharedInstance()
         do { try session.setActive(true) }
         catch {
@@ -2774,7 +2775,7 @@ extension AetherEngine {
         if let prefCh = channelPreferenceTarget(
             preferredNow: session.preferredOutputNumberOfChannels, sourceChannels: sourceChannels,
             maxOutput: maxCh, route: channelPreferenceRouteIdentity(session),
-            landed: ChannelPreferenceLedger.shared.landed
+            landed: ChannelPreferenceLedger.shared.landed, mayRaise: mayRaise
         ) {
             writeRendererChannelPreference(wanted: prefCh, maxOutput: maxCh, reason: "renderer activation")
         }

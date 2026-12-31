@@ -62,6 +62,8 @@ extension AetherEngine {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                // First, because the return of an HDMI output activates the session again.
+                self.raiseChannelPreferenceOnceSettled()
                 // Before anything below asks the policy: with the route from before the change it would keep
                 // sending bursts to headphones.
                 if self.loadedOptions.sendsAnyBitstream { await BitstreamOutput.refreshRoute() }
@@ -73,7 +75,6 @@ extension AetherEngine {
                     await self.resolveBitstreamContinuousAudio(routeIsFresh: true)
                 }
                 self.refreshRendererChannelPreference(reason: "route change", mayRaise: false)
-                self.raiseChannelPreferenceOnceSettled()
                 self.reconcileBitstreamRoute(reason: "route change")
             }
         }
@@ -83,12 +84,20 @@ extension AetherEngine {
     /// AE#1521: a higher count written the moment an HDMI output is listed again did not return for 10 s on an
     /// Apple TV 4K, five times out of five, and took the media services down with it. Written 2.6 s after the
     /// return it was harmless, three out of three. A lower count still goes out at once.
-    private func raiseChannelPreferenceOnceSettled() {
+    func raiseChannelPreferenceOnceSettled() {
         channelPreferenceRaise?.cancel()
         channelPreferenceRaise = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .seconds(Self.channelRaiseSettleSeconds)) } catch { return }
             self?.refreshRendererChannelPreference(reason: "route settled")
         }
+    }
+
+    /// Whether an activation may raise the count itself. Any other route change does not hold it back: a title
+    /// that starts behind a display mode switch gets its count before the first sample, not in the middle of it.
+    var channelRaiseIsSafe: Bool {
+        guard let hdmiReturnedAt else { return true }
+        let passed = Double(DispatchTime.now().uptimeNanoseconds - hdmiReturnedAt.uptimeNanoseconds) / 1_000_000_000
+        return passed >= Self.channelRaiseSettleSeconds
     }
 
     /// Rewrites the channel preference when the route or the source's channel count moved. Also run

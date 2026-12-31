@@ -1697,6 +1697,8 @@ public final class AetherEngine: ObservableObject {
     var audioInterruptionActive = false
     /// The write that raises the channel count once the route has settled (AE#1521).
     var channelPreferenceRaise: Task<Void, Never>?
+    /// When a lost HDMI output was last listed again, for an activation that falls into the time it needs to settle.
+    var hdmiReturnedAt: DispatchTime?
     /// The HDMI output went away and nothing took its place yet (tvOS). See `noteHDMIOutput`.
     var hdmiOutputLost = false
     /// How often the HDMI output went away, so an answer about one loss is not taken for the next.
@@ -8486,7 +8488,11 @@ public final class AetherEngine: ObservableObject {
         nativeHost?.endSystemStop()
         // The renderer paths clear this with a second press. A BEGAN that never gets its ENDED would keep
         // the failure hold off until the next load here (AE#1525).
-        if nativeHost != nil { audioInterruptionActive = false; interruptionFromLostHDMI = false }
+        // One that a lost HDMI output began stays: its return ends it, and has to find it to resume playback.
+        if nativeHost != nil, !(interruptionFromLostHDMI && hdmiOutputLost) {
+            audioInterruptionActive = false
+            interruptionFromLostHDMI = false
+        }
         activeTransportHost?.play()
         if let nativeHost { resumeFailureHold(host: nativeHost) }
         if state == .paused || state == .loading {
