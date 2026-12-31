@@ -146,6 +146,11 @@ final class DeinterlaceFilter {
     /// The lines of a 576i picture, the largest SD size.
     static let stillMaximumSDHeight: Int32 = 576
 
+    /// The lines of the warm-up picture, one macroblock row above SD. The filter makes its `strict_still`
+    /// pipelines only when the option is on, so a smaller picture left them to the first 1080i graph, on the
+    /// decoder thread (56 ms on an A15, 66 ms on an A19, AE#1493).
+    static let warmupHeight: Int32 = stillMaximumSDHeight + 16
+
     static let decombFilterLinked: Bool = avfilter_get_by_name(decombFilterName) != nil
 
     /// bwdecomb's kernels sum with `simd_sum`, a SIMD-group reduction that Metal has only on the Apple7
@@ -267,7 +272,7 @@ final class DeinterlaceFilter {
         }
 
         frame.pointee.width = 64
-        frame.pointee.height = 64
+        frame.pointee.height = warmupHeight
         frame.pointee.format = AV_PIX_FMT_YUV420P.rawValue
         frame.pointee.pts = 0
         frame.pointee.flags |= (1 << 3)

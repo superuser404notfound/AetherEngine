@@ -27,6 +27,14 @@ struct DeinterlaceHardwareTests {
         #expect(DeinterlaceFilter.stillOptions(for: "yadif_videotoolbox", height: 1080).isEmpty)
     }
 
+    /// AE#1493. Without the option the `strict_still` pipelines were left to the first 1080i graph.
+    @Test func warmupCoversStrictStill() {
+        for name in ["bwdif_videotoolbox", "bwdecomb_videotoolbox"] {
+            #expect(DeinterlaceFilter.stillOptions(for: name, height: DeinterlaceFilter.warmupHeight)
+                == DeinterlaceFilter.stillOptions(for: name, height: 1080))
+        }
+    }
+
     /// The gain is at 1080i. SD runs without the option and keeps the GPU time.
     @Test func strictStillStaysOffForSD() {
         for name in ["bwdif_videotoolbox", "bwdecomb_videotoolbox", "yadif_videotoolbox"] {

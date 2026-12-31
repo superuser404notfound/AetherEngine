@@ -25,6 +25,9 @@ the public-API contract.
 
 ### Fixed
 
+- **The first 1080i picture no longer waits for the GPU deinterlacer to compile (AE#1493, found by @classicjazz).** Since 8.0.0
+  the warm-up ran on a small picture, which leaves out `strict_still` and its Metal pipelines. The first 1080i graph then made
+  them on the decoder thread, 56 ms on an A15 and 66 ms on an A19. The warm-up picture is above SD now.
 - **Hold the software ring reader before evicting unplayed media (PR #1534 by @moofone).** A live source served faster than real time
   (such as a looping clip delivered at download speed) could evict its own picture from the ring and rewrite the
   spool without end. While playing once playback has joined (and not in background audio-only mode), the reader now
