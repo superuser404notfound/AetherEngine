@@ -25,7 +25,8 @@ struct CaptureDisplayedFrameTests {
         defer { try? FileManager.default.removeItem(at: file) }
         let engine = AetherEngine()
         defer { engine.stop() }
-        _ = try await engine.load(url: file)
+        // Never started: the clip has 4 s, and a busy machine could get here after its end (AE#1325).
+        _ = try await engine.load(url: file, options: LoadOptions(autoplay: false))
         let host = try #require(engine.nativeHost)
         try await waitFor { host.isVideoReadyForDisplay }
         engine.pause()

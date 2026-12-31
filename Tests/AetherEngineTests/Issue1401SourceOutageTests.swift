@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import AetherEngine
@@ -90,10 +91,16 @@ struct Issue1401SourceOutageTests {
         #expect(engine.isBuffering)
         #expect(abs(engine.currentTime - stopped) < 0.4)
 
+        // Read as the engine reports it. A poll that comes late finds a film that has played on (AE#1325).
+        var resumedAt: Double?
+        let resume = engine.$isBuffering.sink { buffering in
+            MainActor.assumeIsolated { if !buffering, resumedAt == nil { resumedAt = engine.currentTime } }
+        }
+        defer { resume.cancel() }
         reader.release()
-        try await waitFor { !engine.isBuffering || engine.errorInfo != nil }
+        try await waitFor { resumedAt != nil || engine.errorInfo != nil }
         #expect(engine.errorInfo == nil)
-        #expect(engine.currentTime < stopped + 1)
+        #expect(try #require(resumedAt) < stopped + 1)
         try await waitFor { engine.currentTime > stopped + 0.5 || engine.state == .idle }
     }
 }

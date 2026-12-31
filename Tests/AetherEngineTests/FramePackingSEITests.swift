@@ -147,7 +147,9 @@ struct FramePackingSEITests {
         ], preferredPlaylist: "00800.mpls")
         let engine = AetherEngine()
         defer { engine.stop() }
-        var options = LoadOptions()
+        // Paused: the message sits on the clip's key picture. Playing, a busy machine is past it by the time of a
+        // reload, which then has nothing left to sample.
+        var options = LoadOptions(autoplay: false)
         options.preferredDecodePath = .software
         options.stereoPresentation = .mono
         let layout = VideoStereoLayout.sideBySide(rightViewFirst: false)

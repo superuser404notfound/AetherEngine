@@ -151,9 +151,18 @@ struct LiveAudioSwitchWithoutRingTests {
 
     /// The source holds about 48 packets per track. The loop hands over some 4 s of the first track before the
     /// pick, so the total passes one track's worth only when the second starts from its kept packets.
+    ///
+    /// That needs a pick in the first half of the 6 s: later, too little of the second track is left to get
+    /// there, and the test waited for packets that do not exist (AE#1325). Such a round is played again.
     @MainActor
     @Test("a pick during playback switches the running session and starts the track at the clock", .timeLimit(.minutes(3)))
     func pickSwitchesTheRunningSession() async throws {
+        while try await !pickInTime() {}
+    }
+
+    /// False when a busy machine let the clock run too far before the switch was in.
+    @MainActor
+    private func pickInTime() async throws -> Bool {
         let engine = AetherEngine()
         let delivered = ProbeTestBox(0)
         defer { engine.stop() }
@@ -172,12 +181,14 @@ struct LiveAudioSwitchWithoutRingTests {
 
         engine.selectAudioTrack(index: second)
         try await waitFor { engine.activeAudioTrackIndex == second || engine.errorInfo != nil }
+        guard engine.errorInfo != nil || engine.currentTime < 3 else { return false }
         try await waitFor { delivered.value >= 62 || engine.errorInfo != nil }
 
         #expect(engine.errorInfo == nil)
         #expect(engine.activeAudioTrackIndex == second)
         #expect(engine.softwareHost === host, "the session was not rebuilt")
         #expect(delivered.value >= 62)
+        return true
     }
 }
 

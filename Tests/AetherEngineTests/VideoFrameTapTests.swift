@@ -353,7 +353,10 @@ struct VideoFrameTapTests {
         var lead = -Double.infinity
         for await frame in stream {
             frames.append(frame)
-            lead = max(lead, frame.presentationTime - engine.sourceTime)
+            // The running clock where there is one. The published time is as old as the main actor's last turn,
+            // and a busy machine then read a frame as early that was not (AE#1325).
+            let now = engine.softwareHost?.rendererSourceClock?.seconds ?? engine.sourceTime
+            lead = max(lead, frame.presentationTime - now)
             if frames.count == 4 { engine.stop() }
         }
         #expect(frames.count >= 4)

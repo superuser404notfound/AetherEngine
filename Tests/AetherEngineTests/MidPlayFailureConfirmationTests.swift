@@ -206,7 +206,7 @@ struct MidPlayFailureConfirmationTests {
         #expect(session.engine.playbackPhase == .rebuffering)
 
         let died = session.phases.count
-        let dead = session.engine.nativeHost?.avPlayer.currentItem
+        let dead = session.itemAtDeath
         session.serveEverySegment()
         try await waitFor {
             session.engine.playbackPhase == .playing && session.engine.nativeHost?.avPlayer.currentItem !== dead
@@ -220,12 +220,11 @@ struct MidPlayFailureConfirmationTests {
     @Test("AE#1427: a revive after a call or an unplugged output comes up paused, and a play press starts it",
           arguments: [Stop.interruption, .routeRemoved])
     func loopbackReviveAfterASystemStopStaysPaused(_ stop: Stop) async throws {
-        let session = try await DyingSession.loopback()
+        let session = try await DyingSession.loopback(stopAtDeath: stop)
         defer { session.close() }
         try await session.waitUntilItemDied()
         let host = try #require(session.engine.nativeHost)
-        let dead = host.avPlayer.currentItem
-        session.perform(stop)
+        let dead = session.itemAtDeath
         session.serveEverySegment()
         try await waitFor { host.avPlayer.currentItem !== dead && host.isReady }
         try await Task.sleep(for: .seconds(1))
@@ -276,12 +275,11 @@ struct MidPlayFailureConfirmationTests {
     @Test("the revive does not start playback again after a pause",
           arguments: [Stop.enginePause, .engineToggle, .playerPause])
     func reviveAfterAPauseStaysPaused(_ stop: Stop) async throws {
-        let session = try await DyingSession.loopback()
+        let session = try await DyingSession.loopback(stopAtDeath: stop)
         defer { session.close() }
         try await session.waitUntilItemDied()
         let host = try #require(session.engine.nativeHost)
-        let dead = host.avPlayer.currentItem
-        session.perform(stop)
+        let dead = session.itemAtDeath
         try await waitFor { session.engine.playbackPhase == .paused }
         session.serveEverySegment()
         // The fresh item re-asserts a play intent once, when it becomes ready.
@@ -301,6 +299,10 @@ private final class DyingSession {
     private let origin: RangeFilesOrigin
     private var observation: AnyCancellable?
     private var reassertObservation: AnyCancellable?
+    private var deathObservation: AnyCancellable?
+    /// The item that failed, kept from the moment it did. The engine mounts a fresh one 3 s later, and a test
+    /// that a busy machine lets run only then would take that one for the dead one (AE#1325).
+    private(set) var itemAtDeath: AVPlayerItem?
 
     private init(dies: Bool) throws {
         engine = AetherEngine()
@@ -321,13 +323,16 @@ private final class DyingSession {
         defer { if !isUp { session.close() } }
         try await session.loadRemote()
         try await session.waitUntilPlayed()
+        session.watchForDeath(try #require(session.engine.nativeHost))
         if dies { session.refuseLaterSegments() }
         isUp = true
         return session
     }
 
     /// The loopback session's own source stays healthy: the item that dies is swapped in under its sinks.
-    static func loopback(dies: Bool = true, escalates: Bool = true) async throws -> DyingSession {
+    /// `stopAtDeath` is performed in the main-actor turn after the item died, so it cannot come after the revive.
+    static func loopback(dies: Bool = true, escalates: Bool = true,
+                         stopAtDeath: MidPlayFailureConfirmationTests.Stop? = nil) async throws -> DyingSession {
         let session = try DyingSession(dies: dies)
         var isUp = false
         defer { if !isUp { session.close() } }
@@ -348,9 +353,23 @@ private final class DyingSession {
             if confirmation == .running { engine.stallRecoveryReasserts = AetherEngine.maxStallRecoveryReasserts }
         }
         try await session.waitUntilPlayed()
+        session.watchForDeath(host, stop: stopAtDeath)
         if dies { session.refuseLaterSegments() }
         isUp = true
         return session
+    }
+
+    private func watchForDeath(_ host: NativeAVPlayerHost, stop: MidPlayFailureConfirmationTests.Stop? = nil) {
+        deathObservation = host.$failureConfirmation.combineLatest(host.$timeControlStatus)
+            .first { $0 == .running && $1 == .paused }
+            .sink { [weak self, weak host] _ in
+                // The next turn, when the engine's own sinks have seen it too.
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.itemAtDeath = host?.avPlayer.currentItem
+                    if let stop { self.perform(stop) }
+                }
+            }
     }
 
     /// Withheld until the item has played, and refused only then. Refused from the start, they could fail
@@ -380,9 +399,7 @@ private final class DyingSession {
     /// The item failed, AVPlayer stopped, and the engine has seen both.
     func waitUntilItemDied() async throws {
         try await step("item death") {
-            try await waitFor { [engine] in
-                engine.nativeHost?.failureConfirmation == .running && engine.nativeHost?.timeControlStatus == .paused
-            }
+            try await waitFor { itemAtDeath != nil }
         }
     }
 
@@ -441,6 +458,7 @@ private final class DyingSession {
     func close() {
         observation = nil
         reassertObservation = nil
+        deathObservation = nil
         engine.stop()
         origin.stop()
     }

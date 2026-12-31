@@ -469,7 +469,13 @@ struct LiveLoopbackRecoveryTests {
         // One segment only: the source is cutting again, and nothing past the held place clears
         // HOLD-BACK, so the swap carries the place it held. The field shape (12:00:20.325).
         feed.release(upTo: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 12.5))
-        try await waitFor { host.itemGeneration != item }
+        // The engine asks every 3 s whether the source cuts again, and an answer that a busy machine reads late
+        // finds it silent once more. So another second follows whenever the swap has not come.
+        var fed = 12.5
+        while try await !waitFor(upTo: .seconds(8), { host.itemGeneration != item }) {
+            fed += 1.5
+            feed.release(upTo: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: fed))
+        }
         // The mark turns into the pending catch-up once the fresh item plays.
         #expect(engine.liveCatchUpAfterOutageSwap != nil || engine.pendingLiveCatchUp?.cause == .outage)
         // The backlog lands after the swap, and the source runs on.
