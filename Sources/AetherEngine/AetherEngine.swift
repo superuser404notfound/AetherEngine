@@ -2090,6 +2090,10 @@ public final class AetherEngine: ObservableObject {
     var playGateHoldForTesting: (@MainActor () async -> Void)?
     /// AE#628: lets a test drive the drain tick with a real decoder but no playback session.
     var subtitleDrainDecoderFactoryForTesting: ((Int32) -> EmbeddedSubtitleDecoder?)?
+    /// Fires when `resetDisplayCriteriaRespectingOthers()` handles a reset request: `true` when deferred
+    /// behind another active engine on `sharedOutputCoordinator`, `false` when `displayCriteria.reset()`
+    /// runs immediately (including when a deferred reset finally drains).
+    var onDisplayCriteriaResetForTesting: (@MainActor (_ deferred: Bool) -> Void)?
     #endif
     /// SW-host sessions have no HLSVideoEngine; their tap fills this store instead.
     var softwareSubtitlePacketStore: SubtitlePacketStore?
@@ -2897,6 +2901,10 @@ public final class AetherEngine: ObservableObject {
 
     /// Programs AVDisplayManager.preferredDisplayCriteria from probed format + frame rate. No-op on iOS/macOS.
     let displayCriteria = DisplayCriteriaController()
+
+    /// Tracks shared-output membership, deferred criteria resets, and renderer channel holds.
+    /// Defaults to `.shared`; tests inject a fresh instance to avoid cross-suite interference.
+    var sharedOutputCoordinator: SharedOutputCoordinator = .shared
 
     /// Loopback HLS-fMP4 engine. Non-nil between load and stop.
     var nativeVideoSession: HLSVideoEngine? {
@@ -5912,14 +5920,20 @@ public final class AetherEngine: ObservableObject {
         guard options.effectiveTimelineOrigin == nil else { return .notTaken }
         let acceptance: HLSVODIngestReader.Acceptance =
             options.preferredDecodePath == .software ? .anyMPEGTS : .hevcInMPEGTS
-        guard let reader = try await HLSVODIngestReader.makeIfMPEGTS(
+        let reader = try await HLSVODIngestReader.makeIfMPEGTS(
             playlistURL: playlistURL,
             httpHeaders: options.httpHeaders,
             persistentHTTP1: options.heldSourceConnection,
             accepting: acceptance,
             diagnosticContext: options.sourceDiagnosticsContext
-        ) else { return .notTaken }
-        try checkLoadCurrent(generation)
+        )
+        do {
+            try checkLoadCurrent(generation)
+        } catch {
+            reader?.close()
+            throw error
+        }
+        guard let reader else { return .notTaken }
         EngineLog.emit(
             acceptance == .hevcInMPEGTS
                 ? "[AetherEngine] AE#268: \(evidence); routing through the seekable TS -> fMP4 ingest"
@@ -6127,7 +6141,7 @@ public final class AetherEngine: ObservableObject {
         // next segment cache or disk spool. Off the load's path; a sweep spares live owners.
         sweepAtLoad()
         options = Self.applyingSharedOutputRole(options)
-        SharedOutputCoordinator.shared.join(ObjectIdentifier(self), role: options.sharedOutputRole, tag: logTag, owner: self)
+        sharedOutputCoordinator.join(ObjectIdentifier(self), role: options.sharedOutputRole, tag: logTag, owner: self)
         // AE#950: the panel's cadence before the criteria write, so the play gate can tell a rate the panel
         // already ran from one it had to switch to. Runs across the probe, `apply()` reads and stops it.
         let preWriteCadenceToken = options.engineWritesDisplayCriteria
@@ -6387,6 +6401,7 @@ public final class AetherEngine: ObservableObject {
             // #316: this bypass returns before the probe path's registration, so a host that declared
             // sidecars at load time used to get nothing at all, silently. Seat them here instead.
             registerDeclaredExternalSubtitles(options)
+            clearStaleDisplayCriteriaBeforeRemoteHLSIfNeeded(options: options)
             // #361: the bypass demuxes nothing and runs no panel handshake of its own, so those
             // checkpoints are credited here rather than left for a probe that never runs.
             recordStartupCheckpoint(.routed, generation: startupGen)
@@ -6830,6 +6845,7 @@ public final class AetherEngine: ObservableObject {
             loadedOptions.hlsPlaylistProvenByBody = true
             // #316: the reroute returns before the registration below, same as the direct bypass.
             registerDeclaredExternalSubtitles(loadedOptions)
+            clearStaleDisplayCriteriaBeforeRemoteHLSIfNeeded(options: loadedOptions)
             recordStartupCheckpoint(.routed, generation: startupGen)   // #361
             do {
                 try await loadRemoteHLS(url: hlsURL, options: loadedOptions, startPosition: startPosition,
@@ -8373,8 +8389,10 @@ public final class AetherEngine: ObservableObject {
             if RemoteHLSMediaSelection.shouldReroute(failure: error, isCustomSource: isCustomSource),
                case .url(let hlsURL) = source,
                loadGeneration == gen {
-                // AE#1460: the bypass writes criteria for HDR only, so an SDR stream would play in the mode
-                // the previous title left behind.
+                // AE#1460: clear any mode the previous title left behind before leaving the failed-probe
+                // loopback path to reroute. `applyRemoteHLSDisplayCriteria` now also clears stale criteria
+                // once AVPlayer reports SDR, while resetting here ensures the panel is not held in the
+                // previous mode while the rerouted bypass mounts or if it fails before format detection.
                 if criteriaAwaitReopen { resetDisplayCriteriaRespectingOthers() }
                 if case .taken(let probe) = try await rerouteOntoMPEGTSIngest(
                     playlistURL: hlsURL,
@@ -11672,10 +11690,11 @@ public final class AetherEngine: ObservableObject {
     /// The release queues behind a renderer activation still in flight (AE#538), see `enqueueAudioSessionTransition`.
     private func scheduleAudioSessionDeactivation() {
         let generation = loadGeneration
+        let coordinator = sharedOutputCoordinator
         audioSessionDeactivationTask = enqueueAudioSessionTransition { [weak self] in
             guard !Task.isCancelled else { return }
             let current = await self?.loadGeneration
-            guard await AetherEngine.releaseStillWanted(coordinatorIsEmpty: SharedOutputCoordinator.shared.isEmpty,
+            guard await AetherEngine.releaseStillWanted(coordinatorIsEmpty: coordinator.isEmpty,
                                                         scheduledAt: generation, generation: current) else {
                 EngineLog.emit("[SharedOutput] release dropped: a newer load or another engine came first", category: .engine)
                 return
@@ -11685,14 +11704,38 @@ public final class AetherEngine: ObservableObject {
     }
     #endif
 
+    /// Clears stale panel criteria before entering `loadRemoteHLS`, which returns before the
+    /// probe-path handshake that normally evaluates `loadDisplayCriteriaAction`. Engine-owned
+    /// video sessions are left untouched here so HDR-to-HDR transitions do not bounce through SDR.
+    private func clearStaleDisplayCriteriaBeforeRemoteHLSIfNeeded(options: LoadOptions) {
+        if Self.loadDisplayCriteriaAction(
+            engineWritesCriteria: options.engineWritesDisplayCriteria,
+            audioOnlyPath: options.audioOnly
+        ) == .clearStale {
+            resetDisplayCriteriaRespectingOthers()
+        }
+    }
+
     /// Sodalite#175: the panel mode belongs to every engine still playing, so a reset waits for the last one out.
-    private func resetDisplayCriteriaRespectingOthers() {
+    func resetDisplayCriteriaRespectingOthers() {
         let id = ObjectIdentifier(self)
-        if SharedOutputCoordinator.shared.othersActive(besides: id) {
+        if sharedOutputCoordinator.othersActive(besides: id) {
             let controller = displayCriteria
-            SharedOutputCoordinator.shared.deferCriteriaReset(for: id) { controller.reset() }
+            #if DEBUG
+            onDisplayCriteriaResetForTesting?(true)
+            let hook = onDisplayCriteriaResetForTesting
+            sharedOutputCoordinator.deferCriteriaReset(for: id) {
+                controller.reset()
+                hook?(false)
+            }
+            #else
+            sharedOutputCoordinator.deferCriteriaReset(for: id) { controller.reset() }
+            #endif
         } else {
             displayCriteria.reset()
+            #if DEBUG
+            onDisplayCriteriaResetForTesting?(false)
+            #endif
         }
     }
 
@@ -11947,7 +11990,7 @@ public final class AetherEngine: ObservableObject {
             releaseRendererChannelPreference(reason: "final teardown")
         }
         if finalTeardown && !keepNativeHost {
-            let coordinator = SharedOutputCoordinator.shared
+            let coordinator = sharedOutputCoordinator
             let label = coordinator.label(for: ObjectIdentifier(self))
             let outcome = coordinator.leave(ObjectIdentifier(self), releasesSession: deactivatesAudioSessionOnStop)
             switch outcome {

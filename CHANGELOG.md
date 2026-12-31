@@ -84,6 +84,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **A remote HLS stream whose tracks AVPlayer lists late reports them.** The engine read the item's tracks at
   `readyToPlay` and 2.5 s after the first `.playing`. When AVPlayer listed them outside those two moments, or only some of
   them, `audioTracks` stayed empty for the whole session. What is missing is now read again when the list changes.
+- **A remote HLS session clears stale HDR and frame-rate modes instead of inheriting the previous session's.**
+  When a direct `nativeRemoteHLS` load or a probe-failure reroute (AE#154) uses `displayCriteriaOwner: .host` or
+  `.avKit`, `suppressDisplayCriteria`, or `audioOnly`, the engine now resets any previously applied display criteria
+  (deferring while another engine stays active). Engine-owned remote HLS video sessions also clear stale criteria once
+  AVPlayer reports SDR, without bouncing HDR-to-HDR transitions.
 - **Skipping in a Blu-ray film no longer freezes the picture on the Apple TV 4K (1st generation) (reported by DerPicknicker on
   Discord).** After a skip or a resume the sound went on and the picture stood still or stayed black, for up to 17 s.
   Most keyframes of such a film are not IDRs, and this device showed a picture only from certain later keyframes on.

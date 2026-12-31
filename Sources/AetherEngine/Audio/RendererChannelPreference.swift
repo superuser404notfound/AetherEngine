@@ -68,14 +68,14 @@ extension AetherEngine {
 
     /// The renderer activation and the route-change refresh both write through here.
     func holdRendererChannelPreference() {
-        SharedOutputCoordinator.shared.holdChannelPreference(ObjectIdentifier(self))
+        sharedOutputCoordinator.holdChannelPreference(ObjectIdentifier(self))
     }
 
     /// Hands the channel preference back once no engine on a renderer path still holds one. Runs on
     /// the session transition queue, so it lands before a release queued after it (the session must be
     /// active for the write to count) and before the next renderer activation.
     func releaseRendererChannelPreference(reason: String) {
-        guard SharedOutputCoordinator.shared.releaseChannelPreference(ObjectIdentifier(self)) else { return }
+        guard sharedOutputCoordinator.releaseChannelPreference(ObjectIdentifier(self)) else { return }
         #if os(iOS) || os(tvOS)
         _ = enqueueAudioSessionTransition {
             AetherEngine.restoreChannelPreferenceBaseline(reason: reason)

@@ -85,7 +85,7 @@ extension AetherEngine {
         holdRendererChannelPreference()
         // Same source the activation path resolves: the engines' coordinated maximum, else this
         // engine's own track, so a stereo title is never presented to the route as 8 channels.
-        let sources = SharedOutputCoordinator.shared.preferredSourceChannels ?? ownSourceChannels()
+        let sources = sharedOutputCoordinator.preferredSourceChannels ?? ownSourceChannels()
         _ = enqueueAudioSessionTransition {
             // Off the main actor (AE#538): the reads, the compare and the write are one step.
             let session = AVAudioSession.sharedInstance()
