@@ -204,6 +204,26 @@ struct HLSLiveIngestSessionConfigTests {
         #expect(reader.terminalError == nil)
     }
 
+    /// 2 s segments that come three at a time: the list is read every second, and stands still for three reads.
+    @Test("segments listed several at a time do not end the feed between two batches")
+    func batchesKeepTheFeed() async throws {
+        let segments = (0..<6).map(Self.makeTSSegment)
+        let playlist: @Sendable (Int) -> String = { request in
+            let listed = (0..<(request > 4 ? 6 : 3)).flatMap { ["#EXTINF:2.0,", "seg\($0).ts"] }
+            return (["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:2", "#EXT-X-MEDIA-SEQUENCE:0"] + listed
+                + (request > 4 ? ["#EXT-X-ENDLIST"] : [])).joined(separator: "\n") + "\n"
+        }
+        let origin = try #require(LoopbackHLSOrigin(segments: segments, livePlaylist: playlist))
+        defer { origin.stop() }
+        let reader = HLSLiveIngestReader.$deadlinesForTesting.withValue(.init(stalledRefreshes: 1)) {
+            HLSLiveIngestReader(playlistURL: origin.url("/live.m3u8"))
+        }
+        defer { reader.close() }
+        let received = try await Self.drain(reader, expectedBytes: segments.reduce(0) { $0 + $1.count })
+        #expect(received == segments.reduce(Data(), +))
+        #expect(reader.terminalError == nil)
+    }
+
     @Test("makeSharedSessionConfiguration sets connection headroom, cache policy, and timeouts")
     func sharedSessionConfigurationMatchesContract() {
         let config = HLSLiveIngestReader.makeSharedSessionConfiguration()

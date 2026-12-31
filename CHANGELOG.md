@@ -77,6 +77,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   screen on USB-C can refuse a master with `VIDEO-RANGE=PQ` (`-11868`). The loopback route already fell back to its media
   playlist there (#98); the bypass did not, showed nothing and reported nothing. It now mounts the variant behind the
   master. A master whose variants all keep their sound apart ends with `.masterPlaylistRejected` instead.
+- **A live HLS feed that lists several segments at a time no longer ends between two batches (#1529, by @playovahq).** A packager
+  that cuts 6 s segments into 2 s ones lists three together, then nothing for 6 s. The feed was given up after six reads a
+  second apart, just as the next three were due (`ingestStalled`), and the channel opened again. The limit now follows how
+  much the playlist lists at a time.
 - **Skipping in a Blu-ray film no longer freezes the picture on the Apple TV 4K (1st generation) (reported by DerPicknicker on
   Discord).** After a skip or a resume the sound went on and the picture stood still or stayed black, for up to 17 s.
   Most keyframes of such a film are not IDRs, and this device showed a picture only from certain later keyframes on.

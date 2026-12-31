@@ -24,6 +24,9 @@ struct HLSPlaylistTracker {
     private let joinPoint: JoinPoint
     private(set) var nextSequence: Int?  // next media-sequence not yet returned; nil until primed
     private(set) var stallCount = 0
+    /// Seconds of media each of the last few refreshes with news added behind the cursor. A join or a
+    /// rejoin is not one: its depth is the engine's choice, not the upstream's rhythm.
+    private var recentGrowth: [Double] = []
     /// Media sequence of the first segment of the last non-empty batch. The reader adds the commit
     /// index to it to know which segment it has delivered last (AE#1090 reopen).
     private(set) var lastBatchFirstSequence: Int?
@@ -46,15 +49,34 @@ struct HLSPlaylistTracker {
     /// `limit` refreshes at half the LONGEST listed segment, and the refreshes are paced by the last one:
     /// on an upstream whose lengths alternate (a keyframe every 6.5 s and 1.6 s), the poll behind a short
     /// segment runs every second and spent the whole limit while the long one was still being written.
-    /// Segments of one length keep the plain count.
+    /// `growthSeconds` is what the upstream lists at a time (`listedAtATime`). A packager that cuts another
+    /// HLS stream into shorter segments lists several at once: 2 s segments out of 6 s ones come three
+    /// together every 6 s, and six refreshes a second apart ended the feed just as the next three were due.
+    /// Segments of one length keep the plain count once three of them were listed one by one.
     static func stallIsTerminal(
-        stallCount: Int, limit: Int, refreshInterval: Double, segmentDurations: [Double], targetDuration: Double
+        stallCount: Int, limit: Int, refreshInterval: Double, segmentDurations: [Double], targetDuration: Double,
+        growthSeconds: Double = 0
     ) -> Bool {
         guard stallCount > limit else { return false }
-        let longest = min(segmentDurations.max() ?? targetDuration, targetDuration)
+        let longest = max(min(segmentDurations.max() ?? targetDuration, targetDuration), growthSeconds)
         let patient = max(refreshInterval, min(6, longest / 2))
         // The first empty refresh follows the last batch at once, so N of them stand for N - 1 intervals.
         return Double(stallCount - 1) * refreshInterval >= Double(limit) * patient
+    }
+
+    /// How many of the last growths count. One can be a part of a batch, when a refresh falls into it.
+    static let growthsRemembered = 3
+    /// The rhythm taken for granted until that many growths are known: a common HLS segment length. The first
+    /// refresh after a join can catch the end of a batch and see one segment.
+    static let assumedGrowthSeconds: Double = 6
+    /// A growth also holds what the reader itself was late for (a slow download, a paced backlog, an outage),
+    /// and that is no rhythm. At six refreshes this is 30 s, inside the producer's own starvation exit.
+    static let longestGrowthSeconds: Double = 10
+
+    /// The most media the upstream listed at a time lately, which is how long it can be silent in between.
+    var listedAtATime: Double {
+        let assumed = recentGrowth.count < Self.growthsRemembered ? Self.assumedGrowthSeconds : 0
+        return min(Self.longestGrowthSeconds, max(recentGrowth.max() ?? 0, assumed))
     }
 
     /// A window this shallow is joined whole; deeper than this, the oldest listed segment is left
@@ -278,6 +300,14 @@ struct HLSPlaylistTracker {
         if fresh.isEmpty {
             stallCount += 1
         } else {
+            let added = fresh.reduce(0) { $0 + $1.duration }
+            if stallCount == 0, let last = recentGrowth.last {
+                // The reader refreshes at once after a batch, so a batch that is listed piece by piece shows up
+                // as growths with no empty refresh between them. They are one.
+                recentGrowth[recentGrowth.count - 1] = last + added
+            } else {
+                recentGrowth = (recentGrowth + [added]).suffix(Self.growthsRemembered)
+            }
             stallCount = 0
             nextSequence = windowEnd
         }

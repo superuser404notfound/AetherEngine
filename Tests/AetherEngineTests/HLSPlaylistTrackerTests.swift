@@ -205,6 +205,58 @@ final class HLSPlaylistTrackerTests: XCTestCase {
             stallCount: 21, limit: 6, refreshInterval: 1, segmentDurations: mixed, targetDuration: 7))
     }
 
+    /// 2 s segments cut out of 6 s ones: three are listed together, then nothing for 6 s.
+    func testAnUpstreamThatListsSeveralAtATimeIsWaitedForByTheBatch() {
+        func ends(at count: Int, growth: Double) -> Bool {
+            HLSPlaylistTracker.stallIsTerminal(
+                stallCount: count, limit: 6, refreshInterval: 1, segmentDurations: [2, 2, 2], targetDuration: 2,
+                growthSeconds: growth)
+        }
+        XCTAssertTrue(ends(at: 7, growth: 2))
+        XCTAssertFalse(ends(at: 18, growth: 6))
+        XCTAssertTrue(ends(at: 19, growth: 6))
+    }
+
+    func testTheRhythmIsAssumedUntilThreeGrowthsAreKnownThenLearnt() {
+        var tracker = HLSPlaylistTracker(edgeOffset: 8, minJoinCoverageSeconds: 8)
+        let uris = (0..<60).map { "s\($0)" }
+        func read(_ listed: Int) -> Double {
+            for _ in 0..<2 {
+                _ = tracker.newSegments(in: playlist(sequence: 0, uris: Array(uris.prefix(listed)), duration: 2))
+            }
+            return tracker.listedAtATime
+        }
+        XCTAssertEqual(read(4), 6, "the depth of a join says nothing about the rhythm")
+        XCTAssertEqual(read(5), 6, "one segment at the end of a batch does not either")
+        XCTAssertEqual(read(9), 8)
+        XCTAssertEqual(read(10), 8)
+        XCTAssertEqual(read(11), 8)
+        XCTAssertEqual(read(12), 2, "the batch of four is forgotten")
+        XCTAssertEqual(read(42), 10, "a catch-up after an outage is no rhythm")
+    }
+
+    func testListedOneByOneTheRhythmIsTheSegmentAgain() {
+        var tracker = HLSPlaylistTracker(edgeOffset: 8, minJoinCoverageSeconds: 8)
+        let uris = (0..<12).map { "s\($0)" }
+        for listed in [4, 4, 7, 7, 8, 8, 9, 9, 10] {
+            _ = tracker.newSegments(in: playlist(sequence: 0, uris: Array(uris.prefix(listed)), duration: 2))
+        }
+        XCTAssertEqual(tracker.listedAtATime, 2)
+        XCTAssertTrue(HLSPlaylistTracker.stallIsTerminal(
+            stallCount: 7, limit: 6, refreshInterval: 1, segmentDurations: [2, 2], targetDuration: 2,
+            growthSeconds: tracker.listedAtATime))
+    }
+
+    /// The reader refreshes at once after a batch, so it can see the three segments of one batch one by one.
+    func testABatchListedPieceByPieceIsOneGrowth() {
+        var tracker = HLSPlaylistTracker(edgeOffset: 8, minJoinCoverageSeconds: 8)
+        let uris = (0..<16).map { "s\($0)" }
+        for listed in [4, 4, 5, 6, 7, 7, 8, 9, 10, 10, 11, 12, 13, 13] {
+            _ = tracker.newSegments(in: playlist(sequence: 0, uris: Array(uris.prefix(listed)), duration: 2))
+        }
+        XCTAssertEqual(tracker.listedAtATime, 6)
+    }
+
     func testSegmentsOfOneLengthKeepThePlainStallCount() {
         for (interval, duration, target) in [(1.0, 1.0, 1.0), (1.0, 2.0, 7.0), (3.0, 6.0, 6.0), (6.0, 20.0, 20.0)] {
             let durations = [duration, duration, duration]
