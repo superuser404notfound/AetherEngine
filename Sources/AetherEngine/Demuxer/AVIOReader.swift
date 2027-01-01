@@ -680,7 +680,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     // that cannot bound by range request.
     private static let winHighWaterDefault = 16 * 1024 * 1024
     static let liveWinHighWaterDefault = 64 * 1024 * 1024
-    private static let winLowWater = 8 * 1024 * 1024
+    static let winLowWater = 8 * 1024 * 1024
     // #220: how much the persistent reader asks for at a time. Bounds a single request's
     // exposure: `appendPersistentData` drops anything past the requested end and ends the
     // transfer (audit DMX-1), so an origin that ignores Range or answers wider than asked
@@ -785,12 +785,23 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     }
     // CDN stall threshold: no bytes for this long triggers reconnect. Instance-captured (see
     // `connStallTimeout`) so tests can shorten it; the shipped value is this one.
-    private static let connStallTimeoutDefault: TimeInterval = 20
+    static let connStallTimeoutDefault: TimeInterval = 20
     /// Trickle floor at `connStallTimeoutDefault`: fewer bytes than this over one stall period
     /// while a read waits is a connection that is not carrying playback. 2 MiB per 20 s is about
     /// 0.8 Mbit/s, far below any video bitrate and far above the field case's 256 KB per 40-100 s.
     /// A reader with a shorter `connStallTimeout` scales it by the same ratio (see the init).
     static let trickleFloorBytesDefault: Int64 = 2 * 1024 * 1024
+    /// AE#1504: a stall is over once the window holds this much playback again, at the source's
+    /// average rate. Capped at the low water, which a 4K remux passes before it has a second.
+    static let stallRunwaySeconds: Double = 1
+    /// AE#1504: the share of `connStallTimeout` (1 s at the shipped value) a range gets to reach its speed
+    /// before it is measured, and the least it is measured for. On a long round trip TCP slow start alone
+    /// holds a healthy connection under a 4K bitrate. 32 MB in the 2 s that makes is 134 Mbit/s.
+    static let rangeRateSampleFraction = 0.05
+    /// AE#1504: after the one replacement a stall gets, a connection is left behind again only when it
+    /// brings less than this share of what the stall has already seen. A link that is simply slow or
+    /// uneven does not drop that far, a second bad connection does.
+    static let repeatReplacementFraction = 0.25
     /// #450: fraction of the stall threshold at which a generation that has seen no first byte is
     /// REPORTED. Derived from the threshold rather than set beside it so the invariant holds at
     /// every value of the threshold, the shortened ones tests run with included: the witness speaks
@@ -996,6 +1007,27 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         return trickleEnds
     }
 
+    /// AE#1504: how many connections were left behind for running below the source's average rate.
+    var slowConnectionEndCountForTesting: Int {
+        winCond.lock()
+        defer { winCond.unlock() }
+        return slowConnectionEnds
+    }
+
+    /// AE#1504: the session the persistent requests go out on, which a connection left behind changes.
+    var persistentSessionForTesting: URLSession {
+        winCond.lock()
+        defer { winCond.unlock() }
+        return persistentLease.session
+    }
+
+    /// AE#1504: the average rate this reader was told, in bytes per second.
+    var sourceBytesPerSecondForTesting: Double {
+        winCond.lock()
+        defer { winCond.unlock() }
+        return sourceBytesPerSecond
+    }
+
     /// How many generations the delivery-gap watchdog has ended on this reader.
     var deliveryGapEndCountForTesting: Int {
         winCond.lock()
@@ -1191,6 +1223,35 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     private var forwardWaitActive = false
     private var trickleEnds = 0
     private var deliveryGapEnds = 0
+
+    // AE#1504: a connection can pass the trickle floor and still be far too slow for the source. In the
+    // field one brought 1.9 Mbit/s of a 72.6 Mbit/s film, and HTTP/1.1 keep-alive handed it to the next
+    // 20 ranges. So while reads starve, a connection is measured against the source itself. All
+    // winCond-guarded.
+    /// The source's average rate, 0 while unknown. Only the playback reader is told.
+    private var sourceBytesPerSecond: Double = 0
+    /// Set when a read has to wait, cleared when the window holds `stallRunwayBytes` again. It outlives
+    /// reads and generations, where `forwardWaitSince` restarts with each: a producer that pauses for a
+    /// second finds the next 256 KB waiting, and the stall is not over for that.
+    private var stalled = false
+    /// Set once the stall has had its replacement: the best rate seen since, the replaced connection's own
+    /// included, and never above the source's. A link that is simply slow gets nothing from a second
+    /// replacement but another handshake (`repeatReplacementFraction`).
+    private var rateSinceReplacement: Double?
+    /// Where the stretch under judgement began: the stall, or the connection's first byte if that is later.
+    /// A late first byte says nothing about the speed that follows it.
+    private var rateMark: (at: DispatchTime, bytes: Int64) = (DispatchTime.now(), 0)
+    /// When a read last waited. A paused player leaves `stalled` set and must not be judged on it.
+    private var lastForwardWaitAt = DispatchTime.now()
+    private var connFirstDataAt = DispatchTime.now()
+    /// Where a range is measured from: `rangeRateSampleFraction` after its first byte. nil before.
+    private var rangeRateMark: (at: DispatchTime, bytes: Int64)?
+    /// Sampled as the connection starts. An origin that takes one request at a time, or is refusing them,
+    /// keeps a finished connection: the old one would still be open beside the new.
+    private var connOriginIsLimited = false
+    /// The next request must not go out on a connection this reader has used.
+    private var needsNewConnection = false
+    private var slowConnectionEnds = 0
     private var watchdogEndLifetimes: [Double] = []
 
     /// Caller holds `winCond`. Bounded, since it only feeds `watchdogEndLifetimesForTesting`.
@@ -3608,6 +3669,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                 var refillRetryAfter: TimeInterval = 0
                 let undrained = window.count - max(0, Int(position - winStart))
                 let frontier = winStart + Int64(window.count)
+                if stalled, undrained >= stallRunwayBytesLocked { endStallLocked() }
                 // A side reader that gave up on a one-request origin has nothing to refill
                 // from; a seek plans again.
                 if activeTransfer == nil, undrained <= Self.winLowWater, !storeOnlyGaveUp, !liveBodyIsMP4,
@@ -3743,9 +3805,14 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                     // full-window park would fold the park's zero delivery into the span.
                     trickleSamples = [(waitStart, genDeliveredBytes)]
                 }
+                if !stalled {
+                    stalled = true
+                    rateMark = (waitStart, genDeliveredBytes)
+                }
                 enteredForwardWait = true
                 forwardWaitActive = true
                 let signaled = winCond.wait(until: min(Date(timeIntervalSinceNow: connStallTimeout), readDeadline))
+                lastForwardWaitAt = DispatchTime.now()
                 winCond.unlock()
                 diag.recordStallWait(ms: msSince(waitStart), signaled: signaled)
                 if isReadInterrupted { return totalRead > 0 ? Int32(totalRead) : FFmpegErr.exit }
@@ -3779,6 +3846,9 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                     backoffBeforeReconnect(streak: unproductiveReconnects, retryAfter: 0)
                     diag.recordBackoff(ms: msSince(backoffStart))
                     if isReadInterrupted { return totalRead > 0 ? Int32(totalRead) : FFmpegErr.exit }
+                    winCond.lock()
+                    needsNewConnection = true   // as in `endTrickleLocked`
+                    winCond.unlock()
                     timedReconnect(seek: false, at: frontier)
                 }
                 continue
@@ -5060,6 +5130,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         playbackRepositionPending = true
         // Playback already read from the span, so this is a seek away from it.
         if startSpanConnected { startSpan = nil }
+        endStallLocked()   // AE#1504: the wait at the new position is a stall of its own
         winCond.unlock()
     }
 
@@ -5326,6 +5397,8 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
             liveConnectionHead = Data()
         }
         trickleSamples = [(connStartedAt, 0)]
+        rateMark = (connStartedAt, 0)
+        rangeRateMark = nil
         forwardWaitSince = nil
         // `nextFaultedRefillAt` is deliberately NOT reset here. The faulted-refill ladder sets it
         // just before authorising this very reconnect, so a reset on connection start erased the
@@ -5440,6 +5513,8 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
             return
         }
 
+        let originIsLimited = OriginRequestBudget.shared.requiresSerialRequests(requestURLForBudget)
+            || OriginRequestBudget.shared.isPaced(requestURLForBudget)
         let transfer: any PersistentTransfer
         if heldConnectionEnabled {
             transfer = HeldSourceConnection(
@@ -5461,7 +5536,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                 ticket: ticket,
                 originURL: requestURLForBudget
             )
-            let task = (persistentRequestSession ?? sharedSessions.persistent.session).dataTask(with: request)
+            let task = (persistentRequestSession ?? sessionForNextConnection(originIsLimited: originIsLimited)).dataTask(with: request)
             task.delegate = delegate
             transfer = task
         }
@@ -5488,6 +5563,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
             return
         }
         activeTransfer = transfer
+        connOriginIsLimited = originIsLimited
         winCond.unlock()
 
         transfer.startTransfer()
@@ -5578,6 +5654,8 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     /// the read loop: at low water while read-ahead remains, immediately once the window is empty.
     private func checkDeliveryGap(generation: Int) {
         if isClosed { return }
+        // Sampled outside `winCond`, since the budget takes a lock of its own.
+        let pacedOrigin = OriginRequestBudget.shared.isPaced(requestURL())
         winCond.lock()
         // Nothing to watch: a newer generation owns the link, the connection already ended
         // (delivered range, high-water end, transport error), or no transfer is installed.
@@ -5624,9 +5702,18 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                 endTrickleLocked(generation: generation, transfer: transfer, verdict: trickle)
                 return
             }
+            if let slow = slowConnectionVerdictLocked(pacedOrigin: pacedOrigin) {
+                endSlowConnectionLocked(generation: generation, transfer: transfer, verdict: slow)
+                return
+            }
+            // A stall that began since the last tick has its full period up before the next one would
+            // come, and a stalled player has seconds to spare, not a second threshold.
+            let judgedFor = Double(DispatchTime.now().uptimeNanoseconds - rateMark.at.uptimeNanoseconds)
+                / 1_000_000_000
+            let elapsed = judgesRateLocked ? max(gap, judgedFor) : gap
             winCond.unlock()
             // Data landed since this closure was scheduled; wait out what is left of the window.
-            armDeliveryGapWatchdog(generation: generation, after: max(0.02, connStallTimeout - gap))
+            armDeliveryGapWatchdog(generation: generation, after: max(0.02, connStallTimeout - elapsed))
             return
         }
         connEnded = true
@@ -5634,6 +5721,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         let stalledClaim = connClaim
         connClaim = nil
         deliveryGapEnds += 1
+        needsNewConnection = true   // as in `endTrickleLocked`
         recordWatchdogEndLocked()
         let frontier = winStart + Int64(window.count)
         let ahead = window.count - max(0, Int(position - winStart))
@@ -5687,8 +5775,12 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         }
         let span = seconds(since: mark.at)
         let delivered = bytes - mark.bytes
+        // A source slower than the floor is measured against itself: 128 kbit/s audio needs 320 KB a
+        // period, and a connection that brings that is not a trickle.
+        let floor = sourceBytesPerSecond > 0
+            ? min(Double(trickleFloorBytes), sourceBytesPerSecond * connStallTimeout) : Double(trickleFloorBytes)
         // Normalised to one period, so a mark older than a period cannot pass a trickle as healthy.
-        guard Double(delivered) * connStallTimeout / span < Double(trickleFloorBytes) else { return nil }
+        guard Double(delivered) * connStallTimeout / span < floor else { return nil }
         return TrickleVerdict(bytes: delivered, span: span, waited: seconds(since: since),
                               offset: forwardWaitOffset)
     }
@@ -5702,6 +5794,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         let trickledClaim = connClaim
         connClaim = nil
         trickleEnds += 1
+        needsNewConnection = true   // over HTTP/2 the cancel leaves the connection open
         recordWatchdogEndLocked()
         winCond.broadcast()
         winCond.unlock()
@@ -5713,6 +5806,142 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
             + "\(String(format: "%.1f", verdict.span))s while a read waited "
             + "\(String(format: "%.1f", verdict.waited))s at offset \(verdict.offset); ending it",
             category: .demux)
+    }
+
+    /// AE#1504: the demuxer knows the source's average rate once its open is done. 0 means it does not,
+    /// and the trickle floor stays the only measure.
+    func noteSourceRate(bytesPerSecond: Double) {
+        guard !isLive, bytesPerSecond.isFinite, bytesPerSecond >= 0 else { return }
+        winCond.lock()
+        sourceBytesPerSecond = bytesPerSecond
+        winCond.unlock()
+    }
+
+    private var stallRunwayBytesLocked: Int {
+        // The comparison first: a container can claim any rate, and the product may not fit an Int.
+        let ceiling = min(Self.winLowWater, winHighWater / 2)
+        let runway = sourceBytesPerSecond * Self.stallRunwaySeconds
+        return runway < Double(ceiling) ? Int(runway) : ceiling
+    }
+
+    /// Whether the connection is measured against the source right now. Never a held one: a host asks for
+    /// that on an origin that can refuse new requests for minutes, where a slow connection is worth more
+    /// than none. The trickle floor still ends it.
+    private var judgesRateLocked: Bool {
+        sourceBytesPerSecond > 0 && stalled && !heldConnectionEnabled && !connFromStore
+    }
+
+    private func endStallLocked() {
+        stalled = false
+        rateSinceReplacement = nil
+    }
+
+    private struct SlowConnectionVerdict {
+        let bytes: Int64
+        let span: Double
+        let sourceBytesPerSecond: Double
+
+        var summary: String {
+            func mbit(_ bytesPerSecond: Double) -> String { String(format: "%.1f", bytesPerSecond * 8 / 1_000_000) }
+            return "\(bytes / 1024) KB in \(String(format: "%.1f", span))s is \(mbit(Double(bytes) / span)) Mbit/s, "
+                + "the source averages \(mbit(sourceBytesPerSecond)) Mbit/s"
+        }
+    }
+
+    /// Whether this connection is to be left behind for bringing `bytes` in `span` seconds while reads
+    /// starve. Notes the replacement when it says so. Caller holds `winCond`.
+    private func judgeRateLocked(bytes: Int64, span: Double) -> SlowConnectionVerdict? {
+        let rate = Double(bytes) / span
+        let limit = rateSinceReplacement.map { $0 * Self.repeatReplacementFraction } ?? sourceBytesPerSecond
+        guard rate < limit else {
+            noteRateLocked(rate)
+            return nil
+        }
+        rateSinceReplacement = rate
+        needsNewConnection = true
+        slowConnectionEnds += 1
+        return SlowConnectionVerdict(bytes: bytes, span: span, sourceBytesPerSecond: sourceBytesPerSecond)
+    }
+
+    private func noteRateLocked(_ rate: Double) {
+        guard let seen = rateSinceReplacement else { return }
+        rateSinceReplacement = max(seen, min(rate, sourceBytesPerSecond))
+    }
+
+    /// The running connection over the last `connStallTimeout`. An origin that is refusing requests
+    /// keeps its connection: the replacement is one more request. Caller holds `winCond`.
+    private func slowConnectionVerdictLocked(pacedOrigin: Bool) -> SlowConnectionVerdict? {
+        guard judgesRateLocked else { return nil }
+        let now = DispatchTime.now()
+        func seconds(since t: DispatchTime) -> Double {
+            Double(now.uptimeNanoseconds - t.uptimeNanoseconds) / 1_000_000_000
+        }
+        let span = seconds(since: rateMark.at)
+        guard span >= connStallTimeout else { return nil }
+        let bytes = genDeliveredBytes - rateMark.bytes
+        rateMark = (now, genDeliveredBytes)
+        guard !pacedOrigin,
+              forwardWaitActive || seconds(since: lastForwardWaitAt) < connStallTimeout / 4 else { return nil }
+        return judgeRateLocked(bytes: bytes, span: span)
+    }
+
+    /// A range that just arrived in full. Its connection goes back to the session's pool, where the next
+    /// range would pick it up, and most are done long before the watchdog's first tick: 32 MB inside
+    /// 20 s is anything from 13 Mbit/s up. Caller holds `winCond`.
+    private func slowRangeVerdictLocked(endedAt now: DispatchTime) -> SlowConnectionVerdict? {
+        guard judgesRateLocked, !connOriginIsLimited else { return nil }
+        func seconds(since t: DispatchTime) -> Double {
+            Double(now.uptimeNanoseconds - t.uptimeNanoseconds) / 1_000_000_000
+        }
+        // Too fast to have a stretch worth measuring. It still counts as what this link can do, unless it
+        // is small enough to have come out of a socket buffer.
+        if Double(genDeliveredBytes) >= sourceBytesPerSecond * seconds(since: connFirstDataAt) {
+            if genDeliveredBytes >= Int64(Self.winLowWater) { noteRateLocked(sourceBytesPerSecond) }
+            return nil
+        }
+        guard let mark = rangeRateMark else { return nil }
+        let span = seconds(since: mark.at)
+        guard span >= connStallTimeout * Self.rangeRateSampleFraction else { return nil }
+        return judgeRateLocked(bytes: genDeliveredBytes - mark.bytes, span: span)
+    }
+
+    /// Ends the connection the way a delivered range ends, since nothing failed: the read loop asks again
+    /// at the frontier, with no backoff and no charge. Called with `winCond` held, returns with it released.
+    private func endSlowConnectionLocked(generation: Int, transfer: any PersistentTransfer,
+                                         verdict: SlowConnectionVerdict) {
+        connEnded = true
+        connEndedAtRangeEnd = true
+        activeTransfer = nil
+        let claim = connClaim
+        connClaim = nil
+        recordWatchdogEndLocked()
+        let frontier = winStart + Int64(window.count)
+        winCond.broadcast()
+        winCond.unlock()
+        transfer.cancelTransfer()
+        transfer.releaseOriginTicket()   // #377: a connection left behind must not hold the slot
+        if let claim { sourceByteStore?.release(claim) }
+        EngineLog.emit(
+            "[AVIOReader] \(label) gen=\(generation) slow connection while reads wait: \(verdict.summary); "
+            + "ending it at offset \(frontier), the next request opens a new one",
+            category: .demux)
+    }
+
+    /// The session for the next persistent request: the one this reader is on, or a new one when its
+    /// connection has to be left behind. Over HTTP/2 the old connection stays open for a while beside the
+    /// new one, so live and an origin that counts or refuses requests stay on theirs.
+    private func sessionForNextConnection(originIsLimited: Bool) -> URLSession {
+        winCond.lock()
+        let current = persistentLease
+        let renew = needsNewConnection && !isLive && !originIsLimited
+        needsNewConnection = false
+        winCond.unlock()
+        guard renew else { return current.session }
+        let renewed = Self.persistentSession.renew(current)
+        winCond.lock()
+        persistentLease = renewed
+        winCond.unlock()
+        return renewed.session
     }
 
     /// Force-copies `data` into the sliding window and applies backpressure by ENDING the
@@ -5834,9 +6063,16 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         if isLive, liveConnectionHead.count < Self.liveConnectionHeadBytes {
             liveConnectionHead.append(data.prefix(Self.liveConnectionHeadBytes - liveConnectionHead.count))
         }
+        if connFirstDataSeen, rangeRateMark == nil,
+           Double(deliveryNow.uptimeNanoseconds - connFirstDataAt.uptimeNanoseconds) / 1_000_000_000
+            >= connStallTimeout * Self.rangeRateSampleFraction {
+            rangeRateMark = (deliveryNow, genDeliveredBytes)
+        }
         var firstDataMs: Double? = nil
         if !connFirstDataSeen {
             connFirstDataSeen = true
+            connFirstDataAt = deliveryNow
+            rateMark = (deliveryNow, 0)
             lastDeliveringConnCut = false
             firstDataMs = Double(deliveryNow.uptimeNanoseconds - connStartedAt.uptimeNanoseconds) / 1_000_000
             if storeOffset == nil {
@@ -5893,7 +6129,9 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         // #220: the requested range has been delivered in full. That ends the connection on
         // purpose; the read loop re-requests at the frontier once the consumer has drawn down.
         var overDeliveredTransfer: (any PersistentTransfer)?
+        var slowRange: SlowConnectionVerdict?
         if let end = connRangeEnd, winStart + Int64(window.count) > end {
+            if !connEnded { slowRange = slowRangeVerdictLocked(endedAt: deliveryNow) }
             connEndedAtRangeEnd = true
             connEnded = true
             if overDelivered {
@@ -5951,6 +6189,12 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
             if earliest >= spanFloor, earliest < suffixFloor {
                 startTargetedTailPrefetch(from: earliest, total: total)
             }
+        }
+        if let slowRange {
+            EngineLog.emit(
+                "[AVIOReader] \(label) gen=\(generation) slow range while reads wait: \(slowRange.summary); "
+                + "the next range opens a new connection",
+                category: .demux)
         }
         if let overDeliveredTransfer {
             EngineLog.emit(
@@ -6382,7 +6626,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         return URLSession(configuration: EngineNetwork.configure(config), delegate: EngineTLS.sessionDelegate, delegateQueue: AVIOReader.makePlaybackDelegateQueue())
     }
 
-    /// AE#1196: the four process-wide sessions as they stood when this reader was built. They are
+    /// AE#1196: the process-wide sessions as they stood when this reader was built. They are
     /// rebuilt when `EngineNetwork.proxyConfigurations` changes, and a reader that is already open
     /// stays on the ones it started with: a film that is playing does not move to another route
     /// between two of its ranges. The leases keep those sessions valid for as long as the reader
@@ -6390,17 +6634,18 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     struct SharedSessions {
         let probe: EngineNetwork.Lease
         let chunk: EngineNetwork.Lease
-        let persistent: EngineNetwork.Lease
         let fragmentHeader: EngineNetwork.Lease
 
         static func current() -> SharedSessions {
             SharedSessions(probe: AVIOReader.probeSession.lease(),
                            chunk: AVIOReader.chunkSession.lease(),
-                           persistent: AVIOReader.persistentSession.lease(),
                            fragmentHeader: AVIOReader.fragmentHeaderSession.lease())
         }
     }
     private let sharedSessions = SharedSessions.current()
+    /// The fourth of them, on its own because AE#1504 renews it when this reader has to leave a slow
+    /// connection behind. winCond-guarded.
+    private var persistentLease = AVIOReader.persistentSession.lease()
 
     /// Audit DMX-5: where a 206 says its body starts, when that is not where it was asked to.
     /// Every ranged path here places the body at the REQUESTED offset, so a 206 aligned to an
@@ -6867,7 +7112,8 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     ///
     /// Never invalidated while its proxy list stands (AE#1196: a changed
     /// `EngineNetwork.proxyConfigurations` builds a new one, and this one goes when its last reader
-    /// has closed). Releasing a connection is `task.cancel()` now, not session teardown.
+    /// has closed). Releasing a connection is `task.cancel()` now, not session teardown. The exception is a
+    /// connection too slow for its source (AE#1504), which a later range would find in the pool.
     private static let persistentSession = EngineNetwork.SharedSession {
         URLSession(configuration: makeSessionConfig(longLived: true), delegate: EngineTLS.sessionDelegate, delegateQueue: AVIOReader.makePlaybackDelegateQueue())
     }

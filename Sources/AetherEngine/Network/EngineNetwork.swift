@@ -22,7 +22,7 @@ public enum EngineNetwork {
     /// `matchDomains` is fetched directly, and that includes one a redirect or a playlist names.
     ///
     /// **Read when a session is built.** A change applies from the next `load`: a reader that is
-    /// already open keeps the process-wide sessions it was opened with, and tasks in flight finish
+    /// already open keeps the list it was opened with, and tasks in flight finish
     /// where they started. Fetches that take a session per call (live subtitle renditions, sidecars,
     /// a carriage probe, a reconnect of the forward-only download or the held connection) read the
     /// list as it stands then. Every set rebuilds the process-wide sessions, so set it on a change,
@@ -216,6 +216,23 @@ public enum EngineNetwork {
             return lease
         }
 
+        /// A lease on a session that has no connections yet, for a reader that has to get off the one it
+        /// is on (AE#1504). `URLSession` offers nothing smaller: `flush` is documented to put later requests
+        /// on a new connection, and the next request went out on the old one (docs/measurements.md).
+        ///
+        /// It copies the old session's configuration instead of reading the settings again, so an open
+        /// reader keeps its route. Later readers get it too, or a reopen would pick the slow connection
+        /// out of the old pool. That pool closes when its last reader lets go of `lease`.
+        func renew(_ lease: Lease) -> Lease {
+            let old = lease.session
+            let renewed = Lease(session: URLSession(configuration: old.configuration, delegate: old.delegate,
+                                                    delegateQueue: old.delegateQueue),
+                                generation: lease.generation)
+            lock.lock(); defer { lock.unlock() }
+            if current === lease { current = renewed }
+            return renewed
+        }
+
         /// The session a caller should use: the one it was handed (a test's), or the current
         /// shared one together with the lease that keeps it valid. The caller holds the lease
         /// until its last request on the session has been made.
@@ -230,9 +247,9 @@ public enum EngineNetwork {
     ///
     /// The session is invalidated when the last holder lets go, never before: a task created on an
     /// invalidated session raises an uncaught `NSException`, so a session that was replaced has to
-    /// stay usable for the readers that are still on it. Tasks in flight finish. With settings that
-    /// never change there is one lease per session, `SharedSession` holds it, and the session
-    /// lives for the process, as the static it replaces did.
+    /// stay usable for the readers that are still on it. Tasks in flight finish. While settings never
+    /// change, `SharedSession` holds the one lease and the session lives for the process, as the static
+    /// it replaces did. Only `renew(_:)` ends that early (AE#1504).
     final class Lease: @unchecked Sendable {
         let session: URLSession
         let generation: UInt64

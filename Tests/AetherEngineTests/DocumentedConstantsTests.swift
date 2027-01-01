@@ -171,6 +171,22 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("Values below 0.05 s are read as 0.05 s.", docs)
     }
 
+    /// docs/architecture-native.md › Source connections: when a slow connection is left behind (AE#1504).
+    func testSlowConnectionLimitsMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(AVIOReader.connStallTimeoutDefault, 20)
+        XCTAssertEqual(AVIOReader.trickleFloorBytesDefault, 2 * 1024 * 1024)
+        assertDocumented("Less than 2 MiB in 20 s (about 0.8 Mbit/s)", docs)
+        assertDocumented("Less than that average over 20 s from its first byte, or over a range", docs)
+        XCTAssertEqual(AVIOReader.connStallTimeoutDefault * AVIOReader.rangeRateSampleFraction, 1, accuracy: 0.001)
+        assertDocumented("A range is measured without its first second", docs)
+        XCTAssertEqual(AVIOReader.repeatReplacementFraction, 0.25)
+        assertDocumented("less than a quarter of the best rate since the last replacement", docs)
+        XCTAssertEqual(AVIOReader.stallRunwaySeconds, 1)
+        XCTAssertEqual(AVIOReader.winLowWater, 8 * 1024 * 1024)
+        assertDocumented("the window holds a second of playback again (8 MB at most)", docs)
+    }
+
     func testUntaggedStandardDefinitionBoundsMatchDocumentation() throws {
         XCTAssertTrue(ColorDescription.isStandardDefinition(width: 1279, height: 576))
         XCTAssertFalse(ColorDescription.isStandardDefinition(width: 1280, height: 576))

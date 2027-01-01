@@ -46,6 +46,14 @@ the public-API contract.
 - **An 8K HEVC film no longer takes the app down on tvOS.** AVPlayer started it, and after a few seconds the system's render
   server ran out of memory on the full-size frames. HEVC larger than 4096x2304 now plays on the software host on tvOS,
   decoded by VideoToolbox to fit 3840x2160. See [formats.md](docs/formats.md#8k-hevc-on-tvos).
+- **A source connection that is too slow for the film is replaced (AE#1504).** The reader only gave up a connection below
+  0.8 Mbit/s. One that brought 1.9 Mbit/s of a 72.6 Mbit/s remux stayed, and keep-alive handed it to the next 20 ranges, so
+  playback was gone for over three minutes. While reads wait, a connection is now measured against the source's average
+  bitrate, over 20 s and at the end of each range. One that is slower is left behind and the next request opens a new one.
+  That happens once per stall, and again only for a connection at less than a quarter of what the stall has already seen, so a
+  link that is simply slow is not made worse. Live sources and `heldSourceConnection` are left alone. A source with an average
+  below 0.8 Mbit/s, such as an audio file, no longer loses a connection that keeps up with it. See
+  [architecture-native.md](docs/architecture-native.md#source-connections).
 - **The first 1080i picture no longer waits for the GPU deinterlacer to compile (AE#1493, found by @classicjazz).** Since 8.0.0
   the warm-up ran on a small picture, which leaves out `strict_still` and its Metal pipelines. The first 1080i graph then made
   them on the decoder thread, 56 ms on an A15 and 66 ms on an A19. The warm-up picture is above SD now.

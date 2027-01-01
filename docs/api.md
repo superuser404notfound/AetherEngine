@@ -3096,7 +3096,7 @@ EngineNetwork.networkServiceType = .avStreaming     // before load()
 
 - `.default` is the default and leaves every session as it was. The type is Foundation's `NSURLRequest.NetworkServiceType`, so any of its values works.
 - It covers every session the engine builds: media, playlists, sidecar subtitles, probes and prewarms. The host's own sessions (library API, artwork, downloads) are not touched.
-- It is read when a session is built, by the same rules as the [proxy list](#proxy-configurations). A change applies from the next `load`. A reader that is already open keeps the process-wide sessions it was opened with, but a fetch that builds a session each time, such as the reconnect of a forward-only download, uses the new value. Every change rebuilds the process-wide sessions; setting the value it already has does nothing. It can be set from any thread.
+- It is read when a session is built, by the same rules as the [proxy list](#proxy-configurations). A change applies from the next `load`. A reader that is already open keeps the service type it was opened with, but a fetch that builds a session each time, such as the reconnect of a forward-only download, uses the new value. Every change rebuilds the process-wide sessions; setting the value it already has does nothing. It can be set from any thread.
 - **It is a hint, not a reservation.** The system marks what this device sends. For a download that is the request and the acknowledgements, not the media coming from the server. Whether that helps when another app is using the connection has not been measured. What reaches the socket has, see [measurements.md](measurements.md#what-the-network-service-type-changes-on-a-socket).
 - **AVPlayer's own requests are not covered.** On native remote HLS and native audio-only playback of a remote file, AVPlayer fetches the URL itself. When the engine's loopback relay is mounted (for a proxy list or [certificate trust](#certificate-trust)), the relay's requests to the origin do carry the type.
 
@@ -3124,7 +3124,7 @@ EngineNetwork.proxyConfigurations = [home]     // before load()
 
 **When a change applies.** The list is read when a network session is built, so a change applies from the next `load`.
 
-- A reader that is already open keeps the process-wide sessions it was opened with, and requests in flight finish where they started.
+- A reader that is already open keeps the proxy list it was opened with, also when it moves to a new connection. Requests in flight finish where they started.
 - Some fetches take a session each time they run, and read the list as it stands at that moment: a reconnect of the forward-only download (a source that cannot seek) or of [`heldSourceConnection`](#heldsourceconnection), a live subtitle rendition poll, a sidecar download and a carriage probe.
 - Every set of the list rebuilds the engine's process-wide sessions, and their open connections go with them. Set it when it changes, not before every load.
 - Anything that opens the source again reads the list again: `reloadAtCurrentPosition`, an audio track switch that rebuilds the session, a live reopen. So set the list before the load it is meant for and leave it alone while that item plays.
