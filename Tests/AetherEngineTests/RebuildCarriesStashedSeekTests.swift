@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import Combine
 import Testing
 @testable import AetherEngine
@@ -156,5 +157,329 @@ struct RebuildCarriesStashedSeekTests {
         #expect(engine.pendingPreReadySeek == nil)
         #expect(events.map(\.outcome) == [.began, .rejected(.noActiveSession)])
         #expect(events.map(\.id).count == 2 && events[0].id == events[1].id)
+    }
+
+    // MARK: - The stash lands on the rebuilt item's own roll
+
+    /// Measured on an Apple TV: an audio switch at 35.63 s with a seek to 57.14 s mounted the rebuilt
+    /// item at 57.14 s, it was ready and playing 0.79 s later, and the replayed seek to 57.14 s then
+    /// dropped it back to `waitingToPlay` for another 0.48 s. The item rolling at the target is the
+    /// seek carried out, so the stashed ticket lands there and nothing is replayed.
+
+    private static let measuredSeek = AetherEngine.PendingPreReadySeek(seconds: 57.14, origin: .host, departure: 35.63)
+
+    private static func stands(
+        _ stash: AetherEngine.PendingPreReadySeek = measuredSeek, open: Bool = true,
+        openedAt: AetherEngine.RebuildOpenedAtSeek? = .init(seconds: 57.14, loadGeneration: 17),
+        generation: UInt64 = 17, live: Bool = false, playing: Bool = true, loopback: Bool = true,
+        repositions: Bool = true, duration: Double = 62.52, itemStandsAt: Double? = 57.22
+    ) -> Bool {
+        AetherEngine.stashedSeekStandsWhereTheRebuildOpened(
+            stash, hostSeekOpen: open, openedAt: openedAt, loadGeneration: generation, isLive: live,
+            isPlaying: playing, loopbackAVPlayerOnly: loopback, sourceRepositions: repositions,
+            duration: duration, itemStandsAt: itemStandsAt)
+    }
+
+    @Test("an item rolling where the rebuild opened it needs no replay")
+    func rollingAtTheTargetNeedsNoReplay() {
+        #expect(Self.stands())
+        // The mount sits the playlist shift past the target, and the item has rolled a tick since.
+        #expect(Self.stands(itemStandsAt: 57.14))
+        #expect(Self.stands(itemStandsAt: 57.14 + AetherEngine.rebuildPlacementSatisfiedSeconds))
+        #expect(Self.stands(AetherEngine.PendingPreReadySeek(seconds: 57.14, origin: .remoteCommand)))
+    }
+
+    @Test("an item that stands elsewhere, or was not read back, is replayed")
+    func elsewhereIsReplayed() {
+        // The start of the segment it decodes up from (AE#629), and the head AVPlayer reads before
+        // the item is ready (AE#881).
+        #expect(!Self.stands(itemStandsAt: 52.76))
+        #expect(!Self.stands(itemStandsAt: 0.083))
+        #expect(!Self.stands(itemStandsAt: 58.0))
+        #expect(!Self.stands(itemStandsAt: nil))
+        #expect(!Self.stands(itemStandsAt: .nan))
+    }
+
+    @Test("only the seek this session's rebuild opened at is settled")
+    func onlyTheCarriedSeek() {
+        // No rebuild carried it: a cold load's pre-ready seek.
+        #expect(!Self.stands(openedAt: nil))
+        // A newer seek replaced the stash while the rebuild ran.
+        #expect(!Self.stands(AetherEngine.PendingPreReadySeek(seconds: 20, origin: .host), itemStandsAt: 20))
+        // A record left by an earlier session.
+        #expect(!Self.stands(generation: 18))
+        // Nobody is waiting on it, or it is the engine's own.
+        #expect(!Self.stands(open: false))
+        #expect(!Self.stands(AetherEngine.PendingPreReadySeek(seconds: 57.14, origin: .liveRejoin)))
+        // An exact seek states its own tolerance at the replay.
+        #expect(!Self.stands(AetherEngine.PendingPreReadySeek(seconds: 57.14, origin: .host, exact: true)))
+    }
+
+    @Test("live, a paused rebuild, the software route and a forward-only source keep the replay")
+    func otherSessionsKeepTheReplay() {
+        #expect(!Self.stands(live: true))
+        #expect(!Self.stands(playing: false))
+        #expect(!Self.stands(loopback: false))
+        #expect(!Self.stands(repositions: false))
+    }
+
+    @Test("the reopen is the stashed target only when the rebuild took it as asked")
+    func whichReopenIsTheTarget() {
+        func opens(_ seconds: Double, exact: Bool = false, duration: Double = 120) -> Bool {
+            let stash = AetherEngine.PendingPreReadySeek(seconds: seconds, origin: .host, exact: exact)
+            return AetherEngine.rebuildOpensAtStashedSeek(
+                stash, reopenAt: AetherEngine.rebuildResumePosition(
+                    planned: 47.10, stashed: stash, isLive: false, duration: duration))
+        }
+        #expect(opens(15.25))
+        #expect(opens(0))
+        // The end margin keeps the planned position and the replay ends playback.
+        #expect(!opens(119.5))
+        #expect(!opens(500))
+        // Before the head opens at 0, which is not where the host asked.
+        #expect(!opens(-3))
+        #expect(!opens(.nan))
+        #expect(!opens(15.25, exact: true))
+    }
+
+    @MainActor
+    @Test("the landing closes the stashed ticket once, with the clock on the item")
+    func landingClosesTheStashedTicket() async throws {
+        let engine = try AetherEngine()
+        engine.state = .loading
+        var events: [SeekEvent] = []
+        var clockAtLanding: (current: Double, source: Double)?
+        let sub = engine.seekEvents.sink { event in
+            events.append(event)
+            if case .landed = event.outcome {
+                clockAtLanding = (engine.clock.currentTime, engine.clock.sourceTime)
+            }
+        }
+        defer { sub.cancel() }
+
+        await engine.seek(to: 57.14)
+        engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true, keepsStashedSeek: true)
+        engine.rebuildOpenedAtSeek = .init(seconds: 57.14, loadGeneration: engine.loadGeneration)
+        engine.positionUnderReconstruction = 57.14
+        // What the shift publication left on the clock before the fresh item ticked.
+        engine.clock.currentTime = 0.083
+
+        engine.landStashedSeekWhereTheRebuildOpened(itemSeconds: 57.22)
+
+        #expect(events.map(\.outcome) == [.began, .landed(renderedTime: 57.22)])
+        #expect(events.map(\.id).count == 2 && events[0].id == events[1].id)
+        #expect(events.allSatisfy { $0.origin == .deferred && $0.target == 57.14 })
+        #expect(clockAtLanding?.current == 57.22)
+        #expect(clockAtLanding?.source == 57.22)
+        #expect(!engine.isSeeking)
+        #expect(engine.seekTarget == nil)
+        #expect(!engine.hostSeekStashedDuringLoad)
+        #expect(engine.rebuildOpenedAtSeek == nil)
+        #expect(engine.positionUnderReconstruction == nil)
+    }
+
+    @MainActor
+    @Test("without a rolling item nothing is settled and the stash is left for the replay")
+    func nothingSettledWithoutARollingItem() async throws {
+        let engine = try AetherEngine()
+        engine.state = .loading
+        var events: [SeekEvent] = []
+        let sub = engine.seekEvents.sink { events.append($0) }
+        defer { sub.cancel() }
+
+        await engine.seek(to: 57.14)
+        engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true, keepsStashedSeek: true)
+        let record = AetherEngine.RebuildOpenedAtSeek(seconds: 57.14, loadGeneration: engine.loadGeneration)
+        engine.rebuildOpenedAtSeek = record
+        let stash = try #require(engine.pendingPreReadySeek)
+
+        #expect(!engine.settleStashedSeekWhereTheRebuildOpened(stash))
+
+        #expect(events.map(\.outcome) == [.began])
+        #expect(engine.isSeeking)
+        #expect(engine.seekTarget == 57.14)
+        #expect(engine.clock.currentTime == 57.14)
+        #expect(engine.rebuildOpenedAtSeek == record)
+    }
+
+    @MainActor
+    @Test("a teardown forgets where the last rebuild opened")
+    func teardownForgetsTheRecord() throws {
+        let engine = try AetherEngine()
+        engine.rebuildOpenedAtSeek = .init(seconds: 57.14, loadGeneration: engine.loadGeneration)
+        engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true, keepsStashedSeek: true)
+        #expect(engine.rebuildOpenedAtSeek == nil)
+    }
+
+    @MainActor
+    @Test("a host with no rolling item reads back no position")
+    func hostWithoutARollReadsNothing() {
+        #expect(NativeAVPlayerHost().rolledItemSeconds == nil)
+    }
+
+    // MARK: - The landing is a seek to the subtitle drain
+
+    @MainActor
+    @Test("the landing moves the seek generation, as the replay it stands in for did")
+    func landingFencesOffTheDrainPlannedAtTheStart() async throws {
+        let engine = try AetherEngine()
+        engine.state = .loading
+        await engine.seek(to: 57.14)
+        engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true, keepsStashedSeek: true)
+        // A drain batch planned while the clock still read the start carries this generation, and
+        // `finishSubtitleDrainTick` applies it only while the generation stands.
+        let plannedUnder = engine.currentSeekGeneration
+
+        engine.landStashedSeekWhereTheRebuildOpened(itemSeconds: 57.22)
+
+        #expect(engine.currentSeekGeneration == plannedUnder &+ 1)
+        #expect(engine.clock.sourceTime == 57.22)
+    }
+
+    @Test("the drain tick after the landing decodes the landing's own window, backscan included")
+    func drainCatchesTheLandingAsAJump() {
+        // The cursor the drain held at the start the fresh item read before it rolled. A line that
+        // began at 50 s and is still on screen at 57.22 s lies inside the window decoded from here.
+        let atTheStart = SubtitleDrainCursor(lastDecodedPts: 9.0, lastPlayhead: 0.083)
+        let plan = SubtitleOverlayDrainer.drainPlan(
+            cursor: atTheStart, playhead: 57.22, lead: 10,
+            backscan: AetherEngine.subtitleDrainBackscanSeconds,
+            jumpThreshold: AetherEngine.subtitleDrainJumpThresholdSeconds, elapsedSinceLastPlan: 0.5)
+        #expect(plan == .resetAndDecode(from: 57.22 - AetherEngine.subtitleDrainBackscanSeconds, through: 67.22))
+        #expect(AetherEngine.subtitleForwardPrefetchNeedsReanchor(plan: plan, hadCursor: true))
+        // No tick before the landing: a fresh cursor decodes the same window.
+        #expect(SubtitleOverlayDrainer.drainPlan(
+            cursor: nil, playhead: 57.22, lead: 10, backscan: AetherEngine.subtitleDrainBackscanSeconds,
+            jumpThreshold: AetherEngine.subtitleDrainJumpThresholdSeconds) == plan)
+    }
+
+    // MARK: - Readiness before the roll
+
+    private static func awaits(
+        playIntended: Bool = true, openedAt: AetherEngine.RebuildOpenedAtSeek? = .init(seconds: 57.14, loadGeneration: 17),
+        itemMountedAt: Double? = 57.14, live: Bool = false, open: Bool = true
+    ) -> Bool {
+        AetherEngine.stashedSeekAwaitsTheRebuildsRoll(
+            measuredSeek, hostSeekOpen: open, openedAt: openedAt, loadGeneration: 17, isLive: live,
+            playIsIntended: playIntended, loopbackAVPlayerOnly: true, sourceRepositions: true,
+            duration: 62.52, itemMountedAt: itemMountedAt)
+    }
+
+    @Test("a ready item mounted at the target under a host that means to play is given time to roll")
+    func readyAtTheTargetWaitsForTheRoll() {
+        #expect(Self.awaits())
+        #expect(!Self.awaits(playIntended: false))
+        #expect(!Self.awaits(itemMountedAt: nil))
+        #expect(!Self.awaits(itemMountedAt: 0.083))
+        #expect(!Self.awaits(openedAt: nil))
+        let olderSession = AetherEngine.RebuildOpenedAtSeek(seconds: 57.14, loadGeneration: 16)
+        #expect(!Self.awaits(openedAt: olderSession))
+        #expect(!Self.awaits(live: true))
+        #expect(!Self.awaits(open: false))
+    }
+
+    @MainActor
+    private static func engineWithACarriedSeek() async throws -> (AetherEngine, AetherEngine.PendingPreReadySeek) {
+        let engine = try AetherEngine()
+        engine.state = .loading
+        await engine.seek(to: 57.14)
+        engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true, keepsStashedSeek: true)
+        engine.rebuildOpenedAtSeek = .init(seconds: 57.14, loadGeneration: engine.loadGeneration)
+        let stash = try #require(engine.pendingPreReadySeek)
+        engine.pendingPreReadySeek = nil
+        return (engine, stash)
+    }
+
+    @MainActor
+    @Test("the wait keeps the ticket open and the clock on the target")
+    func waitKeepsTheTicketOpen() async throws {
+        let (engine, stash) = try await Self.engineWithACarriedSeek()
+        var events: [SeekEvent] = []
+        let sub = engine.seekEvents.sink { events.append($0) }
+        defer { sub.cancel() }
+        let edges = CurrentValueSubject<AVPlayer.TimeControlStatus, Never>(.waitingToPlayAtSpecifiedRate)
+        engine.clock.currentTime = 0.083
+
+        engine.awaitRollForStashedSeek(stash, rollEdges: edges.eraseToAnyPublisher())
+        defer { engine.cancelStashedSeekRollWait() }
+
+        #expect(engine.stashedSeekAwaitingRoll?.stashed == stash)
+        #expect(engine.isSeeking)
+        #expect(engine.hostSeekStashedDuringLoad)
+        #expect(engine.clock.currentTime == 57.14)
+        #expect(events.isEmpty)
+        // An edge that is not a roll changes nothing.
+        edges.send(.paused)
+        #expect(engine.stashedSeekAwaitingRoll?.stashed == stash)
+    }
+
+    @MainActor
+    @Test("a wait overtaken by a seek ends without touching the ticket that seek now owns")
+    func overtakenWaitIsSilent() async throws {
+        let (engine, stash) = try await Self.engineWithACarriedSeek()
+        var events: [SeekEvent] = []
+        let sub = engine.seekEvents.sink { events.append($0) }
+        defer { sub.cancel() }
+        let edges = CurrentValueSubject<AVPlayer.TimeControlStatus, Never>(.waitingToPlayAtSpecifiedRate)
+        engine.awaitRollForStashedSeek(stash, rollEdges: edges.eraseToAnyPublisher())
+
+        _ = engine.advanceSeekGeneration()
+        edges.send(.playing)
+
+        #expect(engine.stashedSeekAwaitingRoll == nil)
+        #expect(engine.stashedSeekRollBound == nil)
+        #expect(events.isEmpty)
+        #expect(engine.hostSeekStashedDuringLoad)
+    }
+
+    @MainActor
+    @Test("a teardown ends the wait")
+    func teardownEndsTheWait() async throws {
+        let (engine, stash) = try await Self.engineWithACarriedSeek()
+        let edges = CurrentValueSubject<AVPlayer.TimeControlStatus, Never>(.waitingToPlayAtSpecifiedRate)
+        engine.awaitRollForStashedSeek(stash, rollEdges: edges.eraseToAnyPublisher())
+
+        engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true, keepsStashedSeek: false)
+
+        #expect(engine.stashedSeekAwaitingRoll == nil)
+        #expect(engine.stashedSeekRollEdge == nil)
+        #expect(!engine.hostSeekStashedDuringLoad)
+    }
+
+    @MainActor
+    @Test("a roll that is not at the target hands the seek to its replay, once")
+    func rollElsewhereReplays() async throws {
+        let (engine, stash) = try await Self.engineWithACarriedSeek()
+        let edges = CurrentValueSubject<AVPlayer.TimeControlStatus, Never>(.waitingToPlayAtSpecifiedRate)
+        engine.awaitRollForStashedSeek(stash, rollEdges: edges.eraseToAnyPublisher())
+
+        // No host stands behind this engine, so nothing rolls at the target: the replay follows,
+        // and with the engine still loading it stashes the seek again.
+        engine.state = .loading
+        edges.send(.playing)
+        #expect(engine.stashedSeekAwaitingRoll == nil)
+        edges.send(.playing)
+        await Task.yield()
+        for _ in 0..<50 where engine.pendingPreReadySeek == nil { await Task.yield() }
+
+        #expect(engine.pendingPreReadySeek == stash)
+        #expect(engine.hostSeekStashedDuringLoad)
+    }
+
+    // MARK: - A reading queued before the roll
+
+    @Test("the first reading after the hold that lies before the mount was taken before the roll")
+    func staleTickIsNotAPosition() {
+        #expect(NativeAVPlayerHost.tickWasReadBeforeTheRoll(0.083, mountedAt: 57.14))
+        #expect(NativeAVPlayerHost.tickWasReadBeforeTheRoll(52.76, mountedAt: 57.14))
+        #expect(!NativeAVPlayerHost.tickWasReadBeforeTheRoll(57.14, mountedAt: 57.14))
+        #expect(!NativeAVPlayerHost.tickWasReadBeforeTheRoll(57.12, mountedAt: 57.14))
+        #expect(!NativeAVPlayerHost.tickWasReadBeforeTheRoll(57.31, mountedAt: 57.14))
+    }
+
+    @MainActor
+    @Test("a host with no ready item reports no mounted position")
+    func hostWithoutAReadyItemReportsNothing() {
+        #expect(NativeAVPlayerHost().readyItemSeconds == nil)
     }
 }

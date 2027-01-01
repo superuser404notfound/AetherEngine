@@ -453,6 +453,9 @@ extension AetherEngine {
                             + "\(String(format: "%.2f", resolved.target))s \(provenance); the placement seek follows",
                             category: .engine)
                     }
+                    // A rebuild that opened this item at the stashed target, and whose item is rolling
+                    // there, has carried the seek out: the ticket lands on the roll.
+                    if self.settleStashedSeekWhereTheRebuildOpened(pending) { return }
                     Task { @MainActor in
                         await self.seek(to: pending.seconds, origin: pending.origin, exact: pending.exact,
                                         departure: pending.departure)
@@ -3713,9 +3716,11 @@ extension AetherEngine {
         let keepsStashedSeek = Self.rebuildKeepsStashedSeek(
             pendingPreReadySeek, hostSeekOpen: hostSeekStashedDuringLoad, isLive: loadedOptions.isLive,
             resumeOverride: resumeOverride, discTitleIDOverride: discTitleIDOverride)
+        var opensAtStashedSeek: Double?
         if keepsStashedSeek, let carried = pendingPreReadySeek {
             let target = Self.rebuildResumePosition(
                 planned: resumeAt, stashed: carried, isLive: loadedOptions.isLive, duration: duration)
+            if Self.rebuildOpensAtStashedSeek(carried, reopenAt: target) { opensAtStashedSeek = carried.seconds }
             EngineLog.emit(
                 "[AetherEngine] reload: seek to \(String(format: "%.2f", carried.seconds))s arrived before "
                 + "the teardown; resumeAt \(String(format: "%.2f", resumeAt))s -> \(String(format: "%.2f", target))s",
@@ -3757,6 +3762,8 @@ extension AetherEngine {
         if mediaServicesWereReset { dropAudioPlayerHostAfterMediaServicesReset() }
         EngineLog.emit("[AetherEngine] reload: stopInternal done (\(elapsedMs(since: reloadStart))ms)", category: .engine)
         let gen = loadGeneration
+        // Named for the session this rebuild is about to open, so no other session's item answers for it.
+        rebuildOpenedAtSeek = opensAtStashedSeek.map { RebuildOpenedAtSeek(seconds: $0, loadGeneration: gen) }
         // Audit LIF-101: the same settle point as `load`, for the same readiness waypoint.
         beginLoadInFlight(gen)
         defer { endLoadInFlight(gen) }

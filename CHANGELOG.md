@@ -37,6 +37,14 @@ the public-API contract.
   the multiple before the request, in SDR, the gate now opens on the first reading. 25 fps on a 50 Hz TV is the same
   case. The hold stays when the engine can tell that the home screen is in HDR, and after a title that proved the TV's HDR
   until the app goes to the background. An Apple TV that reports no HDR headroom can hide an HDR home screen.
+- **A seek made during an audio switch is no longer carried out twice.** The rebuild already reopens at the
+  seek's target, and the stash was then replayed as a second seek to the same place, which dropped the item
+  that had just started back to `waitingToPlay`. Measured on an Apple TV: mounted at 57.14 s, ready and
+  playing 0.79 s later, then another 0.48 s for the replayed seek. When the rebuilt item is rolling within
+  0.5 s of the target, the stashed seek now ends there with `.landed` under its own id, with the clock on the
+  item's position. A paused rebuild, an exact seek, a target the reopen moved (the end margin, before the
+  head), a newer seek to another place, live, the software route and a forward-only source replay as before.
+  Covered by `RebuildCarriesStashedSeekTests`.
 
 ## [8.1.0] - 2027-01-01
 
