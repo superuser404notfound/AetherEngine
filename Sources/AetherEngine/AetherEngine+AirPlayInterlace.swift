@@ -85,9 +85,9 @@ extension AetherEngine {
         recheckInterlaceRouteForAirPlayReceiver()
     }
 
-    /// AE#1547: a receiver took the video and the player's external-playback flag never came. Seen three
-    /// times on iOS, each time after the app was ended while the receiver still held a stuck title. The
-    /// session stayed on 127.0.0.1, which the receiver cannot reach. What shows it is a player that waits
+    /// AE#1547: a receiver took the video and the player's external-playback flag never came. Seen four
+    /// times on iOS after a relaunch of the app, mostly while the receiver still held a stuck title, once
+    /// after one that had played and stopped normally. The session stayed on 127.0.0.1, which the receiver cannot reach. What shows it is a player that waits
     /// with "no item" while it has a ready one. That also happens for a moment at an item change, so it has
     /// to last `unreportedReceiverConfirmSeconds`. Only with a receiver the host says shows video: a HomePod
     /// needs no other address.
