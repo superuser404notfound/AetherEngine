@@ -230,9 +230,9 @@ struct UpscaleRouteDecisionTests {
     }
 
     @Test func failureMemoryRemembersPlansAtTheirRate() throws {
-        UpscaleFailureMemory.reset()
-        defer { UpscaleFailureMemory.reset() }
-        let plan = try #require(decide().plan)
+        // A size of its own, and no reset: the memory is the process's, and the tests here run side by side.
+        let source = geo(736, 416)
+        let plan = try #require(decide(source: source).plan)
         let other = try #require(decide(source: geo(720, 480)).plan)
         #expect(!UpscaleFailureMemory.contains(plan, frameRate: 50))
         UpscaleFailureMemory.record(plan, frameRate: 50)
@@ -243,16 +243,14 @@ struct UpscaleRouteDecisionTests {
         #expect(!UpscaleFailureMemory.contains(other, frameRate: 50))
         UpscaleFailureMemory.record(plan, frameRate: 24)
         #expect(UpscaleFailureMemory.contains(plan, frameRate: 23.976))
-        #expect(decide(failedEarlier: { UpscaleFailureMemory.contains($0, frameRate: 25) })
+        #expect(decide(source: source, failedEarlier: { UpscaleFailureMemory.contains($0, frameRate: 25) })
                 == .notTaken(.stageFailedEarlier))
     }
 
     /// A stage that failed on one line-art rung is remembered for every rung: the rung a session runs moves
     /// with its overruns (AE#1317).
     @Test func failureMemoryIgnoresTheLineArtRung() throws {
-        UpscaleFailureMemory.reset()
-        defer { UpscaleFailureMemory.reset() }
-        var large = try #require(decide().plan)
+        var large = try #require(decide(source: geo(752, 420)).plan)
         large.lineArt = LineArtSettings(mode: .restore, size: .large)
         var medium = large
         medium.lineArt = LineArtSettings(mode: .restore, size: .medium)
