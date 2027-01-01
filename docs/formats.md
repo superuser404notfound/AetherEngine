@@ -71,6 +71,7 @@ The audio columns describe the native path. The software host decodes every trac
 | Dolby Vision 8.1 / 8.4 | Yes | Native or software | Base layer plus Dolby Vision signalling; the software host keeps the Dolby Vision |
 | Dolby Vision 7 (UHD Blu-ray) | Yes | Native or software, converted to 8.1 | Curve fold and dual-layer composition are opt-in ([Profile 7](#profile-7)) |
 | Dolby Vision 8.2, AV1 10.2, H.264 9 | Base layer only | Native | No Apple decoder for these |
+| Other HEVC Dolby Vision profiles with a compatible base layer | Base layer only | Native | The record has to say so: compatibility 1, 2 or 4 |
 | AV1 Dolby Vision 10.0 | Yes | Native or software | On an Apple TV on the software host ([AV1 Dolby Vision](#av1-dolby-vision)) |
 | AV1 Dolby Vision 10.1 / 10.4 | Yes | Native or software | Both keep their Dolby Vision on the software host too ([AV1 Dolby Vision](#av1-dolby-vision)) |
 

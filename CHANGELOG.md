@@ -25,6 +25,11 @@ the public-API contract.
 
 ### Fixed
 
+- **A Dolby Vision profile no Apple decoder takes plays its base layer.** HEVC with a record outside the routed profiles (measured:
+  profile 2, compatibility 4) was refused with `unsupportedDVProfile`, although its base layer is ordinary HEVC. When the record
+  says that a base layer is present and compatible (1 HDR10, 2 SDR, 4 HLG), it now plays as plain `hvc1` in that range, as
+  profile 8.2 does. A profile without a compatible base layer is still refused.
+
 - **The first 1080i picture no longer waits for the GPU deinterlacer to compile (AE#1493, found by @classicjazz).** Since 8.0.0
   the warm-up ran on a small picture, which leaves out `strict_still` and its Metal pipelines. The first 1080i graph then made
   them on the decoder thread, 56 ms on an A15 and 66 ms on an A19. The warm-up picture is above SD now.
