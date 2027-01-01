@@ -2120,7 +2120,17 @@ The first row still stalls because this clip had 16 s in hand and the verdict ta
 | Film position after 90 s | 60.87 s | 60.87 s |
 | Connections opened | 2 | 3 |
 
-Loopback has no round trip and no TLS, so the one extra connection costs nothing in this table. On a distant server it costs a handshake and the time to reach full speed, which is why a stall gets one. Playback over HTTP/2 was not measured.
+Loopback has no round trip and no TLS, so the extra connection cannot cost anything in this table. The next one has both.
+
+**The same on a real CDN.** `aetherctl play --socks5` on two 4K H.264 films from NASA's public video library (CloudFront over HTTPS, HTTP/2 according to the task metrics). A SOCKS5 relay on loopback slows single connections or all of them. Before and after ran side by side, 70 to 75 s, one run each:
+
+| Case | Before | With the rule |
+| --- | --- | --- |
+| 42 Mbit/s film, its connection drops to 0.24 MB/s after 15 s | Stalled after 47 s, for the rest of the run | No stall. Left behind 20 s later |
+| 42 Mbit/s film, every connection held to 4 MB/s | Three stalls, film at 54.3 s after 70 s | The same three stalls, film at 54.3 s, one connection more |
+| 74 Mbit/s film, nothing slowed | No stall | No stall, nothing left behind |
+
+Not measured: an iPhone or Apple TV, and a CDN that limits connections.
 
 ### API history notes
 
