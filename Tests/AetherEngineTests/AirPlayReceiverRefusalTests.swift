@@ -136,16 +136,23 @@ struct AirPlayReceiverRefusalTests {
     /// kept the receiver off the HDR master for the rest of the process (AE#1541).
     @Test("a call or Siri is a pause for the start watch, until somebody plays again")
     @MainActor func systemStopHoldsTheWatch() {
+        let engine = AetherEngine()
+        defer { engine.stop() }
         let host = NativeAVPlayerHost()
         func waits() -> Bool {
             AirPlayPlaylistDecision.startWatchWaits(
-                servedMaster: true, mayPlay: host.playsAfterSwap, backgrounded: false)
+                servedMaster: true, mayPlay: engine.airPlayStartWatchMayJudge(host: host), backgrounded: false)
         }
         host.play()
         #expect(!waits())
         host.noteSystemStop()
         #expect(host.transportIntentIsPlaying && waits())
+        // The startup gate and the recoveries call the host's play(), not the engine's.
         host.play()
+        #expect(!waits())
+        engine.noteAudioInterruptionBegan()
+        #expect(waits())
+        _ = engine.noteAudioInterruptionEnded()
         #expect(!waits())
     }
 

@@ -575,8 +575,8 @@ final class NativeAVPlayerHost {
     /// Somebody pressed play since, the resume after a call included.
     func endSystemStop() { systemStopAt = nil }
 
-    /// Whether an item swapped in under the running session may start. Also what the AirPlay start watches
-    /// ask, so a call is not read as the receiver refusing.
+    /// Whether an item swapped in under the running session may start. Also half of what the AirPlay start
+    /// watches ask (`airPlayStartWatchMayJudge`).
     var playsAfterSwap: Bool { playIntent && systemStopAt == nil }
 
     /// A player that runs a second later was not stopped, or somebody started it on AVPlayer itself.
@@ -1364,6 +1364,8 @@ final class NativeAVPlayerHost {
                     category: .engine
                 )
                 self.playIntent = intent
+                // AVKit's play button after a call comes past play() above.
+                if reason == .setRateCalled, rate != 0 { self.endSystemStop() }
             }
         }
         notificationObservers.append(rateObs)
@@ -2794,6 +2796,7 @@ final class NativeAVPlayerHost {
 
     func play() {
         endTransportRestart()
+        endSystemStop()
         // Set intent before play() so readyToPlay observer can re-assert if the replaceCurrentItem swap swallowed it.
         playIntent = true
         // Call play() immediately (no defer-until-ready): item.status never advances past .unknown until AVPlayer is told to play.

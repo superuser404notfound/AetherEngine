@@ -50,8 +50,7 @@ extension AetherEngine {
                 // A paused session gives no verdict, for the reason the playlist watchdog gives, but the
                 // watch waits for play instead of ending: a session that mounted paused (autoplay off, a
                 // rebuild that resumes paused) is judged from its first play (AE#1217 review).
-                // A call or Siri pauses the player the same way and leaves the play intent up (AE#1541).
-                guard host.playsAfterSwap else {
+                guard self.airPlayStartWatchMayJudge(host: host) else {
                     watch = AirPlayTranscodeDecision.StartWatch(position: self.currentTime, at: Self.monotonicSeconds())
                     continue
                 }

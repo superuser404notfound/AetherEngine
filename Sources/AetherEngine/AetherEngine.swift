@@ -10347,7 +10347,7 @@ public final class AetherEngine: ObservableObject {
                 let seeked = seekGeneration != self.currentSeekGeneration
                 seekGeneration = self.currentSeekGeneration
                 if seeked || AirPlayPlaylistDecision.startWatchWaits(
-                    servedMaster: servedMaster, mayPlay: host.playsAfterSwap,
+                    servedMaster: servedMaster, mayPlay: self.airPlayStartWatchMayJudge(host: host),
                     backgrounded: self.isBackgrounded) {
                     armedAt = DispatchTime.now().uptimeNanoseconds
                     pausedSince = nil
@@ -10394,6 +10394,14 @@ public final class AetherEngine: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Whether a player that stands still can mean the receiver refused. A pause, a call or Siri stop it just
+    /// the same, and the last two leave the play intent up (AE#1541). Asked beside the stop itself, because a
+    /// recovery can call `play()` while the call still runs.
+    @MainActor
+    func airPlayStartWatchMayJudge(host: NativeAVPlayerHost) -> Bool {
+        host.playsAfterSwap && !audioInterruptionActive
     }
 
     /// See `AirPlayPlaylistDecision.receiverStartIsJudgeable`. Shared by the playlist watchdog and the

@@ -211,8 +211,7 @@ enum AirPlayPlaylistDecision {
 
     /// Whether the start watch holds its verdict. A paused session's receiver fetches nothing and its clock
     /// stands still exactly like a refusal, and the fallback would resume it against the viewer's pause.
-    /// A call or Siri pauses the player too and leaves the play intent up, so `mayPlay` is the host's
-    /// `playsAfterSwap`, not the intent alone (AE#1541). The media watch also waits in the background, where
+    /// `mayPlay` is `airPlayStartWatchMayJudge`, not the play intent alone (AE#1541). The media watch also waits in the background, where
     /// iOS refuses a start (AE#1356).
     static func startWatchWaits(servedMaster: Bool, mayPlay: Bool, backgrounded: Bool) -> Bool {
         !mayPlay || (!servedMaster && backgrounded)
