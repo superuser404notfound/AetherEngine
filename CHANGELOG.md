@@ -25,6 +25,9 @@ the public-API contract.
 
 ### Fixed
 
+- **`canSelectSecondarySubtitleTrack(index:)` is true for embedded SubRip, PGS, DVB, DVD and teletext tracks (AE#1550,
+  reported by @secunit404).** It looked the track's codec up under a name the demuxer does not use, so it said no to tracks that
+  `selectSecondarySubtitleTrack(index:)` shows.
 - **A 1080p film starts at once on an Apple TV 4K 1st gen with EWA Lanczos on.** On its A10X the EWA kernel hung the GPU for about
   5.5 s at a time, so the picture stood still until the stage switched itself off after three failures. GPUs older than A11 now
   run the separable Lanczos-3 for such a plan. On every other device, one GPU hang ends EWA for the process instead of three

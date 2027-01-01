@@ -2379,7 +2379,7 @@ public struct TrackInfo: Identifiable, Sendable, Equatable {
     /// FFmpeg AVStream index.
     public let id: Int
     public let name: String
-    /// Lower-case libavcodec name (e.g. "aac", "ac3", "subrip").
+    /// Lower-case name of the libavcodec decoder ("aac", "ac3", "srt", "pgssub"), or of the codec where no decoder is built ("eia_608").
     public let codec: String
     public let language: String?
     /// 2=stereo, 6=5.1, 8=7.1. 0 for non-audio.

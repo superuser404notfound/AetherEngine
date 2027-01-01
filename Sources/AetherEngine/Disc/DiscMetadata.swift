@@ -92,9 +92,9 @@ public struct DiscStreamInfo: Sendable, Equatable {
     public let pid: Int
     /// The STN `stream_coding_type`, 0x1B for H.264 or 0x86 for DTS-HD MA (BD-ROM 3.0, 5.4.4.3.2).
     public let codingType: Int
-    /// The codec under the name `TrackInfo.codec` uses ("hevc", "truehd", "hdmv_pgs_subtitle"), nil
-    /// for a coding type with no libavcodec codec (IG, MVC). DTS, DTS-HD HR and DTS-HD MA all read
-    /// "dts", as they do in a demuxed track; `codingType` tells them apart.
+    /// The libavcodec codec name ("hevc", "truehd", "hdmv_pgs_subtitle"), nil for a coding type with no
+    /// libavcodec codec (IG, MVC). `TrackInfo.codec` names the decoder instead, which reads "pgssub" for
+    /// PGS and "dca" for DTS. DTS, DTS-HD HR and DTS-HD MA all read "dts" here; `codingType` tells them apart.
     public let codec: String?
     /// The ISO 639-2 code the table declares, nil for video and for an unset or "und" code.
     public let language: String?
@@ -457,8 +457,8 @@ extension MPLSStream {
                               codec: Self.codecName(codingType: codingType), language: language)
     }
 
-    /// The libavcodec name FFmpeg's MPEG-TS demuxer gives a Blu-ray stream of this coding type, so a
-    /// stream here reads like the demuxed `TrackInfo` of the same stream.
+    /// The libavcodec codec name FFmpeg's MPEG-TS demuxer gives a Blu-ray stream of this coding type.
+    /// `TrackInfo.codec` of the same stream can differ, see `DiscStreamInfo.codec`.
     static func codecName(codingType: Int) -> String? {
         switch codingType {
         // FFmpeg's MPEG-TS demuxer opens stream type 0x01 as MPEG-2 video too.

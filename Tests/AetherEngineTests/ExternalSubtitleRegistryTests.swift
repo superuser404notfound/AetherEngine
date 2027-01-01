@@ -1,3 +1,4 @@
+import AetherLibavcodec
 import Testing
 import Foundation
 @testable import AetherEngine
@@ -75,6 +76,24 @@ struct ExternalSubtitleRegistryTests {
                 == [2, 3, sidecar.id])
         #expect(!engine.canSelectSecondarySubtitleTrack(index: 9))
         #expect(engine.subtitleTracks.filter(\.isClosedCaption).count == 3)
+    }
+
+    @Test("AE#1550: an embedded track counts under the name the demuxer gives it", arguments: [
+        AV_CODEC_ID_SUBRIP, AV_CODEC_ID_ASS, AV_CODEC_ID_WEBVTT, AV_CODEC_ID_MOV_TEXT,
+        AV_CODEC_ID_HDMV_PGS_SUBTITLE, AV_CODEC_ID_DVB_SUBTITLE, AV_CODEC_ID_DVD_SUBTITLE,
+    ])
+    func secondaryEligibilityUsesDecoderNames(codecID: AVCodecID) throws {
+        let decoder = try #require(avcodec_find_decoder(codecID))
+        let engine = AetherEngine()
+        defer { engine.stop() }
+        engine.loadedURL = URL(string: "https://s/film.mkv")!
+        engine.softwareSubtitlePacketStore = SubtitlePacketStore()
+        engine.subtitleTracks = [
+            TrackInfo(id: 2, name: "t", codec: String(cString: decoder.pointee.name), language: nil, isDefault: false),
+            TrackInfo(id: 3, name: "t", codec: String(cString: avcodec_get_name(codecID)), language: nil, isDefault: false),
+        ]
+        #expect(engine.canSelectSecondarySubtitleTrack(index: 2))
+        #expect(engine.canSelectSecondarySubtitleTrack(index: 3))
     }
 
     @Test("removing the ACTIVE external track clears the primary subtitle")

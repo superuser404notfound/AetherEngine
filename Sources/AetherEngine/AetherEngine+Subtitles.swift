@@ -219,10 +219,18 @@ extension AetherEngine {
         if externalSubtitleRegistry[index] != nil { return true }
         guard loadedURL != nil, activeSubtitlePacketStore != nil,
               let track = subtitleTracks.first(where: { $0.id == index }),
-              let codec = avcodec_descriptor_get_by_name(track.codec), avcodec_find_decoder(codec.pointee.id) != nil
+              Self.hasSubtitleDecoder(named: track.codec)
         else { return false }
         return !track.isExternal && !track.isNativelyRenderedSubtitle && !track.isClosedCaption
             && !Self.isLiveSubtitleRenditionTrackID(index)
+    }
+
+    /// The demuxer stores the decoder's name, which can differ from the codec's: "srt" for SubRip, "pgssub" for
+    /// PGS, "libzvbi_teletextdec" for teletext (AE#1550). The codec's own name counts too.
+    nonisolated static func hasSubtitleDecoder(named name: String) -> Bool {
+        if avcodec_find_decoder_by_name(name) != nil { return true }
+        guard let codec = avcodec_descriptor_get_by_name(name) else { return false }
+        return avcodec_find_decoder(codec.pointee.id) != nil
     }
 
     /// `selectSecondarySubtitleTrack(index:)` with an explicit source-PTS start anchor. The public form passes the
