@@ -7655,6 +7655,20 @@ public final class AetherEngine: ObservableObject {
             codecID: detectedCodecID, fieldOrder: detectedFieldOrder,
             spsIndicatesInterlaced: spsIndicatesInterlaced,
             frameSampleRefutesInterlace: frameSampleRefutesInterlace)
+        if !useSoftwarePath, probeOpened, detectedCodecID == AV_CODEC_ID_HEVC,
+           let vStream = probe.stream(at: probe.videoStreamIndex),
+           let codecpar = vStream.pointee.codecpar,
+           VideoRoutingPolicy.decodesBelowItsSize(
+               width: Int(codecpar.pointee.width), height: Int(codecpar.pointee.height),
+               isTelevision: VideoRoutingPolicy.isTelevision),
+           !VideoRoutingPolicy.hevcDolbyVisionHasIPTBase(Self.dvProfile(stream: vStream)) {
+            useSoftwarePath = true
+            EngineLog.emit(
+                "[AetherEngine] \(codecpar.pointee.width)x\(codecpar.pointee.height) is larger than this platform's "
+                + "compositor holds at full size; routing to the software path, which decodes it smaller",
+                category: .engine
+            )
+        }
         // #2: an H.264 / HEVC format AVPlayer accepts at the HLS CODECS level but VideoToolbox can't
         // hardware-decode (H.264 High 4:2:2/4:4:4/High-10, HEVC Rext on Intel Macs / older Apple TV) reaches
         // readyToPlay then renders nothing on the native path. QuickTime plays it via its own software decoder;

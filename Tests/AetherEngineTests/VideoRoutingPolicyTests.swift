@@ -5,6 +5,20 @@ import AetherLibavutil
 
 @Suite("VideoRoutingPolicy (#107 interlaced H.264 deinterlace routing)")
 struct VideoRoutingPolicyTests {
+    @Test("a picture past DCI 4K is decoded smaller on a television and nowhere else")
+    func tooLargePictureIsDecodedSmaller() throws {
+        let eightK = try #require(VideoRoutingPolicy.reducedDecodeSize(width: 7680, height: 4320, isTelevision: true))
+        #expect(eightK.width == 3840 && eightK.height == 2160)
+        let scope = try #require(VideoRoutingPolicy.reducedDecodeSize(width: 7680, height: 3216, isTelevision: true))
+        #expect(scope.width == 3840 && scope.height == 1608)
+        let upright = try #require(VideoRoutingPolicy.reducedDecodeSize(width: 4320, height: 7680, isTelevision: true))
+        #expect(upright.width == 1214 && upright.height == 2160)
+        #expect(VideoRoutingPolicy.reducedDecodeSize(width: 3840, height: 2160, isTelevision: true) == nil)
+        #expect(VideoRoutingPolicy.reducedDecodeSize(width: 4096, height: 2304, isTelevision: true) == nil)
+        #expect(VideoRoutingPolicy.reducedDecodeSize(width: 7680, height: 4320, isTelevision: false) == nil)
+        #expect(!VideoRoutingPolicy.decodesBelowItsSize(width: 0, height: 0, isTelevision: true))
+    }
+
     @Test("interlaced H.264 routes to software for deinterlace")
     func interlacedH264Software() {
         for order in [AV_FIELD_TT, AV_FIELD_BB, AV_FIELD_TB, AV_FIELD_BT] {
