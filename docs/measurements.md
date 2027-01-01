@@ -1330,6 +1330,15 @@ Current rule: [api.md › ewaLanczos](api.md#ewalanczos).
 - **Two ratios keep single reads:** 4x, and 4/3 with `ewa_lanczos4sharpest`. There the other fill changed how the compiler groups some weights, which moved some samples by a code.
 - Not timed on an Apple TV.
 
+### EWA Lanczos on an A10X
+
+Read from a user's log on 2027-01-01: Apple TV 4K 1st gen (A10X), tvOS 26.6.1, AetherEngine 8.0.0, 1080p to 4K in `ewa_lanczos`. **The kernel hangs the GPU there, so GPUs older than A11 run the separable Lanczos-3.**
+
+- Three starts of two films, and each one stood still for about 5.5 s at a time. On the third, the stage switched itself off after three frames with `MTLCommandBufferErrorDomain` code 1, "victim of GPU error/recovery".
+- Three frames did get through on that start, with a mean of 8.1 ms on the GPU. So it is a hang, not a kernel that is too slow.
+- The same box ran line art from 1080p to 4K at 27 to 36 ms per frame on the GPU and the separable Lanczos from 576p to 4K at about 8 ms, without a failure.
+- Not known: what in the kernel hangs the GPU, whether A8 does the same, and how long the separable Lanczos takes from 1080p on an A10X. The budget check covers the last one.
+
 ### Which scaler below 1080p (AE#1229)
 
 Measured on 2026-12-10, Apple M1 (7 GPU cores), macOS 27.2. **The answer first: at 720p Lanczos-3 and EWA Lanczos beat the super-resolution chain by 9 to 20 VMAF points and cost a tenth. At SD the super-resolution chain wins on compressed frames, by its ML pass alone.** That is why the automatic route splits at 1024x576 ([api.md › upscalesLowResolutionVideo](api.md#upscaleslowresolutionvideo)).

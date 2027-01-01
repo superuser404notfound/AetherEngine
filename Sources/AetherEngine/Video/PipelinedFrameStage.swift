@@ -31,6 +31,17 @@ struct EncodedGPUWork: @unchecked Sendable {
         return ns.domain == MTLCommandBufferErrorDomain && ns.code == Int(MTLCommandBufferError.Code.notPermitted.rawValue)
     }
 
+    /// The GPU itself failed: a command buffer that ran too long or faulted, or one discarded while the GPU
+    /// recovered from that. Looked for through the stages' own wrappers, as above.
+    static func isGPUFault(_ error: Error) -> Bool {
+        if let wrapped = error as? GPUStageFailure, let underlying = wrapped.underlying {
+            return isGPUFault(underlying)
+        }
+        let ns = error as NSError
+        let faults: [MTLCommandBufferError.Code] = [.internal, .timeout, .pageFault, .accessRevoked]
+        return ns.domain == MTLCommandBufferErrorDomain && faults.contains { Int($0.rawValue) == ns.code }
+    }
+
     /// Commits and waits on the calling thread, as the stages did before the pipeline.
     func commitAndWait() throws -> Double {
         commandBuffer.commit()

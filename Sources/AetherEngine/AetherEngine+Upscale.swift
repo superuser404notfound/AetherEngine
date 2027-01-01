@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 import AetherLibavformat
 import AetherLibavutil
 
@@ -42,11 +43,18 @@ extension AetherEngine {
         let buildsAutomaticStage = true
         #endif
         var mlScaleFactors: (Int, Int) -> [Float] = { _, _ in [] }
+        var ewaSettings = options.ewaLanczos
         if #available(tvOS 26, iOS 26, macOS 26, visionOS 26, *) {
             osSupportsStage = true
             // The stage is not built for the simulator, which therefore counts as a device without it.
             #if !targetEnvironment(simulator)
             mlScaleFactors = FrameUpscaler.mlScaleFactors
+            if ewaSettings != nil, !FrameUpscaler.runsEWA(on: MTLCreateSystemDefaultDevice()) {
+                ewaSettings = nil
+                EngineLog.emit("[Upscale] EWA Lanczos does not run on this GPU "
+                               + (EWAFaultMemory.faulted ? "(it hung earlier in this process)" : "(older than A11)")
+                               + ", a Lanczos plan uses Lanczos-3", category: .engine)
+            }
             #endif
         }
 
@@ -54,7 +62,7 @@ extension AetherEngine {
         let display = DisplayPixelSize.current() ?? .zero
         func decide(_ scaler: UpscaleScaler, preference: Bool = options.upscalesLowResolutionVideo,
                     fullHD: Bool = options.upscalesFullHDVideo,
-                    ewa: EWALanczosSettings? = options.ewaLanczos) -> UpscaleRouteDecision {
+                    ewa: EWALanczosSettings?) -> UpscaleRouteDecision {
             UpscaleRouteDecision.decide(
                 preference: preference, osSupportsStage: osSupportsStage, buildsAutomaticStage: buildsAutomaticStage,
                 source: source, isSDR: isSDR, isDolbyVision: dvProfile != nil, isEightBit420: isEightBit420,
@@ -64,7 +72,7 @@ extension AetherEngine {
                 ewa: ewa, lineArt: options.lineArt,
                 yieldsToAtmos: options.upscaleYieldsToAtmos && costsAtmos, stageFailedEarlier: { UpscaleFailureMemory.contains($0, frameRate: frameRate) })
         }
-        var decision = decide(options.upscaleScaler)
+        var decision = decide(options.upscaleScaler, ewa: ewaSettings)
         // EWA that overran here before starts on the separable Lanczos-3, as its overrun falls back to.
         if let plan = decision.plan, let settings = plan.ewa,
            let overrun = EWACostMemory.overrun(covering: plan, settings: settings,
@@ -181,6 +189,11 @@ extension AetherEngine {
         activeUpscale = status
         sourceUpscaleDisabled = status
         UpscaleFailureMemory.record(plan, frameRate: sourceUpscaleFrameRate)
+        // `plan` is what the host was built with. After EWA fell back, the separable one failed too, and it is
+        // the plan the next load asks for once EWA is off for the process.
+        if let ran = sourceUpscalePlan, ran != plan {
+            UpscaleFailureMemory.record(ran, frameRate: sourceUpscaleFrameRate)
+        }
         guard Self.upscaleDisableReturnsToNative(
             softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale, isCustomSource: isCustomSource,
             isLive: loadedOptions.isLive)

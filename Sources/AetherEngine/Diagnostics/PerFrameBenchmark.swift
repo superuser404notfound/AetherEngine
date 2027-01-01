@@ -299,6 +299,9 @@ struct PerFrameBenchmark {
               let frame = Self.makeFrame(width: source.width, height: source.height,
                                          format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
         else { return Self.skipped(name, "no plan or no \(source.width)x\(source.height) NV12 buffer") }
+        if upscaleCase.ewa != nil, !FrameUpscaler.runsEWA(on: MTLCreateSystemDefaultDevice()) {
+            return Self.skipped(name, "EWA Lanczos does not run on this GPU")
+        }
         plan.ewa = upscaleCase.ewa
         plan.lineArt = upscaleCase.lineArt
         let stage: UpscaleBenchmarkStage

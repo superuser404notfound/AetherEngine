@@ -25,6 +25,10 @@ the public-API contract.
 
 ### Fixed
 
+- **A 1080p film starts at once on an Apple TV 4K 1st gen with EWA Lanczos on.** On its A10X the EWA kernel hung the GPU for about
+  5.5 s at a time, so the picture stood still until the stage switched itself off after three failures. GPUs older than A11 now
+  run the separable Lanczos-3 for such a plan. On every other device, one GPU hang ends EWA for the process instead of three
+  failures in a row. See [api.md](docs/api.md#ewalanczos). Reported by DerPicknicker on Discord.
 - **A Dolby Vision profile no Apple decoder takes plays its base layer.** HEVC with a record outside the routed profiles (measured:
   profile 2, compatibility 4) was refused with `unsupportedDVProfile`, although its base layer is ordinary HEVC. When the record
   says that a base layer is present and compatible (1 HDR10, 2 SDR, 4 HLG), it now plays as plain `hvc1` in that range, as

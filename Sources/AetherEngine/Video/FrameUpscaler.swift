@@ -97,6 +97,20 @@ final class FrameUpscaler: @unchecked Sendable {
             .__supportedScaleFactors(forFrameWidth: width, frameHeight: height).map(\.floatValue)
     }
 
+    /// Whether EWA Lanczos runs on this GPU: `MTLGPUFamily.apple4` (A11) and later, or a Mac GPU, until it
+    /// hung the GPU once in this process. On an Apple TV 4K 1st gen (A10X, tvOS 26.6.1) the 1080p kernel hung
+    /// the GPU for 5.5 s at a time on every start, while line art and the separable Lanczos ran there
+    /// without a failure. Without EWA the separable Lanczos-3 takes the same plan.
+    static func runsEWA(on device: MTLDevice?) -> Bool {
+        guard let device, !EWAFaultMemory.faulted else { return false }
+        return supportsEWA(apple4: device.supportsFamily(.apple4), mac2: device.supportsFamily(.mac2))
+    }
+
+    static func supportsEWA(apple4: Bool, mac2: Bool) -> Bool { apple4 || mac2 }
+
+    /// A frame that held the GPU this long is a hang, whatever its command buffer reports.
+    static let gpuHangMs = 1000.0
+
     var onEvent: (@Sendable (Event) -> Void)? {
         get { stateLock.lock(); defer { stateLock.unlock() }; return _onEvent }
         set { stateLock.lock(); _onEvent = newValue; stateLock.unlock() }
@@ -249,7 +263,8 @@ final class FrameUpscaler: @unchecked Sendable {
         }
         self.gpu = gpu
         self.buildQueue = buildQueue
-        self.ewa = sizePolicy?.ewa ?? plan.ewa
+        let runsEWA = Self.runsEWA(on: gpu.device)
+        self.ewa = runsEWA ? sizePolicy?.ewa ?? plan.ewa : nil
         self.configuredInterval = frameInterval
         self.frameInterval = frameInterval
         self.scaler = plan.scaler
@@ -260,6 +275,7 @@ final class FrameUpscaler: @unchecked Sendable {
             EngineLog.emit("[Upscale] starting with Lanczos alone: " + Self.describe(overrun), category: .swPlayback)
         }
         var plan = costed.plan
+        if !runsEWA { plan.ewa = nil }
         if plan.scaler == .lineArt {
             // AE#1317: the first rung of the ladder no remembered overrun covers. The load fell back already
             // when every rung is covered; a stage built after that changed runs the bottom rung.
@@ -463,6 +479,10 @@ final class FrameUpscaler: @unchecked Sendable {
         applyRememberedOverrun()
         applyLineArtRequest()
         applyWindow(input: input, picture: picture)
+        // An EWA stage that was parked or still building when another one hung.
+        if let plan = stage?.plan, plan.ewa != nil, EWAFaultMemory.faulted {
+            runSeparableInsteadOfEWA(reason: "hung the GPU earlier in this process", plan: plan)
+        }
         guard !isDisabled, let stage else { return .passThrough }
         lastPassThroughNote = nil
 
@@ -587,6 +607,17 @@ final class FrameUpscaler: @unchecked Sendable {
         completions.removeAll()
         completionLock.unlock()
         for c in done {
+            // Also for a stage no longer current (parked for a zoom, or replaced): its next frame hangs too.
+            if let hang = Self.ewaHang(plan: c.stage.plan, times: c.times, error: c.error) {
+                EWAFaultMemory.record()
+                if c.stage === stage, !isDisabled {
+                    if c.error != nil {
+                        stateLock.lock(); _stats.failures += 1; stateLock.unlock()
+                    }
+                    runSeparableInsteadOfEWA(reason: "hung the GPU, " + hang, plan: c.stage.plan)
+                }
+                continue
+            }
             guard c.stage === stage, !isDisabled else { continue }
             if let error = c.error { recordFailure(error) } else { recordSuccess(c.times, stage: c.stage) }
         }
@@ -883,17 +914,29 @@ final class FrameUpscaler: @unchecked Sendable {
         if let settings = plan.ewa {
             EWACostMemory.record(plan: plan, settings: settings, frameInterval: frameInterval, meanMs: window.total)
         }
+        runSeparableInsteadOfEWA(reason: "over budget, " + over, plan: plan)
+    }
+
+    /// What shows that an EWA frame hung the GPU, nil when it did not. Every further try costs seconds
+    /// without a picture, so the first hang is the last in this process, for every size and rate (`runsEWA`).
+    static func ewaHang(plan: UpscalePlan, times: StageTimes, error: Error?) -> String? {
+        guard plan.ewa != nil else { return nil }
+        if let error { return EncodedGPUWork.isGPUFault(error) ? "\(error)" : nil }
+        return times.metalGPU > gpuHangMs ? String(format: "a frame took %.0f ms on the GPU", times.metalGPU) : nil
+    }
+
+    private func runSeparableInsteadOfEWA(reason: String, plan: UpscalePlan) {
         var fallback = plan
         fallback.ewa = nil
         guard !UpscaleFailureMemory.contains(fallback, frameRate: 1 / frameInterval) else {
-            disable(reason: "over budget, " + over)
+            disable(reason: "EWA Lanczos " + reason)
             return
         }
-        EngineLog.emit("[Upscale] degraded: EWA Lanczos over budget (\(over)), falling back to Lanczos",
-                       category: .swPlayback)
+        EngineLog.emit("[Upscale] degraded: EWA Lanczos \(reason), falling back to Lanczos", category: .swPlayback)
         ewa = nil
         sessionDegraded = true
-        switchStage(to: fallback, reason: "EWA Lanczos over budget, " + over)
+        consecutiveFailures = 0
+        switchStage(to: fallback, reason: "EWA Lanczos " + reason)
     }
 
     /// The first rung of an automatic stage's overrun ladder: the ML pass is what costs, so it goes, and
@@ -1253,8 +1296,19 @@ enum MLRefusalMemory {
     static func reset() { lock.lock(); _refused = false; lock.unlock() }
 }
 
+/// Set once EWA Lanczos hung the GPU in this process, so no later plan or stage runs it.
+enum EWAFaultMemory {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var _faulted = false
+
+    static var faulted: Bool { lock.lock(); defer { lock.unlock() }; return _faulted }
+    static func record() { lock.lock(); _faulted = true; lock.unlock() }
+    static func reset() { lock.lock(); _faulted = false; lock.unlock() }
+}
+
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 extension FrameUpscaler {
+    static func resetEWAFaultMemoryForTesting() { EWAFaultMemory.reset() }
     static func resetMLRefusalMemoryForTesting() { MLRefusalMemory.reset() }
     static func resetMLCostMemoryForTesting() { MLCostMemory.reset() }
     /// Test seam: stands in for the ML output size the fit check sees, so a test can make VT's output

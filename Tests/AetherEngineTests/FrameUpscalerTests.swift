@@ -706,6 +706,18 @@ struct FrameUpscalerTests {
                                                            code: Int(MTLCommandBufferError.Code.notPermitted.rawValue))))
     }
 
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func gpuFaultIsClassified() {
+        for code in [MTLCommandBufferError.Code.internal, .timeout, .pageFault] {
+            #expect(EncodedGPUWork.isGPUFault(NSError(domain: MTLCommandBufferErrorDomain, code: Int(code.rawValue))))
+        }
+        for code in [MTLCommandBufferError.Code.notPermitted, .outOfMemory] {
+            #expect(!EncodedGPUWork.isGPUFault(NSError(domain: MTLCommandBufferErrorDomain, code: Int(code.rawValue))))
+        }
+        #expect(!EncodedGPUWork.isGPUFault(NSError(domain: NSCocoaErrorDomain, code: 1)))
+    }
+
     /// iOS refuses GPU work in the background. That must neither count as a failure nor disable the stage
     /// for the rest of the film; any other error still does after three in a row.
     @Test(.enabled(if: UpscalerGate.mlAvailable))

@@ -44,7 +44,8 @@ import Metal
 /// Both kernels dispatch whole threadgroups, and so does the border fill (through `MetalFrameIO`), so no
 /// non-uniform threadgroup support is needed (A10X). A repeating plan whose source tile does not fit the
 /// device's threadgroup memory (16 KB on A8 and A10X) runs the any-ratio kernel instead, which holds at most
-/// 12 KB (`EWAShaderSource.generalMemory`).
+/// 12 KB (`EWAShaderSource.generalMemory`). Playback never builds this on those GPUs all the same: on an A10X
+/// it hung the GPU (`FrameUpscaler.runsEWA`).
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 final class EWAPlaneScaler {
 

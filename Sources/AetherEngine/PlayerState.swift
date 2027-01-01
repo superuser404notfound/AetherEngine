@@ -775,7 +775,8 @@ public struct LoadOptions: Sendable, Equatable {
     /// SD and every other ratio keep the separable stage, where EWA costs 10 to 15 times as much. nil (the
     /// default) keeps the separable Lanczos-3. A
     /// line-art stage that falls back to Lanczos takes the separable one, since it fell back for cost. EWA
-    /// that overruns the frame budget falls back to the separable Lanczos-3 for the session. Ignored while
+    /// that overruns the frame budget falls back to the separable Lanczos-3 for the session. GPUs older than
+    /// A11 (Apple TV 4K 1st gen) always take the separable one: EWA hangs the GPU there. Ignored while
     /// no Lanczos plan runs. A tuning field like `upscalesLowResolutionVideo`.
     public var ewaLanczos: EWALanczosSettings?
 

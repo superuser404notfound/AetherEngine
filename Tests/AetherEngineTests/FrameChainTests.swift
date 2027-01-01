@@ -993,6 +993,73 @@ struct EWAUpscalerTests {
         #expect(EWACostMemory.overrun(covering: p, settings: EWALanczosSettings(), frameInterval: 0.0001) != nil)
     }
 
+    /// An A10X hung for 5.5 s per frame here: the first GPU fault ends EWA for the process, the separable
+    /// stage takes over, and neither a later stage nor a later size runs EWA again.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aGPUHangEndsEWAAtOnce() throws {
+        FrameUpscaler.resetEWAFaultMemoryForTesting()
+        defer { FrameUpscaler.resetEWAFaultMemoryForTesting() }
+        let p = try ewaPlan(1920, 1080)
+        let policy = UpscaleSizePolicy(lowResolution: false, requested: .automatic, fullHD: true,
+                                       ewa: EWALanczosSettings())
+        let up = try #require(FrameUpscaler(plan: p, frameInterval: 1.0 / 24, sizePolicy: policy))
+        let input = try ChainFrames.gradient(1920, 1080, tenBit: false)
+        #expect(up.upscale(input, pts: .invalid) != nil)
+        up.forcedCommandBufferError = NSError(domain: MTLCommandBufferErrorDomain,
+                                              code: Int(MTLCommandBufferError.Code.internal.rawValue))
+        #expect(up.upscale(input, pts: .invalid) == nil)
+        up.forcedCommandBufferError = nil
+        #expect(!up.isDisabled && up.isDegraded && up.plan.scaler == .lanczos && up.plan.ewa == nil)
+        #expect(up.upscale(input, pts: .invalid) != nil, "the separable stage delivers frames")
+        _ = try #require(up.upscale(try ChainFrames.gradient(1916, 1036, tenBit: false), pts: .invalid))
+        #expect(up.plan.ewa == nil)
+        #expect(!FrameUpscaler.runsEWA(on: MTLCreateSystemDefaultDevice()))
+        let later = try #require(FrameUpscaler(plan: p, frameInterval: 1.0 / 24, sizePolicy: policy))
+        #expect(later.upscale(input, pts: .invalid) != nil)
+        #expect(later.plan.ewa == nil)
+    }
+
+    /// A frame that comes back without an error but took over a second is a hang as well, for EWA only.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aVerySlowEWAFrameCountsAsAHang() throws {
+        let ewa = try ewaPlan(1920, 1080)
+        var separable = ewa
+        separable.ewa = nil
+        var slow = FrameUpscaler.StageTimes(), fine = FrameUpscaler.StageTimes()
+        slow.metalGPU = 5500
+        fine.metalGPU = 40
+        #expect(FrameUpscaler.ewaHang(plan: ewa, times: slow, error: nil) != nil)
+        #expect(FrameUpscaler.ewaHang(plan: ewa, times: fine, error: nil) == nil)
+        #expect(FrameUpscaler.ewaHang(plan: separable, times: slow, error: nil) == nil)
+        #expect(FrameUpscaler.ewaHang(plan: ewa, times: fine, error: NSError(domain: NSCocoaErrorDomain, code: 1)) == nil)
+    }
+
+    /// A hang another stage recorded reaches a stage that already runs EWA (one parked for a zoom comes back
+    /// this way): its next frame goes out of the separable stage.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aRunningEWAStageFollowsARecordedHang() throws {
+        FrameUpscaler.resetEWAFaultMemoryForTesting()
+        defer { FrameUpscaler.resetEWAFaultMemoryForTesting() }
+        let up = try #require(FrameUpscaler(plan: try ewaPlan(1920, 1080), frameInterval: 1.0 / 24))
+        let input = try ChainFrames.gradient(1920, 1080, tenBit: false)
+        #expect(up.upscale(input, pts: .invalid) != nil && up.plan.ewa != nil)
+        EWAFaultMemory.record()
+        #expect(up.upscale(input, pts: .invalid) != nil)
+        #expect(up.plan.ewa == nil && up.isDegraded && !up.isDisabled)
+    }
+
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func ewaNeedsAnA11OrAMac() {
+        #expect(!FrameUpscaler.supportsEWA(apple4: false, mac2: false))
+        #expect(FrameUpscaler.supportsEWA(apple4: true, mac2: false))
+        #expect(FrameUpscaler.supportsEWA(apple4: false, mac2: true))
+        #expect(!FrameUpscaler.runsEWA(on: nil))
+    }
+
     /// A size change keeps EWA for the new Lanczos plan, and the 2x stage delivers the target size.
     @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
