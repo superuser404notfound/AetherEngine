@@ -1523,7 +1523,7 @@ The default mode needs a build WITHOUT the `DolbyVisionStillReshaping` trait, wh
 | 2 | At least one position showed none. |
 
 ```bash
-swift run aetherctl scrubpreview --throttle-kbps 20000 --at 2,30,50,65 --keep /tmp/previews <p5-source>
+swift run --disable-default-traits aetherctl scrubpreview --throttle-kbps 20000 --at 2,30,50,65 --keep /tmp/previews <p5-source>
 ```
 
 **`--stills` mode.** Asks `scrubPreviewFrame` and prints, for each position, whether it was resident, the `actualSeconds` of the still, and the span it names. A position outside the resident window is answered by the keyframe still ladder, so warm long enough for it: 15 s grace, then one rung every 2 s while the origin is idle. `--max-concurrent-requests 1` is the one-connection plan the ladder exists for. Put a Range-logging origin in front and read it alongside: every rung must arrive with nothing else in flight.

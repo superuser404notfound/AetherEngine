@@ -33,8 +33,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The Swift Testing suite on a ONE-thread cooperative pool, with and without the optional
-  # components. Anything that blocks a pool thread (a sync read, a semaphore, a `Task.detached`
+  # The Swift Testing suite on a ONE-thread cooperative pool, with the default traits and
+  # with all of them. Anything that blocks a pool thread (a sync read, a semaphore, a `Task.detached`
   # around engine I/O) starves every other test here deterministically, instead of a different
   # victim timing out on some later run of the 3-core runner. See docs/architecture.md, "Blocking
   # work and the cooperative pool". It moved out of the per-push gate on 2026-11-06: the regressions

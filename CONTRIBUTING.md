@@ -21,9 +21,10 @@ AetherEngine is a Swift package. It builds for iOS 17.4+, tvOS 17.4+, macOS 14.4
 swift build
 swift test > /tmp/t.log 2>&1; echo "EXIT=$?"
 swift test --enable-all-traits --scratch-path .build-alltraits
+swift test --disable-default-traits --scratch-path .build-notraits
 ```
 
-`swift test` runs two test runners, XCTest and swift-testing. The green swift-testing summary says nothing about the XCTest half, so judge a run by its exit code, never through a pipe (`| tail` returns tail's exit code). The second command builds and tests the six optional components (package traits), as CI does.
+`swift test` runs two test runners, XCTest and swift-testing. The green swift-testing summary says nothing about the XCTest half, so judge a run by its exit code, never through a pipe (`| tail` returns tail's exit code). The second command builds and tests the six optional components (package traits), the third builds without any of them. CI runs both.
 
 To check a playback change against real media, not only unit tests, run `swift run aetherctl` ([docs/cli.md](docs/cli.md)). `Scripts/fetch-fixtures.sh` generates a small set of synthetic test clips for it.
 

@@ -29,6 +29,7 @@ swift build
 swift test > /tmp/t.log 2>&1; echo "EXIT=$?"
 grep -E "Executed .* with [0-9]+ failures|Test run with" /tmp/t.log | tail -3
 swift test --enable-all-traits --scratch-path .build-alltraits
+swift test --disable-default-traits --scratch-path .build-notraits
 ```
 
 `swift test` runs **two** runners, XCTest and swift-testing. The green swift-testing summary line

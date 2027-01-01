@@ -77,7 +77,7 @@ The macOS registration path is unchanged.
 
 ## Optional components
 
-Six components are optional. Each sits behind a package trait, a SwiftPM build switch set on the package dependency. Five are **off by default**. `DolbyVisionStillReshaping` is **on by default**, because without it a Dolby Vision Profile 5 title shows no scrub preview and that looks like a bug.
+Six components are optional. Each sits behind a package trait, a SwiftPM build switch set on the package dependency. Five are **off by default**. `DolbyVisionStillReshaping` is **on by default**, because without it `scrubThumbnail` returns nil for a Dolby Vision Profile 5 title, and the missing preview looks like a bug.
 
 | Trait | Compiles and links | Without it |
 | --- | --- | --- |

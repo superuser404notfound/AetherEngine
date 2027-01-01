@@ -8,10 +8,10 @@ import UIKit
 import AppKit
 #endif
 
-/// The scrub preview surface for sources whose pictures only the system compositor can colour:
-/// Dolby Vision Profile 5 and AV1 Profile 10.0 (`AetherEngine.scrubPreviewDrawsInView`). Their
-/// base layer is IPT-PQ, and no still API applies the RPU, so the engine cannot hand out a correct
-/// `CGImage` for them. This view plays a one-keyframe item through its own muted `AVPlayer`, and
+/// The scrub preview surface for Dolby Vision Profile 5 and AV1 Profile 10.0 in a build without the
+/// `DolbyVisionStillReshaping` trait (`AetherEngine.scrubPreviewDrawsInView`). Their base layer is
+/// IPT-PQ and no system still API applies the RPU, so without the trait the engine cannot hand out a
+/// correct `CGImage` for them. This view plays a one-keyframe item through its own muted `AVPlayer`, and
 /// the compositor draws it the way it draws the playing picture.
 ///
 /// Fill it with `AetherEngine.showScrubPreview(atSeconds:in:)` and call `clear()` when the preview

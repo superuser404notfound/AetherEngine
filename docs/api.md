@@ -2905,7 +2905,9 @@ A still decoder costs memory in proportion to the video's size. On an Apple TV 4
 
 ### Scrub previews for Dolby Vision Profile 5
 
-This is the scrub preview for Dolby Vision without a displayable base layer (Profile 5, AV1 Profile 10.0) on a native VOD session. Its base layer is IPT-PQ, and no still API applies the RPU (the Dolby Vision metadata), so no `CGImage` of it can be correct. Only the system compositor colours it right.
+**Only for a build without the `DolbyVisionStillReshaping` trait.** The trait is on by default, and then `scrubThumbnail` serves these titles like any other.
+
+This is the scrub preview for Dolby Vision without a displayable base layer (Profile 5, AV1 Profile 10.0) on a native VOD session. Its base layer is IPT-PQ, and no system still API applies the RPU (the Dolby Vision metadata). Without the trait only the system compositor colours it right.
 
 - `scrubPreviewDrawsInView` is true for such a session in a build without the `DolbyVisionStillReshaping` trait. With the trait, the session serves reshaped stills through `scrubThumbnail` (and the still ladder and I-frame rendition), and `scrubPreviewDrawsInView` stays false.
 - `showScrubPreview(atSeconds:in:)` takes the same playlist/output seconds as `scrubThumbnail`. It cuts the keyframe that opens the plan segment holding that time into a standalone one-sample fMP4. It then shows it in the `AetherScrubPreviewView`, through that view's own muted `AVPlayer`.

@@ -69,8 +69,10 @@ If an issue asks for one of these, say so briefly and link the reason where the 
 - Converting TrueHD Atmos to Dolby Digital Plus Atmos: not possible without Dolby's protected key.
 - Picture in Picture for the software video route on tvOS: broken on Apple's side.
 - Usenet / NNTP or other backend-specific protocol readers: belong in the app via the public `IOReader`.
-- Object audio, dual-layer Dolby Vision and DV Profile 5 stills are optional components that a host
-  must build in (package traits); a report from a host that did not enable them is expected behaviour.
+- Object audio and dual-layer Dolby Vision are optional components that a host must build in (package
+  traits); a report from a host that did not enable them is expected behaviour. DV Profile 5 stills are
+  on by default after 8.1.0. They are missing only in a host on 8.1.0 or older, or one whose own trait
+  list leaves out `DolbyVisionStillReshaping`.
 - Bugs in a host's UI (library, menus, login, requests): link the right tracker,
   https://github.com/superuser404notfound/Sodalite/issues or
   https://github.com/superuser404notfound/AetherPlayer/issues.

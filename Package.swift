@@ -25,8 +25,8 @@ let package = Package(
         // platforms. The target is preserved below so `swift build` on
         // macOS still produces the CLI for upstream development.
     ],
-    // Six optional components, all off by default except the Dolby Vision stills: without those a
-    // Profile 5 title shows no scrub preview, which reads as a bug. A host that wants one enables its trait
+    // Six optional components, all off by default except the Dolby Vision stills: without those
+    // `scrubThumbnail` is nil for a Profile 5 title, and the missing preview reads as a bug. A host that wants one enables its trait
     // (`.package(url:..., traits: [...])`, or the package's traits in Xcode); without it the code is not
     // compiled and the library behind it is not linked. These components may be subject to third-party
     // patent licensing; an integrator that enables one is responsible for its own licensing. Off, the

@@ -154,8 +154,8 @@ jobs:
       - name: Check the tier split
         run: python3 Scripts/test-tiers.py check
 
-      # Without the default trait too: every other job has DolbyVisionStillReshaping on, so the code and
-      # tests behind `#if !DolbyVisionStillReshaping` would run nowhere.
+      # Without the default trait too: every other job has DolbyVisionStillReshaping on, so the code behind
+      # `#if !DolbyVisionStillReshaping` would be compiled nowhere and its gate tests would not run.
       - name: swift build --build-tests (no traits)
         run: swift build --build-tests --disable-default-traits
 
