@@ -390,6 +390,17 @@ The bounded head opened one connection less at 300 Mbit/s and as many as before 
 - A far seek in that film took 0.31 s either way.
 - No stall followed the LAN starts or the 20 Mbit/s starts with the option on.
 
+**The hold behind a write that changes nothing (AE#1523).** Measured by the reporter on 7.83.1, on an Apple TV 4K (3rd generation) over the LAN. Source: H.264 1080p at 29.97 fps, resumed at 20:00, with the panel at 59.94 Hz before and after. tvOS posts a mode switch start for the engine's request and an end 2.50 s later, and AVPlayer holds the first frame until that end. Three starts per row, mixed order.
+
+| Start | Playing, after the switch start | Playing, after `play()` |
+| --- | --- | --- |
+| as it is | 0.55, 2.54, 2.56 s | 0.16, 1.91, 2.17 s |
+| `play()` 1 s later | 2.54, 2.56, 2.54 s | 1.12, 1.18, 1.16 s |
+| no criteria written | no switch | 0.04, 0.04, 0.05 s |
+
+- What decides is how soon `play()` follows the item's readiness. Within 0.17 s AVPlayer rolled at once in 32 of 32 starts, after more than 0.20 s it held in 14 of 14.
+- The play gate's 300 ms of watching a multiple put `play()` right at that border.
+
 ### `customio --live` spool (AE#445, AE#460, AE#461, AE#1117)
 
 Measured: the custom-source live harness found that host reader callbacks ran on the pump's undrained thread (AE#445), and its reload arms showed two reloads that ignored what they were asked (AE#460, AE#461). Its VOD arm showed that a closed recording read through a custom reader keeps nothing in the engine (AE#1117).

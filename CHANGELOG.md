@@ -24,6 +24,19 @@ the public-API contract.
     these titles. Without it the system compositor draws that picture in full quality.
   - See [Installation › Optional components](docs/installation.md#optional-components).
 
+### Fixed
+
+- **An SDR film from a fast server no longer starts into a running refresh-rate switch (AE#1522, PR #1551 by @cmcpherson274).** The play gate
+  waits for the end of the switch when it knows the TV ran at another rate before. On a fast source the engine asked
+  for the new rate before the display link had ticked once, so it did not know, and the gate opened about 0.4 s into
+  a switch of 2.9 s. The software path then played into the dark screen. The write now waits for that first tick, for
+  at most 50 ms. Without a tick by then it goes out as before.
+- **A 29.97 fps film on a 59.94 Hz TV no longer stands on its first picture for 2 s (AE#1523).** The TV needs no switch for
+  such a film, and the play gate made sure of that by watching the rate for 300 ms. tvOS announces a mode switch for the
+  engine's request all the same, and AVPlayer waited for its end because `play()` came that late. When the TV ran at
+  the multiple before the request, in SDR, the gate now opens on the first reading. 25 fps on a 50 Hz TV is the same
+  case. The hold stays with a home screen in HDR, and after an HDR title until the app goes to the background.
+
 ## [8.1.0] - 2027-01-01
 
 ### Added

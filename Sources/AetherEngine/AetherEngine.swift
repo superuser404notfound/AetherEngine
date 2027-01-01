@@ -7174,6 +7174,22 @@ public final class AetherEngine: ObservableObject {
         var pictureKnown = probeOpened
         func writeDisplayCriteria(besideLoad: Bool, ownsProbe: Bool) async throws {
             let codecTag: FourCharCode? = detectedDVProfile ? 0x64766831 : nil
+            func closeOwnedProbe() {
+                guard ownsProbe else { return }
+                probe.markClosed()
+                BlockingWork.detached { [probe] in probe.close() }
+            }
+            // AE#1522: a probe faster than the display link's first tick would write without knowing where
+            // the panel came from, and the play gate would then open early into a real rate switch.
+            await displayCriteria.awaitPreWriteReading(
+                format: effectiveFormat, frameRate: snappedRate, codecTag: codecTag,
+                isCurrent: { self.loadGeneration == gen })
+            // Superseded or cancelled during that wait: a load that is gone must not switch the panel.
+            if loadGeneration != gen || Task.isCancelled {
+                closeOwnedProbe()
+                try checkLoadCurrent(gen)
+                throw CancellationError()
+            }
             #if DEBUG
             displayCriteriaWriteForTesting?(effectiveFormat, snappedRate)
             #endif
@@ -7200,10 +7216,7 @@ public final class AetherEngine: ObservableObject {
                                                     isCurrent: { self.loadGeneration == gen })
                 // Superseded during panel handshake: close local probe and unwind.
                 if loadGeneration != gen {
-                    if ownsProbe {
-                        probe.markClosed()
-                        BlockingWork.detached { [probe] in probe.close() }
-                    }
+                    closeOwnedProbe()
                     try checkLoadCurrent(gen)
                 }
             case .applied:
