@@ -43,6 +43,9 @@ the public-API contract.
   the session is playing or paused.
 - **The loudness tap of an audio-only session plays silence when its source read fails.** It returned without writing, so whatever
   was in the buffer could go out as sound. Found while chasing a test failure, never heard on a device.
+- **An 8K HEVC film no longer takes the app down on tvOS.** AVPlayer started it, and after a few seconds the system's render
+  server ran out of memory on the full-size frames. HEVC larger than 4096x2304 now plays on the software host on tvOS,
+  decoded by VideoToolbox to fit 3840x2160. See [formats.md](docs/formats.md#8k-hevc-on-tvos).
 - **The first 1080i picture no longer waits for the GPU deinterlacer to compile (AE#1493, found by @classicjazz).** Since 8.0.0
   the warm-up ran on a small picture, which leaves out `strict_still` and its Metal pipelines. The first 1080i graph then made
   them on the decoder thread, 56 ms on an A15 and 66 ms on an A19. The warm-up picture is above SD now.

@@ -261,6 +261,7 @@ Native AVPlayer path, VideoToolbox:
 | H.264 High 4:2:2 / 4:4:4 on tvOS and High 4:4:4 on iOS, VOD, without the probe | The native path shows the first picture only after tens of seconds, or none ([High profiles without a hardware decoder](#high-profiles-without-a-hardware-decoder)) | libavcodec |
 | H.264 up to 1080p30 whose keyframes are not all IDRs, VOD, on the Apple TV 4K (1st generation) | After a resume or a skip the sound plays and the picture waits for the next IDR ([Open-GOP H.264](#open-gop-h264-on-the-apple-tv-4k-1st-generation)) | libavcodec |
 | 8-bit HEVC under PQ on tvOS, VOD, without the probe | The native path shows the picture green ([High profiles without a hardware decoder](#high-profiles-without-a-hardware-decoder)) | VideoToolbox |
+| HEVC larger than 4096x2304 on tvOS, except Dolby Vision Profile 5 | The system's render server runs out of memory on full-size frames and the app ends with it ([8K HEVC on tvOS](#8k-hevc-on-tvos)) | VideoToolbox, decoded to fit 3840x2160 |
 | H.264 with both MVC stereo views in one track | VideoToolbox is handed both views in one sample and renders nothing (#435) | libavcodec (base view) |
 | Dolby Vision Profile 7 FEL, opt-in | `preferDualLayerDolbyVision` with the `DualLayerDolbyVision` trait composes both layers here ([Profile 7](#profile-7)) | VideoToolbox, both layers, plus the Metal composer |
 | Upscaling, opt-in | With `upscalesLowResolutionVideo` or `upscalesFullHDVideo`, a source the route accepts moves here for the Metal scaler, and returns to native when the stage is dropped (#846, [Upscaling](#upscaling)) | The source's usual decoder |
@@ -372,6 +373,12 @@ The routing gates remember a format a hardware session was built for, for the li
 **8-bit HEVC under PQ goes to software on tvOS, without the probe.** The probe answers yes and AVPlayer plays the file, but the whole picture is green: the luma is right and the chroma is lost ([measurements](measurements.md#8-bit-hevc-under-pq-on-tvos)). On the software host VideoToolbox still decodes it, and the colours are right. That host asks VideoToolbox for 10-bit buffers under every HDR transfer. That this is what keeps the chroma is inferred from the code: the depth of the delivered buffers was not measured. This is for on-demand sources only, like the rest of the gate. HLG was not measured and stays native, and so do iOS and macOS, where the same file is right (`nativeRendersEightBitPQ`). Dolby Vision Profile 5 stays native. The title loses what only AVPlayer gives, such as Atmos as a copied stream and native subtitle renditions.
 
 The probe only judges a config record that carries its parameter sets out of band (in the record itself). A source with in-band VPS/SPS/PPS only (`hev1`, `numOfArrays = 0`) gives VideoToolbox no SPS to build a session from. A failed session there says nothing about hardware support, so those sources keep the native path (AetherPlayer#2).
+
+#### 8K HEVC on tvOS
+
+VideoToolbox accepts 7680x4320 HEVC on an Apple TV 4K (1st generation), and AVPlayer starts it. A 10-bit frame of that size is about 100 MB. Measured there on tvOS 26.6.1: after about 7 s the system's render server (`backboardd`) passed its 2112 MB limit, and the app went with it. So on tvOS HEVC of more than 4096x2304 samples plays on the software host, where VideoToolbox decodes it into frames that fit 3840x2160 with the aspect kept (`VideoRoutingPolicy.reducedDecodeSize`). No Apple TV puts out more than 2160 lines. The same film then decoded at 23 to 24 fps for a 23.976 fps source, with the HDR10 colours right.
+
+The rule covers live and on-demand sources. Dolby Vision Profile 5 stays native. iOS and macOS keep the full size. Other Apple TV models were not measured.
 
 #### Open-GOP H.264 on the Apple TV 4K (1st generation)
 

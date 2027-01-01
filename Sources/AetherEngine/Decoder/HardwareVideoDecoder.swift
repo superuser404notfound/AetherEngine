@@ -449,11 +449,18 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
             : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
 
-        let pixelBufferAttrs: NSDictionary = [
+        let pixelBufferAttrs: NSMutableDictionary = [
             kCVPixelBufferPixelFormatTypeKey: pixelFormat,
             kCVPixelBufferIOSurfacePropertiesKey: NSDictionary(),
             kCVPixelBufferMetalCompatibilityKey: true,
         ]
+        // HEVC only: a VP9 stream may change its frame size under the same attributes.
+        let reduced = streamCodecID == AV_CODEC_ID_HEVC ? VideoRoutingPolicy.reducedDecodeSize(
+            width: Int(width), height: Int(height), isTelevision: VideoRoutingPolicy.isTelevision) : nil
+        if let reduced {
+            pixelBufferAttrs[kCVPixelBufferWidthKey] = reduced.width
+            pixelBufferAttrs[kCVPixelBufferHeightKey] = reduced.height
+        }
 
         decoderSpecification = decoderSpec
         pixelBufferAttributes = pixelBufferAttrs
@@ -477,6 +484,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         guard logsOpen else { return }
         EngineLog.emit(
             "[HardwareVideoDecoder] opened \(codecName) \(width)x\(height) "
+            + (reduced.map { "decoded to \($0.width)x\($0.height) " } ?? "")
             + (av1DolbyVision.map { "Dolby Vision \($0.label) (RPU attached per frame) " } ?? "")
             + (hevcDolbyVision.map { "Dolby Vision \($0.label) " } ?? "")
             + "\(use10Bit ? "10-bit" : "8-bit") "

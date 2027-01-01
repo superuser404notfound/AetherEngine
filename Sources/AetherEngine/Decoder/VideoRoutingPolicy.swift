@@ -15,6 +15,32 @@ enum VideoRoutingPolicy {
         dvProfile == 5 || dvProfile == 20
     }
 
+    /// The largest picture this platform is handed at its full size, in luma samples. On tvOS, AVPlayer keeps
+    /// a queue of full-size frames for the compositor, and a 10-bit 7680x4320 frame is about 100 MB: on an
+    /// Apple TV 4K (1st generation, tvOS 26.6.1) VideoToolbox accepts the format and playback starts, then
+    /// the system's render server passes its 2112 MB limit within seconds and takes the app with it.
+    static let largestFullSizePicture = 4096 * 2304
+
+    /// True when a picture has to be made smaller while it is decoded, which only the software host can ask for.
+    static func decodesBelowItsSize(width: Int, height: Int, isTelevision: Bool) -> Bool {
+        isTelevision && width > 0 && height > 0 && width * height > largestFullSizePicture
+    }
+
+    /// The size a too large picture is decoded to: inside 3840x2160, its aspect kept,
+    /// even on both sides for 4:2:0. Nil when the picture is taken at its own size.
+    static func reducedDecodeSize(width: Int, height: Int, isTelevision: Bool) -> (width: Int, height: Int)? {
+        guard decodesBelowItsSize(width: width, height: height, isTelevision: isTelevision) else { return nil }
+        let scale = min(3840.0 / Double(width), 2160.0 / Double(height))
+        func even(_ side: Int) -> Int { max(2, Int((Double(side) * scale / 2).rounded(.down)) * 2) }
+        return (even(width), even(height))
+    }
+
+    #if os(tvOS)
+    static let isTelevision = true
+    #else
+    static let isTelevision = false
+    #endif
+
     /// Field orders that indicate interlaced content warranting software deinterlacing.
     static let interlacedFieldOrders: Set<AVFieldOrder> = [
         AV_FIELD_TT, AV_FIELD_BB, AV_FIELD_TB, AV_FIELD_BT
