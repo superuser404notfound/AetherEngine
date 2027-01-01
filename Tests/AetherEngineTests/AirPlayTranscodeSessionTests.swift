@@ -455,6 +455,16 @@ struct AirPlayTranscodeDecisionTests {
         #expect(decide(source(AV_CODEC_ID_VP9, software: true), encoders: []) == .notTaken(.noHardwareEncoder))
     }
 
+    @Test("AE#1543: AV1 without a transcode keeps its picture on this device")
+    func av1WithoutATranscodeStaysHere() {
+        typealias Decision = AirPlayTranscodeDecision
+        #expect(Decision.notTaken(.receiverRefusedEveryCodec).keepsPictureOnDevice(codecID: AV_CODEC_ID_AV1))
+        #expect(Decision.notTaken(.noHardwareEncoder).keepsPictureOnDevice(codecID: AV_CODEC_ID_AV1))
+        #expect(!Decision.taken(.hevc).keepsPictureOnDevice(codecID: AV_CODEC_ID_AV1))
+        #expect(!Decision.notTaken(.noDecodablePicture).keepsPictureOnDevice(codecID: AV_CODEC_ID_AV1))
+        #expect(!Decision.notTaken(.receiverRefusedEveryCodec).keepsPictureOnDevice(codecID: AV_CODEC_ID_H264))
+    }
+
     @Test("a receiver that refused HEVC gets H.264 for SDR, and nothing below it")
     func ladder() {
         let sdr = source(AV_CODEC_ID_VP9, software: true)

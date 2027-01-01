@@ -75,7 +75,7 @@ With `LoadOptions.transcodesVideoForAirPlayReceiver` on and a video receiver on 
 - **Encoder loss.** The system invalidates the compression session when the app goes to the background (measured on an iPhone 18 Pro Max, iOS 27.2.1) or loses its media services. `VideoTranscoder` builds a new one with the same configuration record and goes on from a keyframe. A replacement can be dead too while the system is still resetting, so it is made up to three times, 0.25 s apart, before the session fails. The invalidation arrives either as the submit's status or only in the frame's handler (macOS 27.2.1 takes every frame with noErr and fails each one there), and both trigger the rebuild.
 - **Bounds.** The stage is pulled by the pump, which parks at the forward window like any producer, so the encoder runs as far ahead of the playhead as a remux does and then idles. At most `VideoTranscoder.maxFramesInFlight` decoded frames wait on the encoder.
 - **What is absent.** The I-frame rendition and the scrub stills read the source's own keyframes, so a transcoded session has neither.
-- **Which codec.** Nothing reports what a receiver decodes. `AirPlayTranscodeDecision` offers HEVC, a watchdog remembers a receiver whose clock never ran on it, and the next decision offers that receiver H.264 (SDR only), then nothing. The watchdog is armed when a load or a rebuild settles on a receiver, paused or playing, and when a session that started on the device goes onto one by an item swap. It counts playback since the last seek or play, so a seek or a pause is never read as a refusal, and it gives no verdict on an item that failed on this side. A rebuild carries the codec on only while the route still applies; one the receiver has refused since goes to the software host instead. A first refusal lapses after ten minutes and a start on a codec takes its refusal away, so a receiver that was only slow is offered the codec again; a second refusal stays for the process.
+- **Which codec.** Nothing reports what a receiver decodes. `AirPlayTranscodeDecision` offers HEVC, a watchdog remembers a receiver whose clock never ran on it, and the next decision offers that receiver H.264 (SDR only), then nothing: the source plays on the software host, with the picture on this device (AE#1543). The watchdog is armed when a load or a rebuild settles on a receiver, paused or playing, and when a session that started on the device goes onto one by an item swap. It counts playback since the last seek or play, so a seek or a pause is never read as a refusal, and it gives no verdict on an item that failed on this side. A rebuild carries the codec on only while the route still applies; one the receiver has refused since goes to the software host instead. A first refusal lapses after ten minutes and a start on a codec takes its refusal away, so a receiver that was only slow is offered the codec again; a second refusal stays for the process.
 
 Not taken for a live or forward-only source, `preferredDecodePath = .software`, the dual-layer, stereo, upscale and picture-processing routes, a Dolby Vision source without a base layer, or a device without a hardware encoder for the format. Interlaced H.264 then keeps the AE#1070 route above.
 
@@ -1200,13 +1200,15 @@ The engine publishes the system Now-Playing card and answers the remote commands
 
   Within the same stall, a further connection is only left behind when it brings less than a quarter of the best rate since the last replacement. That is a second bad connection, not an uneven link.
 
+  The 20 s stretches follow each other. A connection that turns slow in the middle of one can take up to 40 s to be judged.
+
   A range is measured without its first second, in which a distant connection is still getting up to speed, and only when at least another second follows.
 
   The next request runs on a new `URLSession`, because `URLSession.flush` does not force a new connection ([measured](measurements.md#what-replaces-a-slow-source-connection)). Only the playback reader is measured against the average, and not in these cases:
 
   - On a held connection, whose origin may refuse the next request.
   - While the origin is refusing requests (429, 503).
-  - At the end of a range, on an origin known to take one request at a time.
+  - On an origin known to take one request at a time.
 
   A connection that brings nothing at all for 20 s is ended too, and the next request then also runs on a new session. Over HTTP/2 it would otherwise go out on the same dead connection. A live source, an origin that is refusing requests and one that takes one request at a time stay on their session.
 

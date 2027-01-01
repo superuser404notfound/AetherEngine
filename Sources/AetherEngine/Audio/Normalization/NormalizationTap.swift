@@ -138,9 +138,10 @@ final class NormalizationTap: @unchecked Sendable {
                 let context = Unmanaged<Context>.fromOpaque(MTAudioProcessingTapGetStorage(tap))
                     .takeUnretainedValue()
                 guard status == noErr else {
-                    // Nothing was written, so the buffers hold whatever was in memory. Play silence.
+                    // No frames: the system fills the rest with silence. The buffers may hold whatever was in
+                    // memory, or have no data at all.
+                    frameCountOut.pointee = 0
                     NormalizationTap.silence(bufferList)
-                    frameCountOut.pointee = frameCount
                     context.noteFailedRead(status)
                     return
                 }

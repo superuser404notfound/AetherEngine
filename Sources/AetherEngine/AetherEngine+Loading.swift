@@ -2107,7 +2107,9 @@ extension AetherEngine {
             .sink { [weak self, weak host] reason in
                 // A cleared reason arrives just ahead of the status that ends the wait; that edge settles it.
                 // A held failure reads as a rebuffer whatever the wait says (`failureHoldAbsorbs`).
-                guard let self, let host, reason != nil, !self.failureHoldsPlay else { return }
+                guard let self, let host, reason != nil else { return }
+                self.watchForUnreportedReceiver(host: host)
+                guard !self.failureHoldsPlay else { return }
                 let startedPlaying = self.state == .playing || self.state == .paused
                 self.isBuffering = startedPlaying
                     && Self.nativeWaitIsRebuffer(status: host.timeControlStatus, reason: reason)

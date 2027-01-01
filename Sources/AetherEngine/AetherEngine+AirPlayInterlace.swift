@@ -69,8 +69,9 @@ extension AetherEngine {
     /// The recheck at the end of a load. A paused mount is still `.loading` there until its item is
     /// ready, and a rebuild is still marked as running, so the recheck would do nothing: it is owed
     /// then, and runs once the session has settled (AE#1542). A seek the host made meanwhile lands first,
-    /// since the reload would end it and could lose its target.
-    func recheckAirPlayRouteAfterLoad() {
+    /// since the reload would end it and could lose its target. A receiver the host reports, or a route that
+    /// changes, during a seek is owed the same way (AE#1545).
+    func recheckAirPlayRouteWhenSettled() {
         airPlayRouteRecheckOwed = true
         settleOwedAirPlayRouteRecheck()
     }
@@ -79,6 +80,42 @@ extension AetherEngine {
         guard airPlayRouteRecheckOwed, !isSeeking, sessionSettledForAirPlayRecheck else { return }
         airPlayRouteRecheckOwed = false
         recheckInterlaceRouteForAirPlayReceiver()
+    }
+
+    /// AE#1547: a receiver took the video and the player's external-playback flag never came. Seen three
+    /// times on iOS, each time after the app was ended while the receiver still held a stuck title. The
+    /// session stayed on 127.0.0.1, which the receiver cannot reach. What shows it is a player that waits
+    /// with "no item" while it has a ready one. That also happens for a moment at an item change, so it has
+    /// to last `unreportedReceiverConfirmSeconds`. Only with a receiver the host says shows video: a HomePod
+    /// needs no other address.
+    nonisolated static func receiverTookPictureUnreported(
+        waitsForNoItem: Bool, itemIsReady: Bool, airPlayActive: Bool, videoReceiverHoldsRoute: Bool
+    ) -> Bool {
+        waitsForNoItem && itemIsReady && !airPlayActive && videoReceiverHoldsRoute
+    }
+
+    nonisolated static let unreportedReceiverConfirmSeconds: Double = 1
+
+    func watchForUnreportedReceiver(host: NativeAVPlayerHost) {
+        #if os(iOS)
+        let tookPicture: @MainActor (AetherEngine, NativeAVPlayerHost) -> Bool = { engine, host in
+            AetherEngine.receiverTookPictureUnreported(
+                waitsForNoItem: host.avPlayer.reasonForWaitingToPlay == .noItemToPlay,
+                itemIsReady: host.avPlayer.currentItem?.status == .readyToPlay,
+                airPlayActive: engine.airPlayActive, videoReceiverHoldsRoute: engine.airPlayVideoReceiver)
+        }
+        guard tookPicture(self, host) else { return }
+        let generation = loadGeneration
+        unreportedReceiverWatch?.cancel()
+        unreportedReceiverWatch = Task { @MainActor [weak self, weak host] in
+            try? await Task.sleep(nanoseconds: UInt64(AetherEngine.unreportedReceiverConfirmSeconds * 1e9))
+            guard !Task.isCancelled, let self, let host, self.nativeHost === host,
+                  self.loadGeneration == generation, tookPicture(self, host) else { return }
+            EngineLog.emit("[AirPlay] AE#1547 the player waits without an item while it has one: the receiver took "
+                           + "the picture and external playback was not reported", category: .engine)
+            self.handleExternalPlaybackChange(active: true)
+        }
+        #endif
     }
 
     private var sessionSettledForAirPlayRecheck: Bool {

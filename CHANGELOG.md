@@ -41,12 +41,21 @@ the public-API contract.
 - **An AV1 file loaded paused with an Apple TV already on the route is transcoded for it (AE#1542, reported by @RootBloader).** The
   check at the end of `load` ran before a paused load had settled and did nothing, so the TV got raw AV1. It now runs again once
   the session is playing or paused.
+- **AV1 stays on the phone when the AirPlay receiver took no transcode (AE#1543, reported by @RootBloader).** The source kept the
+  native route, so the TV got raw AV1 and showed nothing, and no signal said so. It moves to the software host now: picture here,
+  sound on the receiver, and `airPlayPictureStaysLocal` is true. The same when no hardware encoder takes the format.
+- **A receiver reported during a seek is no longer forgotten (AE#1545, reported by @RootBloader).**
+  `setAirPlayReceiverShowsVideo(true)` and a route change did nothing while a seek ran. The check now runs when the seek lands.
+- **An AirPlay receiver that takes the picture without AVPlayer reporting it gets an address it can reach (AE#1547, reported by
+  @RootBloader).** The session stayed on `127.0.0.1` and the TV on its spinner. A player that waits a second for an item it already
+  has now counts as handed over, if the host reported a receiver that shows video. Not verified on a device yet.
 - **The loudness tap of an audio-only session plays silence when its source read fails.** It returned without writing, so whatever
   was in the buffer could go out as sound. Found while chasing a test failure, never heard on a device.
 - **An 8K HEVC film no longer takes the app down on tvOS.** AVPlayer started it, and after a few seconds the system's render
   server ran out of memory on the full-size frames. HEVC larger than 4096x2304 now plays on the software host on tvOS,
-  decoded by VideoToolbox to fit 3840x2160. See [formats.md](docs/formats.md#8k-hevc-on-tvos).
-- **A source connection that is too slow for the film is replaced (AE#1504).** The reader only gave up a connection below
+  decoded by VideoToolbox to fit 3840x2160. MPEG-TS, `hev1` with in-band parameter sets and Dolby Vision Profile 5 stay native.
+  Thanks to @playovahq (PR #1546). See [formats.md](docs/formats.md#8k-hevc-on-tvos).
+- **A source connection that is too slow for the film is replaced (AE#1504, PR #1548 by @RootBloader).** The reader only gave up a connection below
   0.8 Mbit/s. One that brought 1.9 Mbit/s of a 72.6 Mbit/s remux stayed, and keep-alive handed it to the next 20 ranges, so
   playback was gone for over three minutes. While reads wait, a connection is now measured against the source's average
   bitrate, over 20 s and at the end of each range. One that is slower is left behind and the next request opens a new one.

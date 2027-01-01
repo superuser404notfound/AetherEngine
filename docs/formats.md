@@ -261,7 +261,7 @@ Native AVPlayer path, VideoToolbox:
 | H.264 High 4:2:2 / 4:4:4 on tvOS and High 4:4:4 on iOS, VOD, without the probe | The native path shows the first picture only after tens of seconds, or none ([High profiles without a hardware decoder](#high-profiles-without-a-hardware-decoder)) | libavcodec |
 | H.264 up to 1080p30 whose keyframes are not all IDRs, VOD, on the Apple TV 4K (1st generation) | After a resume or a skip the sound plays and the picture waits for the next IDR ([Open-GOP H.264](#open-gop-h264-on-the-apple-tv-4k-1st-generation)) | libavcodec |
 | 8-bit HEVC under PQ on tvOS, VOD, without the probe | The native path shows the picture green ([High profiles without a hardware decoder](#high-profiles-without-a-hardware-decoder)) | VideoToolbox |
-| HEVC larger than 4096x2304 on tvOS, except Dolby Vision Profile 5 | The system's render server runs out of memory on full-size frames and the app ends with it ([8K HEVC on tvOS](#8k-hevc-on-tvos)) | VideoToolbox, decoded to fit 3840x2160 |
+| HEVC larger than 4096x2304 on tvOS, except Dolby Vision Profile 5, MPEG-TS and `hev1` with in-band parameter sets | The system's render server runs out of memory on full-size frames and the app ends with it ([8K HEVC on tvOS](#8k-hevc-on-tvos)) | VideoToolbox, decoded to fit 3840x2160 |
 | H.264 with both MVC stereo views in one track | VideoToolbox is handed both views in one sample and renders nothing (#435) | libavcodec (base view) |
 | Dolby Vision Profile 7 FEL, opt-in | `preferDualLayerDolbyVision` with the `DualLayerDolbyVision` trait composes both layers here ([Profile 7](#profile-7)) | VideoToolbox, both layers, plus the Metal composer |
 | Upscaling, opt-in | With `upscalesLowResolutionVideo` or `upscalesFullHDVideo`, a source the route accepts moves here for the Metal scaler, and returns to native when the stage is dropped (#846, [Upscaling](#upscaling)) | The source's usual decoder |
@@ -378,7 +378,7 @@ The probe only judges a config record that carries its parameter sets out of ban
 
 VideoToolbox accepts 7680x4320 HEVC on an Apple TV 4K (1st generation), and AVPlayer starts it. A 10-bit frame of that size is about 100 MB. Measured there on tvOS 26.6.1: after about 7 s the system's render server (`backboardd`) passed its 2112 MB limit, and the app went with it. So on tvOS HEVC of more than 4096x2304 samples plays on the software host, where VideoToolbox decodes it into frames that fit 3840x2160 with the aspect kept (`VideoRoutingPolicy.reducedDecodeSize`). No Apple TV puts out more than 2160 lines. The same film then decoded at 23 to 24 fps for a 23.976 fps source, with the HDR10 colours right.
 
-The rule covers live and on-demand sources. Dolby Vision Profile 5 stays native. iOS and macOS keep the full size. Other Apple TV models were not measured.
+The rule covers live and on-demand sources whose config record VideoToolbox can open. MPEG-TS and `hev1` with in-band parameter sets stay native, because the software host would decode them on the CPU at full size. So does Dolby Vision Profile 5. iOS and macOS keep the full size. Other Apple TV models were not measured.
 
 #### Open-GOP H.264 on the Apple TV 4K (1st generation)
 
@@ -2432,6 +2432,8 @@ A swap replays the subtitle pick onto the new item, as the rebuild carried it ov
 - With the format at 4K SDR, it refuses every HDR master, and Match Dynamic Range does not help: that setting switches only when tvOS decides the content warrants it, which it evidently never does for AirPlay content.
 
 This is the same rule the engine already applies locally: an HDR source on a panel that is not in HDR mode is served the media playlist. DrHurt described it in #86. Changing the manifest does not help either. Against a parked receiver, dropping the DV `SUPPLEMENTAL-CODECS`, clamping the declared `BANDWIDTH`, omitting `RESOLUTION` and declaring `HDCP-LEVEL=TYPE-1` each changed nothing. Declaring the range as SDR was already disproven in #98.
+
+**A handover AVPlayer does not report (iOS, AE#1547).** A receiver can take the picture while `isExternalPlaybackActive` stays false. The session would stay on `127.0.0.1`, which the receiver cannot reach. The player then waits with `AVPlayerWaitingWithNoItemToPlayReason` although it has a ready item. If that lasts a second while the host reports a receiver that shows video (`setAirPlayReceiverShowsVideo(true)`), the engine takes it as the handover. Reported from logs, not verified on a device yet.
 
 **Catching the silent refusal.** An Apple TV usually refuses silently, so the engine catches it by watching progress. There is no `-11868` and no failed item. The rate flickers to `playing` for a single tick, so even `hasEverPlayed` latches. The picture never starts, while AVKit shows its "not playable on this display" sign.
 

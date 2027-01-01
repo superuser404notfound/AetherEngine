@@ -5869,7 +5869,8 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
     }
 
     /// The running connection over the last `connStallTimeout`. An origin that is refusing requests
-    /// keeps its connection: the replacement is one more request. Caller holds `winCond`.
+    /// keeps its connection: the replacement is one more request. So does one that takes a single request
+    /// at a time, whose next request stays on the session anyway. Caller holds `winCond`.
     private func slowConnectionVerdictLocked(pacedOrigin: Bool) -> SlowConnectionVerdict? {
         guard judgesRateLocked else { return nil }
         let now = DispatchTime.now()
@@ -5880,7 +5881,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
         guard span >= connStallTimeout else { return nil }
         let bytes = genDeliveredBytes - rateMark.bytes
         rateMark = (now, genDeliveredBytes)
-        guard !pacedOrigin,
+        guard !pacedOrigin, !connOriginIsLimited,
               forwardWaitActive || seconds(since: lastForwardWaitAt) < connStallTimeout / 4 else { return nil }
         return judgeRateLocked(bytes: bytes, span: span)
     }
@@ -6607,7 +6608,8 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
 
     /// These callbacks deliver foreground playback bytes and return origin slots to blocked
     /// demux threads. URLSession's implicit queue can run at utility QoS and cannot donate
-    /// priority through a semaphore. Each session keeps its own serial callback queue.
+    /// priority through a semaphore. Each process-wide session has its own serial callback queue,
+    /// and a renewed one takes it over.
     static func makePlaybackDelegateQueue() -> OperationQueue {
         let queue = OperationQueue()
         queue.name = "aether.avio.callbacks"

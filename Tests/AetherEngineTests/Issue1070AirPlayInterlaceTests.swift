@@ -107,6 +107,32 @@ struct Issue1070AirPlayInterlaceTests {
         #expect(engine.airPlayRouteReceiverAtLoad == nil)
     }
 
+    @Test("AE#1545: a receiver reported during a seek is rechecked when the seek lands")
+    @MainActor
+    func receiverReportedDuringASeek() throws {
+        let engine = try AetherEngine()
+        var rechecks = 0
+        engine.airPlayRouteRecheckForTesting = { rechecks += 1 }
+        engine.state = .seeking
+        engine.setAirPlayReceiverShowsVideo(true)
+        #expect(rechecks == 0)
+        engine.state = .playing
+        #expect(rechecks == 1)
+    }
+
+    @Test("AE#1547: a ready item the player says it does not have means the receiver took the picture")
+    func unreportedReceiver() {
+        func took(noItem: Bool = true, ready: Bool = true, active: Bool = false, receiver: Bool = true) -> Bool {
+            AetherEngine.receiverTookPictureUnreported(waitsForNoItem: noItem, itemIsReady: ready,
+                                                       airPlayActive: active, videoReceiverHoldsRoute: receiver)
+        }
+        #expect(took())
+        #expect(!took(noItem: false))
+        #expect(!took(ready: false))
+        #expect(!took(active: true), "already on the receiver's address")
+        #expect(!took(receiver: false), "a HomePod, or a host that reports nothing")
+    }
+
     /// AE#1542: `load` returned at `.loading` for a paused mount, its recheck did nothing there, and the
     /// receiver kept the raw AV1 until the host toggled its answer.
     @Test("a load that ends before its session settles rechecks the receiver once it does")
@@ -116,24 +142,24 @@ struct Issue1070AirPlayInterlaceTests {
         var rechecks = 0
         engine.airPlayRouteRecheckForTesting = { rechecks += 1 }
         engine.state = .loading
-        engine.recheckAirPlayRouteAfterLoad()
+        engine.recheckAirPlayRouteWhenSettled()
         #expect(rechecks == 0)
         engine.state = .paused
         #expect(rechecks == 1)
         engine.state = .playing
         #expect(rechecks == 1, "owed once")
         // Autoplay: settled already at the end of the load.
-        engine.recheckAirPlayRouteAfterLoad()
+        engine.recheckAirPlayRouteWhenSettled()
         #expect(rechecks == 2)
         // A rebuild's own load ends while the rebuild is still marked as running.
         engine.sessionPreservingReloadInFlight = true
-        engine.recheckAirPlayRouteAfterLoad()
+        engine.recheckAirPlayRouteWhenSettled()
         #expect(rechecks == 2)
         engine.sessionPreservingReloadInFlight = false
         #expect(rechecks == 3)
         // A seek made while the load ran lands first.
         engine.state = .loading
-        engine.recheckAirPlayRouteAfterLoad()
+        engine.recheckAirPlayRouteWhenSettled()
         engine.isSeeking = true
         engine.state = .paused
         #expect(rechecks == 3)
@@ -141,7 +167,7 @@ struct Issue1070AirPlayInterlaceTests {
         #expect(rechecks == 4)
         // A load that failed or was stopped owes nothing to the next session.
         engine.state = .loading
-        engine.recheckAirPlayRouteAfterLoad()
+        engine.recheckAirPlayRouteWhenSettled()
         engine.stop()
         engine.state = .playing
         #expect(rechecks == 4)

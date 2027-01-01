@@ -187,7 +187,7 @@ extension AetherEngine {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.recomputeAirPlayPictureStaysLocal()
-                self?.recheckInterlaceRouteForAirPlayReceiver()
+                self?.recheckAirPlayRouteWhenSettled()
             }
         }
         retainLifecycleObserver(routeObserver)

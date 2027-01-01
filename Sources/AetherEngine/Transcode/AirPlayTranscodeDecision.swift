@@ -172,6 +172,15 @@ enum AirPlayTranscodeDecision: Equatable {
         routedSoftware || codecID == AV_CODEC_ID_AV1
     }
 
+    /// Whether a source on the native route goes to the software host because the transcode it needed is
+    /// not to be had (AE#1543): the picture then stays on this device and the sound goes to the receiver,
+    /// as for VP9, and `airPlayPictureStaysLocal` tells the host. On the native route the receiver would be
+    /// handed the AV1 as it is and show nothing, with nothing reporting it.
+    func keepsPictureOnDevice(codecID: AVCodecID) -> Bool {
+        guard codecID == AV_CODEC_ID_AV1, case .notTaken(let reason) = self else { return false }
+        return reason == .receiverRefusedEveryCodec || reason == .noHardwareEncoder
+    }
+
     /// The two answers about the software host the decision takes, with the upscaler left out while no
     /// receiver holds the route: a load with one refuses the upscaler, so its plan says nothing about where
     /// the source goes then. An upscaled AV1 title is one the transcode route takes, an H.264 one is not.

@@ -295,30 +295,33 @@ struct SlowConnectionTests {
     func lateCrawlIsJudgedOnTime() async throws {
         // The first tick comes half a threshold after the byte. The next one has to come half a threshold
         // later, not a whole one: the player has nothing left by then.
+        // Twice the suite's threshold: a whole one late is 4 s late, so a slow runner has 1.4 s of room.
+        let stallTimeout = 2 * Self.stallTimeout
         let origin = try Self.origin { _ in
-            usleep(useconds_t(Self.stallTimeout * 0.5 * 1_000_000))
+            usleep(useconds_t(stallTimeout * 0.5 * 1_000_000))
             return Self.crawl
         }
         defer { origin.stop() }
-        let reader = try await Self.open(origin, sourceRate: Self.sourceRate)
+        let reader = try await Self.open(origin, sourceRate: Self.sourceRate, stallTimeout: stallTimeout)
         defer { reader.markClosed(); reader.close() }
 
         _ = Self.read(reader, bytes: 64 * Self.mb)
         try await waitFor { reader.slowConnectionEndCountForTesting == 1 }
         let lifetime = try #require(reader.watchdogEndLifetimesForTesting.first)
-        #expect(lifetime >= 1.5 * Self.stallTimeout)
-        #expect(lifetime < 1.85 * Self.stallTimeout)
+        #expect(lifetime >= 1.5 * stallTimeout)
+        #expect(lifetime < 1.85 * stallTimeout)
     }
 
     @Test("AE#1504: the time a connection needs to reach its speed does not count against its range",
           .timeLimit(.minutes(3)))
     func rampUpIsNotSlow() async throws {
-        // 25 MB/s source, 30 MB/s connection that stands still for 0.35 s after its first bytes. Over the
-        // whole 32 MB that is 22 MB/s. This threshold leaves the first 0.4 s out.
-        let pace = Pace.dripAfterHold(holdUs: 350_000, bytes: 256 * 1024, everyUs: 250_000 / 30)
+        // 7 MB/s source, 12 MB/s connection that stands still for 2.4 s after its first bytes. Over the
+        // whole 32 MB that is 6.3 MB/s. This threshold leaves the first 2.5 s out, and a loaded runner can
+        // lose more than a second of the rest before the range reads as slow.
+        let pace = Pace.dripAfterHold(holdUs: 2_400_000, bytes: 256 * 1024, everyUs: 250_000 / 12)
         let origin = try Self.origin { _ in pace }
         defer { origin.stop() }
-        let reader = try await Self.open(origin, sourceRate: Double(25 * Self.mb), stallTimeout: 8)
+        let reader = try await Self.open(origin, sourceRate: Double(7 * Self.mb), stallTimeout: 50)
         defer { reader.markClosed(); reader.close() }
 
         let target = 2 * Self.mb + 70 * Self.mb
