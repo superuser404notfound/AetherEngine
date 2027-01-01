@@ -35,7 +35,8 @@ the public-API contract.
   such a film, and the play gate made sure of that by watching the rate for 300 ms. tvOS announces a mode switch for the
   engine's request all the same, and AVPlayer waited for its end because `play()` came that late. When the TV ran at
   the multiple before the request, in SDR, the gate now opens on the first reading. 25 fps on a 50 Hz TV is the same
-  case. The hold stays with a home screen in HDR, and after an HDR title until the app goes to the background.
+  case. The hold stays when the engine can tell that the home screen is in HDR, and after a title that proved the TV's HDR
+  until the app goes to the background. An Apple TV that reports no HDR headroom can hide an HDR home screen.
 
 ## [8.1.0] - 2027-01-01
 
