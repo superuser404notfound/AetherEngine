@@ -66,18 +66,38 @@ extension AetherEngine {
         softwareOnlyForUpscale && backend == .software && codecID != AV_CODEC_ID_AV1 ? answer : nil
     }
 
+    /// The recheck at the end of a load. A paused mount is still `.loading` there until its item is
+    /// ready, and a rebuild is still marked as running, so the recheck would do nothing: it is owed
+    /// then, and runs once the session has settled (AE#1542).
+    func recheckAirPlayRouteAfterLoad() {
+        airPlayRouteRecheckOwed = true
+        settleOwedAirPlayRouteRecheck()
+    }
+
+    func settleOwedAirPlayRouteRecheck() {
+        guard airPlayRouteRecheckOwed, sessionSettledForAirPlayRecheck else { return }
+        airPlayRouteRecheckOwed = false
+        recheckInterlaceRouteForAirPlayReceiver()
+    }
+
+    private var sessionSettledForAirPlayRecheck: Bool {
+        switch state {
+        case .playing, .paused: !sessionPreservingReloadInFlight
+        default: false
+        }
+    }
+
     func recheckInterlaceRouteForAirPlayReceiver() {
+        #if DEBUG
+        airPlayRouteRecheckForTesting?()
+        #endif
         #if os(iOS)
         let receiverNow = Self.airPlayVideoReceiverHoldsRoute(
             wirelessAirPlayRoute: Self.isWirelessAirPlayRoute(),
             receiverShowsVideo: airPlayReceiverShowsVideo)
-        let settled: Bool = switch state {
-        case .playing, .paused: !sessionPreservingReloadInFlight
-        default: false
-        }
         guard Self.interlaceRouteNeedsReload(
             receiverAtLoad: airPlayRouteReceiverAtLoad, receiverNow: receiverNow,
-            sessionSettled: settled, reopensAtPosition: interlaceRouteReopensAtPosition) else { return }
+            sessionSettled: sessionSettledForAirPlayRecheck, reopensAtPosition: interlaceRouteReopensAtPosition) else { return }
         // Written now so a burst of route notifications reloads once.
         let interlaceBefore = interlaceRouteReceiverAtLoad
         let transcodeBefore = transcodeRouteReceiverAtLoad

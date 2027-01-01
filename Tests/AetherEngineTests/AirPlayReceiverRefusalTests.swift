@@ -39,6 +39,48 @@ struct AirPlayReceiverRefusalTests {
         #expect(ItemFailureRoute.receiverRefusal(code: -11870).disposition == .absorbed(.displayRejection))
     }
 
+    /// AE#1541: an Apple TV in SDR failed the sender's item with -11868 after a flicker to `.playing`.
+    /// That went to the deferred confirmation, the wedge recovery cleared it, and the TV kept its spinner.
+    @Test("a display refusal is the receiver's while it holds the master and the clock has not moved",
+          arguments: [-11868, -11848])
+    func displayRefusalOnTheReceiver(code: Int) {
+        let error = NSError(domain: AVFoundationErrorDomain, code: code, userInfo: [
+            NSUnderlyingErrorKey: NSError(domain: "CoreMediaErrorDomain", code: -17223),
+        ])
+        let host = NativeAVPlayerHost()
+        host.setMountForTesting(start: 0, clock: 0)
+        #expect(host.receiverRefusalRoute(error) == nil, "the display in front of the viewer")
+        host.receiverHoldsMaster = { true }
+        #expect(host.receiverRefusalRoute(error) == .receiverRefusal(code: code))
+        host.markPlayedForTesting()
+        #expect(host.receiverRefusalRoute(error) == .receiverRefusal(code: code), "the flicker is no start")
+        host.setMountForTesting(start: 300, clock: 0)
+        #expect(host.receiverRefusalRoute(error) == .receiverRefusal(code: code), "a receiver that reports 0")
+        host.setMountForTesting(start: 300, clock: 300.6)
+        #expect(host.receiverRefusalRoute(error) == nil, "it played")
+        host.setMountForTesting(start: nil, clock: 40)
+        #expect(host.receiverRefusalRoute(error) == nil, "a live join that played")
+        #expect(host.receiverRefusalRoute(refusal()) == .receiverRefusal(code: -11870))
+    }
+
+    @Test("a malformed playlist behind the same code is no refusal")
+    func malformedPlaylistIsNoRefusal() {
+        let error = NSError(domain: AVFoundationErrorDomain, code: -11848, userInfo: [
+            NSUnderlyingErrorKey: NSError(domain: "CoreMediaErrorDomain", code: -12642),
+        ])
+        #expect(!AirPlayPlaylistDecision.isReceiverDisplayRefusal(error, clockMoved: false))
+    }
+
+    @Test("the media playlist goes in at the resume position, not at the 0 the receiver reported")
+    func positionAfterRefusal() {
+        let host = NativeAVPlayerHost()
+        host.setMountForTesting(start: 300, clock: 0)
+        #expect(host.positionAfterReceiverRefusal(currentTime: 0) == 300)
+        #expect(host.positionAfterReceiverRefusal(currentTime: 300.2) == 300.2)
+        host.setMountForTesting(start: nil, clock: 0)
+        #expect(host.positionAfterReceiverRefusal(currentTime: 12) == 12)
+    }
+
     /// The gate spent two masters and a reduced one on a receiver that had already said no.
     @Test("the readiness gate goes to the media playlist without a second master")
     func gateSkipsTheReload() {

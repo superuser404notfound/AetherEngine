@@ -2875,10 +2875,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // bitstream in two containers, Dolby's P5 asset with and without its `dvcC`: with the record
         // `init.mp4` is 883 B carrying `colr nclx` 9 / 16 / 9 full range, without it and without this
         // override 864 B and no `colr` at all, which would be two deliveries of one picture.
-        let p5ColorOverride: MP4SegmentMuxer.ColorOverride?
+        let colorOverride: MP4SegmentMuxer.ColorOverride?
         if codecTagOverride == "dvh1" {
             let sourceRange = codecpar.pointee.color_range
-            p5ColorOverride = MP4SegmentMuxer.ColorOverride(
+            colorOverride = MP4SegmentMuxer.ColorOverride(
                 primaries: AVCOL_PRI_BT2020,
                 trc: AVCOL_TRC_SMPTE2084,
                 space: AVCOL_SPC_BT2020_NCL,
@@ -2886,8 +2886,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
                     ? AVCOL_RANGE_MPEG
                     : sourceRange
             )
+        } else if let transfer = route.recordTransfer {
+            // The playlist says what the record says, so `colr` has to say it too: on the media playlist,
+            // which carries no VIDEO-RANGE, it is all AVPlayer has to go by. 1 and 4 are BT.2020 by definition.
+            colorOverride = MP4SegmentMuxer.ColorOverride(
+                primaries: AVCOL_PRI_BT2020, trc: transfer, space: AVCOL_SPC_BT2020_NCL,
+                range: codecpar.pointee.color_range)
         } else {
-            p5ColorOverride = nil
+            colorOverride = nil
         }
         // Deep-copy codecpar so configs outlive the demuxer (live reopen closes it; see OwnedCodecParameters).
         guard let ownedVideoParams = OwnedCodecParameters(copying: codecpar) else {
@@ -2960,7 +2966,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             doviConfig: doviConfig,
             convertP7ToProfile81: convertP7ToProfile81,
             hdr10PlusDolbyVision: hdr10PlusDolbyVision?.conversion,
-            colorOverride: p5ColorOverride,
+            colorOverride: colorOverride,
             extradataOverride: videoExtradataOverride,
             nalFramingOverride: measuredVideoNALFraming,
             convertsAnnexBSamples: framingNormalization.convertsAnnexBSamples,

@@ -56,6 +56,8 @@ struct VODSeekCapabilityTests {
         #expect(!engine.canSeek, "no range yet")
         host.setSeekableRangeForTesting(start: 0, end: 60)
         #expect(engine.canSeek)
+        host.setSeekableRangeForTesting(start: 64.33, end: 64.33)
+        #expect(engine.canSeek, "collapsed onto the end, AVPlayer still lands seeks")
         engine.isSourceSeekable = true
         engine.videoRoute = .loopback
         #expect(!engine.canSeek)

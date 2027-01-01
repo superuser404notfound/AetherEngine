@@ -187,6 +187,16 @@ enum AirPlayPlaylistDecision {
         return error.code == AVError.Code.externalPlaybackNotSupportedForAsset.rawValue
     }
 
+    /// AE#1541: an Apple TV in SDR can also fail the sender's item with the display refusal (`-11868`,
+    /// `-11848`) instead of staying silent. With the master on the receiver it is that screen's answer.
+    /// It names no receiver, so it counts only while the clock has not moved from where the item was
+    /// mounted: the flicker to `.playing` is not a start, and a title that did play keeps the confirmation.
+    static func isReceiverDisplayRefusal(_ error: NSError, clockMoved: Bool) -> Bool {
+        !clockMoved && error.domain == AVFoundationErrorDomain
+            && MasterFallbackDecision.isDisplayRejectionCode(error.code)
+            && MasterFallbackDecision.isMasterRejection(error)
+    }
+
     /// AE#1356: how long a receiver that refused the master gets on the media playlist. Nothing is left
     /// to try after it, so a slow start costs more here than a late verdict.
     static let mediaStartDeadlineSeconds: Double = 15

@@ -516,6 +516,24 @@ enum VideoRoutingPolicy {
         }
     }
 
+    /// The transfer of the base layer an HEVC source is played as when no Apple decoder takes its Dolby
+    /// Vision profile, or nil when the profile has a route or the record names no compatible base layer.
+    /// The record decides (1 HDR10, 4 HLG), since the VUI of such a file may say less; for 2 (SDR) the VUI
+    /// stands. The format the load reports, the display request and the served route all read this, so
+    /// nothing asks the display for a Dolby Vision the route does not serve.
+    static func unroutedDolbyVisionBaseTransfer(
+        codecID: AVCodecID, dvProfile: Int, dvBlCompatID: Int, baseLayerPresent: Bool,
+        declared: AVColorTransferCharacteristic
+    ) -> AVColorTransferCharacteristic? {
+        guard codecID == AV_CODEC_ID_HEVC, ![5, 7, 8, 20].contains(dvProfile), baseLayerPresent else { return nil }
+        switch dvBlCompatID {
+        case 1: return AVCOL_TRC_SMPTE2084
+        case 2: return declared
+        case 4: return AVCOL_TRC_ARIB_STD_B67
+        default: return nil
+        }
+    }
+
     /// A VUI that names a BT.2020 YCbCr base with an HDR transfer: what an HDR10 or HLG base layer
     /// declares, and what IPT-PQ-c2 cannot (its matrix has no code point, so a genuine Profile 5 leaves
     /// both unspecified).

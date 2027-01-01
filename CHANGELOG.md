@@ -28,12 +28,18 @@ the public-API contract.
 - **A Dolby Vision profile no Apple decoder takes plays its base layer.** HEVC with a record outside the routed profiles (measured:
   profile 2, compatibility 4) was refused with `unsupportedDVProfile`, although its base layer is ordinary HEVC. When the record
   says that a base layer is present and compatible (1 HDR10, 2 SDR, 4 HLG), it now plays as plain `hvc1` in that range, as
-  profile 8.2 does. A profile without a compatible base layer is still refused.
+  profile 8.2 does. `videoFormat` and the display request name that range too. A profile without a compatible base layer is
+  still refused. Thanks to @playovahq (PR #1539).
 - **A seek to the start lands after a playlist has ended under the player.** When an `EVENT` playlist gains its `EXT-X-ENDLIST`
   during playback, AVPlayer can be left with a seekable range collapsed onto the end, and it then refuses every seek to exactly
   zero while later positions still land. The title played on to its end and stood there. Such a refusal is now asked again once,
-  at 0.05 s.
-
+  at 0.05 s, and `canSeek` stays true in that state. Thanks to @playovahq (PR #1540).
+- **An Apple TV in SDR that refuses an HDR master over AirPlay gets the media playlist (AE#1541, reported by @RootBloader).** The
+  sender's item failed with `-11868` after a flicker to playing. The engine waited for a recovery that never came, so the TV kept
+  its spinner. With the master on the receiver and the clock still at its start, `-11868` and `-11848` now count as its refusal.
+- **An AV1 file loaded paused with an Apple TV already on the route is transcoded for it (AE#1542, reported by @RootBloader).** The
+  check at the end of `load` ran before a paused load had settled and did nothing, so the TV got raw AV1. It now runs again once
+  the session is playing or paused.
 - **The first 1080i picture no longer waits for the GPU deinterlacer to compile (AE#1493, found by @classicjazz).** Since 8.0.0
   the warm-up ran on a small picture, which leaves out `strict_still` and its Metal pipelines. The first 1080i graph then made
   them on the decoder thread, 56 ms on an A15 and 66 ms on an A19. The warm-up picture is above SD now.

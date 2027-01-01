@@ -251,6 +251,12 @@ final class NativeAVPlayerHost {
 
     func markPlayedForTesting() { hasEverPlayed = true }
 
+    func setMountForTesting(start: Double?, clock: Double) {
+        mountedStartPosition = start
+        receiverStart = start
+        renderedTime = clock
+    }
+
     /// Stands in for an item that reports a seekable range, without opening media.
 
     func setSeekableRangeForTesting(start: Double, end: Double) {
@@ -401,9 +407,26 @@ final class NativeAVPlayerHost {
     }
 
     func receiverRefusalRoute(_ error: NSError?) -> ItemFailureRoute? {
-        guard let error, AirPlayPlaylistDecision.isReceiverRefusal(error),
-              receiverHoldsMaster?() == true else { return nil }
+        guard let error, receiverHoldsMaster?() == true,
+              AirPlayPlaylistDecision.isReceiverRefusal(error)
+                || AirPlayPlaylistDecision.isReceiverDisplayRefusal(error, clockMoved: clockMovedSinceMount)
+        else { return nil }
         return .receiverRefusal(code: error.code)
+    }
+
+    /// Whether the current item played on from the place it was mounted at. A join without a placement has
+    /// no such place, so there the first `.playing` decides.
+    private var clockMovedSinceMount: Bool {
+        guard hasEverPlayed else { return false }
+        guard let mountedStartPosition else { return true }
+        return renderedTime >= mountedStartPosition + AirPlayPlaylistDecision.startedClockAdvance
+    }
+
+    /// Where an item its receiver refused goes on. The receiver can report 0 after the flicker to
+    /// `.playing`, which is not the resume position (`receiverClockIsAStart`).
+    func positionAfterReceiverRefusal(currentTime: Double) -> Double {
+        guard let receiverStart, currentTime < receiverStart - 5 else { return currentTime }
+        return receiverStart
     }
 
     private func displayRejectionCode(of item: AVPlayerItem) -> Int? {
@@ -3115,7 +3138,18 @@ final class NativeAVPlayerHost {
     nonisolated static func startWasRefused(finished: Bool, asked: Double, actual: Double,
                                             seekableStart: Double, seekableEnd: Double) -> Bool {
         !finished && asked <= 0 && actual.isFinite && actual > 0.75
-            && seekableStart > 0.75 && seekableEnd - seekableStart < 1
+            && rangeIsCollapsedOntoEnd(seekableStart: seekableStart, seekableEnd: seekableEnd)
+    }
+
+    nonisolated static func rangeIsCollapsedOntoEnd(seekableStart: Double, seekableEnd: Double) -> Bool {
+        seekableStart > 0.75 && seekableEnd - seekableStart < 1
+    }
+
+    /// `canSeek` on the remote HLS route. AVPlayer still lands seeks while its range is collapsed onto
+    /// the end, so that range is no reason to take a scrubber away.
+    var itemRangeAcceptsSeeks: Bool {
+        seekableEnd > seekableStart
+            || Self.rangeIsCollapsedOntoEnd(seekableStart: seekableStart, seekableEnd: seekableEnd)
     }
 
     /// A callback can report an interrupted seek or a clamp to the old position. Neither is a

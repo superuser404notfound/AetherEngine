@@ -20,7 +20,7 @@ extension HLSVideoEngine {
         case av1Profile101     // AV1 P10.1 with HDR10-compat base  → av01 + PQ + SUPPLEMENTAL dav1
         case av1Profile104     // AV1 P10.4 with HLG-compat base    → av01 + HLG + SUPPLEMENTAL dav1
         case av1Profile102     // AV1 P10.2 with SDR-compat base    → play Rec.709 base as plain av01
-        case unknown           // anything else                     → its compatible base layer, else reject
+        case unknown           // anything else                     → HEVC: its compatible base layer, else reject; AV1: reject
     }
 
     // MARK: - DV / HDR detection
@@ -102,6 +102,8 @@ extension HLSVideoEngine {
         /// Per-packet RPU rewrite P7 -> P8.1 via DoviRpuConverter; true for every P7 not served as its base layer.
         let convertP7ToProfile81: Bool
         let dvVariant: DVVariant
+        /// The transfer a record named for a base layer whose VUI says another, for the init's `colr`.
+        let recordTransfer: AVColorTransferCharacteristic?
 
         init(
             codecTagOverride: String?,
@@ -110,7 +112,8 @@ extension HLSVideoEngine {
             supplementalCodecs: String?,
             doviConfig: MP4SegmentMuxer.DoviConfigPolicy,
             convertP7ToProfile81: Bool,
-            dvVariant: DVVariant
+            dvVariant: DVVariant,
+            recordTransfer: AVColorTransferCharacteristic? = nil
         ) {
             self.codecTagOverride = codecTagOverride
             self.videoRange = videoRange
@@ -119,12 +122,17 @@ extension HLSVideoEngine {
             self.doviConfig = doviConfig
             self.convertP7ToProfile81 = convertP7ToProfile81
             self.dvVariant = dvVariant
+            self.recordTransfer = recordTransfer
         }
     }
 
     /// PQ and HLG are distinct manifest values; collapsing both to PQ caused wrong EOTF on HLG panels.
     private func manifestVideoRange(_ codecpar: UnsafePointer<AVCodecParameters>) -> HLSVideoRange {
-        switch codecpar.pointee.color_trc {
+        manifestVideoRange(transfer: codecpar.pointee.color_trc)
+    }
+
+    private func manifestVideoRange(transfer: AVColorTransferCharacteristic) -> HLSVideoRange {
+        switch transfer {
         case AVCOL_TRC_SMPTE2084:    return .pq
         case AVCOL_TRC_ARIB_STD_B67: return .hlg
         default:                     return .sdr
@@ -757,7 +765,9 @@ extension HLSVideoEngine {
             // A profile no Apple decoder takes, on a base layer that is ordinary HEVC (compat 1 HDR10,
             // 2 SDR, 4 HLG): play that base layer, the way P8.2 is played, in the range the record names,
             // since the VUI of such a file may say less. Without one there is nothing to show.
-            guard dvRecord?.bl_present_flag == 1, [1, 2, 4].contains(c) else {
+            guard let transfer = VideoRoutingPolicy.unroutedDolbyVisionBaseTransfer(
+                codecID: codecpar.pointee.codec_id, dvProfile: p, dvBlCompatID: c,
+                baseLayerPresent: dvRecord?.bl_present_flag == 1, declared: codecpar.pointee.color_trc) else {
                 throw HLSVideoEngineError.unsupportedDVProfile(profile: p, compatID: c)
             }
             EngineLog.emit(
@@ -767,12 +777,13 @@ extension HLSVideoEngine {
             )
             return CodecRoute(
                 codecTagOverride: "hvc1",
-                videoRange: c == 1 ? .pq : c == 4 ? .hlg : manifestVideoRange(codecpar),
+                videoRange: manifestVideoRange(transfer: transfer),
                 primaryCodecs: plainHEVCCodecs(codecpar: codecpar, fallbackLevel: hevcLevel),
                 supplementalCodecs: nil,
                 doviConfig: .strip,
                 convertP7ToProfile81: false,
-                dvVariant: .none
+                dvVariant: .none,
+                recordTransfer: transfer == codecpar.pointee.color_trc ? nil : transfer
             )
         case .none, .profile82:
             // P8.2 (SDR-compat base): no Apple P8.2 DV decoder; strip dvcC and play as plain hvc1.

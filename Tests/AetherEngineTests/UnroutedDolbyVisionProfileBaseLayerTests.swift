@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import AetherLibavcodec
+import AetherLibavformat
 import AetherLibavutil
 @testable import AetherEngine
 
@@ -64,16 +65,45 @@ struct UnroutedDolbyVisionProfileBaseLayerTests {
             #expect(r.doviConfig == .strip)
             #expect(!r.convertP7ToProfile81)
             #expect(r.dvVariant == .none)
+            let named: AVColorTransferCharacteristic = range == .hlg ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084
+            #expect(r.recordTransfer == (range == .sdr || trc == named ? nil : named))
         }
+    }
+
+    private static func isRefusal(_ error: any Error, compatibility: Int) -> Bool {
+        guard case HLSVideoEngine.HLSVideoEngineError.unsupportedDVProfile(profile: 2, compatID: compatibility) = error
+        else { return false }
+        return true
     }
 
     @Test("without a compatible base layer the profile is still refused")
     func noBaseLayerIsRefused() {
-        #expect(throws: (any Error).self) {
+        #expect {
             try Self.route(HEVCDVCodecpar(profile: 2, compatibility: 0, trc: AVCOL_TRC_SMPTE2084), dvDisplay: true)
-        }
-        #expect(throws: (any Error).self) {
+        } throws: { Self.isRefusal($0, compatibility: 0) }
+        #expect {
             try Self.route(HEVCDVCodecpar(profile: 2, compatibility: 4, baseLayer: 0, trc: AVCOL_TRC_ARIB_STD_B67), dvDisplay: true)
+        } throws: { Self.isRefusal($0, compatibility: 4) }
+    }
+
+    /// The load reads the format the display is asked for off the stream. Dolby Vision there asked a
+    /// Dolby Vision display for a mode the plain `hvc1` route never serves.
+    @Test("the load reports and requests the base layer's format, not Dolby Vision")
+    func formatIsTheBaseLayers() throws {
+        func format(_ par: HEVCDVCodecpar) throws -> VideoFormat {
+            let context = try #require(avformat_alloc_context())
+            defer { avformat_free_context(context) }
+            let stream = try #require(avformat_new_stream(context, nil))
+            #expect(avcodec_parameters_copy(stream.pointee.codecpar, par.ptr) >= 0)
+            return AetherEngine.detectVideoFormat(stream: stream)
+        }
+        #expect(try format(HEVCDVCodecpar(profile: 2, compatibility: 4, trc: AVCOL_TRC_BT2020_10)) == .hlg)
+        #expect(try format(HEVCDVCodecpar(profile: 2, compatibility: 1, trc: AVCOL_TRC_UNSPECIFIED)) == .hdr10)
+        #expect(try format(HEVCDVCodecpar(profile: 2, compatibility: 2, trc: AVCOL_TRC_BT709)) == .sdr)
+        // Refused, and the routed profiles, still read as what they are.
+        #expect(try format(HEVCDVCodecpar(profile: 2, compatibility: 0, trc: AVCOL_TRC_SMPTE2084)) == .dolbyVision)
+        for profile in [UInt8(5), 7, 8, 20] {
+            #expect(try format(HEVCDVCodecpar(profile: profile, compatibility: 1, trc: AVCOL_TRC_SMPTE2084)) == .dolbyVision)
         }
     }
 }

@@ -107,6 +107,38 @@ struct Issue1070AirPlayInterlaceTests {
         #expect(engine.airPlayRouteReceiverAtLoad == nil)
     }
 
+    /// AE#1542: `load` returned at `.loading` for a paused mount, its recheck did nothing there, and the
+    /// receiver kept the raw AV1 until the host toggled its answer.
+    @Test("a load that ends before its session settles rechecks the receiver once it does")
+    @MainActor func owedRecheckRunsWhenTheSessionSettles() {
+        let engine = AetherEngine()
+        defer { engine.stop() }
+        var rechecks = 0
+        engine.airPlayRouteRecheckForTesting = { rechecks += 1 }
+        engine.state = .loading
+        engine.recheckAirPlayRouteAfterLoad()
+        #expect(rechecks == 0)
+        engine.state = .paused
+        #expect(rechecks == 1)
+        engine.state = .playing
+        #expect(rechecks == 1, "owed once")
+        // Autoplay: settled already at the end of the load.
+        engine.recheckAirPlayRouteAfterLoad()
+        #expect(rechecks == 2)
+        // A rebuild's own load ends while the rebuild is still marked as running.
+        engine.sessionPreservingReloadInFlight = true
+        engine.recheckAirPlayRouteAfterLoad()
+        #expect(rechecks == 2)
+        engine.sessionPreservingReloadInFlight = false
+        #expect(rechecks == 3)
+        // A load that failed or was stopped owes nothing to the next session.
+        engine.state = .loading
+        engine.recheckAirPlayRouteAfterLoad()
+        engine.stop()
+        engine.state = .playing
+        #expect(rechecks == 3)
+    }
+
     @Test("the host's 'show it on the TV' action is offered only where it moves the picture")
     func canMoveToReceiver() {
         #expect(AetherEngine.airPlayPictureCanMoveToReceiver(

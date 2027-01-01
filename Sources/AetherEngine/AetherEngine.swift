@@ -66,6 +66,7 @@ public final class AetherEngine: ObservableObject {
                 reconcileBitstreamRoute(reason: "owed when the load ended")
             }
             if upscaleNativeReturnOwed != nil { settleOwedUpscaleNativeReturn() }
+            settleOwedAirPlayRouteRecheck()
             if Self.backgroundPolicyIsOwedOnResume(
                 isBackgrounded: isBackgrounded, retainsPausedPipeline: retainsVideoPipelineWhenBackgrounded,
                 from: oldValue, to: state
@@ -153,7 +154,7 @@ public final class AetherEngine: ObservableObject {
         guard !loadedOptions.sequentialOrigin, isSourceSeekable != false else { return false }
         if videoRoute == .remoteBypass {
             guard let nativeHost else { return false }
-            return nativeHost.seekableEnd > nativeHost.seekableStart
+            return nativeHost.itemRangeAcceptsSeeks
         }
         return duration.isFinite && duration > 0 && isSourceSeekable == true
     }
@@ -878,6 +879,12 @@ public final class AetherEngine: ObservableObject {
     /// The receiver answer a session that only the upscaler put on the software path stands on. The upscaler
     /// refuses any AirPlay route, so it starts false; `recheckInterlaceRouteForAirPlayReceiver` moves it.
     var upscaleRouteReceiverAnswer = false
+
+    /// AE#1542: the load ended before its session settled, so its receiver recheck is still to come.
+    var airPlayRouteRecheckOwed = false
+    #if DEBUG
+    var airPlayRouteRecheckForTesting: (() -> Void)?
+    #endif
 
     /// #846: the load generation whose disabled stage still owes the return to the native path.
     /// #957: the picture processing owes it the same way (`nativeReturnOwedBy` names which).
@@ -5374,6 +5381,7 @@ public final class AetherEngine: ObservableObject {
     var sessionPreservingReloadInFlight = false {
         didSet {
             publishRateState()
+            settleOwedAirPlayRouteRecheck()
             // A rendering request that came during the rebuild. An audio switch had nobody to apply it, so
             // the end of PiP in that moment was lost.
             if oldValue, !sessionPreservingReloadInFlight, let pending = pendingNativeRenderingRequest {
@@ -8198,7 +8206,7 @@ public final class AetherEngine: ObservableObject {
                 // The receiver answer can change while a load runs (the host learns that this output
                 // is audio-only), and the recheck only acts on a settled session: ask again now, so a
                 // route decided for the old answer does not stand until the next route change.
-                recheckInterlaceRouteForAirPlayReceiver()
+                recheckAirPlayRouteAfterLoad()
                 startMemoryProbe()
                 startLiveTelemetrySampler()
                 armDisplayModeDiagnostic(gen: gen, backend: "software",
@@ -8381,7 +8389,7 @@ public final class AetherEngine: ObservableObject {
                 // The receiver answer can change while a load runs (the host learns that this output
                 // is audio-only), and the recheck only acts on a settled session: ask again now, so a
                 // route decided for the old answer does not stand until the next route change.
-                recheckInterlaceRouteForAirPlayReceiver()
+                recheckAirPlayRouteAfterLoad()
                 startMemoryProbe()
                 startLiveTelemetrySampler()
                 armDisplayModeDiagnostic(gen: gen, backend: "native",
@@ -10423,8 +10431,10 @@ public final class AetherEngine: ObservableObject {
                                            underlyingDomain: refusal.domain, underlyingCode: refusal.code))
             return
         }
-        handleRefusedAirPlayMaster("refused the master (code=\(refusal.code))", position: currentTime,
-                                   outLoud: true)
+        handleRefusedAirPlayMaster(
+            "refused the master (code=\(refusal.code))",
+            position: nativeHost?.positionAfterReceiverRefusal(currentTime: currentTime) ?? currentTime,
+            outLoud: true)
     }
 
     /// AE#1356: the receiver took neither playlist. Nothing would follow from here, so the host is told.
@@ -12065,6 +12075,7 @@ public final class AetherEngine: ObservableObject {
         lastInverseTelecine = false
         interlaceRouteReceiverAtLoad = nil
         transcodeRouteReceiverAtLoad = nil
+        airPlayRouteRecheckOwed = false
         sessionVideoTranscodeCodec = nil
         airPlayTranscodeRefusalAwaitsLoad = false
         airPlayTranscodeWatchdog?.cancel()

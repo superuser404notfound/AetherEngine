@@ -747,9 +747,21 @@ For DV streams the demuxer surfaces the source's `AVDOVIDecoderConfigurationReco
 | HEVC 8.2, AV1 10.2 | SDR Rec.709 | Plain base layer, no Dolby Vision |
 | AV1 10.0 | None | `dav1.10.<dvLevel>` |
 | AV1 10.1 / 10.4 | HDR10 / HLG | `av01` + `dav1.10` in `SUPPLEMENTAL-CODECS` |
+| Other HEVC with a compatible base layer | By its compatibility id | Plain `hvc1`, no Dolby Vision |
 | H.264 9 | SDR Rec.709 | Plain `avc1`, the Dolby Vision record stripped (Apple has no H.264 Dolby Vision decoder) |
 
-The AV1 rows apply on a display that takes Dolby Vision. Elsewhere AV1 plays as plain `av01` (see [AV1 Dolby Vision](#av1-dolby-vision)). HEVC Profile 8 with a compatibility id other than 1, 2 or 4 (8.6, for example) is served as 8.1. AV1 Profile 10 with an unknown id is served as 10.0. Any other profile in an HEVC or AV1 record (not 5, 7 or 8 for HEVC, not 10 for AV1) fails the native load with `HLSVideoEngineError.unsupportedDVProfile`.
+The AV1 rows apply on a display that takes Dolby Vision. Elsewhere AV1 plays as plain `av01` (see [AV1 Dolby Vision](#av1-dolby-vision)). HEVC Profile 8 with a compatibility id other than 1, 2 or 4 (8.6, for example) is served as 8.1. AV1 Profile 10 with an unknown id is served as 10.0. An AV1 record with any other profile fails the native load with `HLSVideoEngineError.unsupportedDVProfile`.
+
+**Other HEVC profiles.** No Apple decoder takes them, but their base layer can be ordinary HEVC. It plays when the record says that a base layer is present and what it is compatible with.
+
+| Compatibility id | Played as |
+| --- | --- |
+| 1 | HDR10 |
+| 2 | What the video stream itself declares, normally SDR |
+| 4 | HLG |
+| Anything else, or no base layer | Refused with `unsupportedDVProfile` |
+
+`sourceVideoFormat`, `videoFormat` and the display request all read that base layer and never Dolby Vision. `sourceDVProfile` still names the profile of the record. Where the stream declares another transfer than the record, the init segment's `colr` follows the record. Played so far is one file, Profile 2 with id 4, on an Apple TV 4K and a Mac (PR #1539).
 
 #### Profile 5
 
@@ -2414,7 +2426,7 @@ A swap replays the subtitle pick onto the new item, as the rebuild carried it ov
 
 This is the same rule the engine already applies locally: an HDR source on a panel that is not in HDR mode is served the media playlist. DrHurt described it in #86. Changing the manifest does not help either. Against a parked receiver, dropping the DV `SUPPLEMENTAL-CODECS`, clamping the declared `BANDWIDTH`, omitting `RESOLUTION` and declaring `HDCP-LEVEL=TYPE-1` each changed nothing. Declaring the range as SDR was already disproven in #98.
 
-**Catching the silent refusal.** An Apple TV refuses silently, so the engine catches it by watching progress. There is no `-11868` and no failed item. The rate flickers to `playing` for a single tick, so even `hasEverPlayed` latches. The picture never starts, while AVKit shows its "not playable on this display" sign.
+**Catching the silent refusal.** An Apple TV usually refuses silently, so the engine catches it by watching progress. There is no `-11868` and no failed item. The rate flickers to `playing` for a single tick, so even `hasEverPlayed` latches. The picture never starts, while AVKit shows its "not playable on this display" sign.
 
 - On a master handed to a receiver, the engine looks four times a second. The receiver counts as started once it fetches a segment or the clock moves 0.5 s.
 - It counts as refused when the player has sat paused against the viewer's play intent for 2.5 s with the receiver fetching nothing, or after 5 s in any case. A refusal drops the sender's player to paused within about 0.14 s. Either way the LAN media playlist goes in, which asks the least of a receiver (AE#1150).
@@ -2422,7 +2434,8 @@ This is the same rule the engine already applies locally: an HDR source on a pan
 - Only fetches from the receiver count: a peer that is neither loopback nor one of the device's own addresses. The sender's own player fetches from the same server over the LAN address, which used to read as the receiver starting.
 - That receiver is remembered by route UID for the rest of the process, so it goes straight to media from then on.
 - Some receivers refuse out loud. An LG OLED from 2024 fetches the master and fails the sender's item with `-11870` (`AVError.externalPlaybackNotSupportedForAsset`). The engine takes that as a refusal at once and hands over the media playlist, without a second master (AE#1356).
-- After such a refusal the media playlist is watched too. If the receiver fetches no segment and the clock stands still for 15 s, or it fails that item with `-11870`, the session ends with `errorInfo.kind == .airPlayReceiverRefused`. A pause or the background starts the 15 s again. A silent refusal gets no such verdict, since a slow source looks the same.
+- An Apple TV in SDR can also fail the sender's item with the display refusal `-11868` (seen on iOS and tvOS 27.3.1, AE#1541). While the receiver holds the master and the clock has not moved from where the item was mounted, the engine takes `-11868` and `-11848` as that receiver's refusal too. Whether that Apple TV then plays the media playlist has not been tested.
+- After a refusal that named itself the media playlist is watched too. If the receiver fetches no segment and the clock stands still for 15 s, or it fails that item with `-11870`, the session ends with `errorInfo.kind == .airPlayReceiverRefused`. A pause or the background starts the 15 s again. A silent refusal gets no such verdict, since a slow source looks the same.
 - A second master attempt, to exploit the output switch the first one triggers, was tried on device and only doubled the wait.
 
 **AirPlay to an LG TV does not work yet (AE#1356).** The reported 2024 OLED takes neither playlist, for HEVC Dolby Vision and for H.264 SDR, and why is not known. To help find out, the engine log marks every request a receiver makes with `receiver=<address>` and prints the headers of its first one.

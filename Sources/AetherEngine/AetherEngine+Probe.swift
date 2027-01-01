@@ -1135,11 +1135,22 @@ extension AetherEngine {
 
     nonisolated static func detectVideoFormat(stream: UnsafeMutablePointer<AVStream>) -> VideoFormat {
         let codecpar = stream.pointee.codecpar.pointee
+        // A profile without a route is played as its base layer and shown as that.
+        if let record = dvRecord(stream: stream),
+           let base = VideoRoutingPolicy.unroutedDolbyVisionBaseTransfer(
+               codecID: codecpar.codec_id, dvProfile: Int(record.dv_profile),
+               dvBlCompatID: Int(record.dv_bl_signal_compatibility_id),
+               baseLayerPresent: record.bl_present_flag == 1, declared: codecpar.color_trc) {
+            return videoFormat(transfer: base)
+        }
         // dvcC/dvvC side-data is the authoritative DV marker, independent of color_trc. Branching on color_trc first mis-classifies HLG-base P8.4 (reported as HLG) and unspecified-trc P5 (reported as SDR) -- both emit hvc1 instead of dvh1, so the panel never enters DV (DrHurt#4 2026-05-26: only P8.1 produced dolbyvision pre-fix).
         if Self.streamHasDV(stream: stream) {
             return .dolbyVision
         }
-        let transfer = codecpar.color_trc
+        return videoFormat(transfer: codecpar.color_trc)
+    }
+
+    private nonisolated static func videoFormat(transfer: AVColorTransferCharacteristic) -> VideoFormat {
         if transfer == AVCOL_TRC_SMPTE2084 { return .hdr10 }
         if transfer == AVCOL_TRC_ARIB_STD_B67 { return .hlg }
         return .sdr
