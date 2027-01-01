@@ -43,7 +43,8 @@ the public-API contract.
   the session is playing or paused.
 - **AV1 stays on the phone when the AirPlay receiver took no transcode (AE#1543, reported by @RootBloader).** The source kept the
   native route, so the TV got raw AV1 and showed nothing, and no signal said so. It moves to the software host now: picture here,
-  sound on the receiver, and `airPlayPictureStaysLocal` is true. The same when no hardware encoder takes the format.
+  sound on the receiver, and `airPlayPictureStaysLocal` is true. The same when no hardware encoder takes the format,
+  and for Dolby Vision 10.0. Live and forward-only AV1 still goes out as it is.
 - **A receiver reported during a seek is no longer forgotten (AE#1545, reported by @RootBloader).**
   `setAirPlayReceiverShowsVideo(true)` and a route change did nothing while a seek ran. The check now runs when the seek lands.
 - **An AirPlay receiver that takes the picture without AVPlayer reporting it gets an address it can reach (AE#1547, reported by

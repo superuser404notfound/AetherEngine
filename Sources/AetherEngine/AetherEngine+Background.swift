@@ -188,6 +188,8 @@ extension AetherEngine {
             Task { @MainActor in
                 self?.recomputeAirPlayPictureStaysLocal()
                 self?.recheckAirPlayRouteWhenSettled()
+                self?.watchForUnreportedReceiver()
+                self?.settleUnreportedReceiverLeaving()
             }
         }
         retainLifecycleObserver(routeObserver)

@@ -167,7 +167,8 @@ enum AirPlayTranscodeDecision: Equatable {
     /// Whether the receiver would get no picture from the source as the routing left it. That is every
     /// source on the software host, whose layer stays on the device, and AV1 on the native route: that
     /// route is chosen by what this device decodes, an Apple TV has no AV1 decoder (AE#1144), and
-    /// nothing reports what another receiver decodes, so AV1 is never handed over as it is.
+    /// nothing reports what another receiver decodes, so the receiver cannot be handed it. Where no transcode is
+    /// to be had, `keepsPictureOnDevice` says what happens.
     static func receiverNeedsTranscode(codecID: AVCodecID, routedSoftware: Bool) -> Bool {
         routedSoftware || codecID == AV_CODEC_ID_AV1
     }
@@ -175,10 +176,15 @@ enum AirPlayTranscodeDecision: Equatable {
     /// Whether a source on the native route goes to the software host because the transcode it needed is
     /// not to be had (AE#1543): the picture then stays on this device and the sound goes to the receiver,
     /// as for VP9, and `airPlayPictureStaysLocal` tells the host. On the native route the receiver would be
-    /// handed the AV1 as it is and show nothing, with nothing reporting it.
+    /// handed the AV1 as it is and show nothing, with nothing reporting it. Live and forward-only AV1 still
+    /// takes the native route.
     func keepsPictureOnDevice(codecID: AVCodecID) -> Bool {
         guard codecID == AV_CODEC_ID_AV1, case .notTaken(let reason) = self else { return false }
-        return reason == .receiverRefusedEveryCodec || reason == .noHardwareEncoder
+        switch reason {
+        // The software host shows AV1 10.0, whose RPU the engine puts on the frame; only the encoder cannot.
+        case .receiverRefusedEveryCodec, .noHardwareEncoder, .noDecodablePicture: return true
+        default: return false
+        }
     }
 
     /// The two answers about the software host the decision takes, with the upscaler left out while no
@@ -226,8 +232,8 @@ enum AirPlayTranscodeDecision: Equatable {
         case .notTaken(.preferenceOff), .notTaken(.receiverPlaysSource):
             return nil
         case .notTaken(let reason):
-            return "[AirPlay] transcode route not taken (\(reason.rawValue)); the source stays on the route "
-                + "the routing chose, and a receiver gets no picture of what that route cannot hand it"
+            return "[AirPlay] transcode route not taken (\(reason.rawValue)); "
+                + "a receiver gets no picture of what it cannot be handed"
         }
     }
 }

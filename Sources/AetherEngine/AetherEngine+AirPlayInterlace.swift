@@ -96,13 +96,19 @@ extension AetherEngine {
 
     nonisolated static let unreportedReceiverConfirmSeconds: Double = 1
 
-    func watchForUnreportedReceiver(host: NativeAVPlayerHost) {
+    /// Asked when the player's wait changes, the item becomes ready, the host reports the receiver or the
+    /// route moves: any of them can come last.
+    func watchForUnreportedReceiver() {
         #if os(iOS)
+        guard playbackBackend == .native, videoRoute == .loopback, let host = nativeHost else { return }
         let tookPicture: @MainActor (AetherEngine, NativeAVPlayerHost) -> Bool = { engine, host in
             AetherEngine.receiverTookPictureUnreported(
                 waitsForNoItem: host.avPlayer.reasonForWaitingToPlay == .noItemToPlay,
                 itemIsReady: host.avPlayer.currentItem?.status == .readyToPlay,
-                airPlayActive: engine.airPlayActive, videoReceiverHoldsRoute: engine.airPlayVideoReceiver)
+                airPlayActive: engine.airPlayActive,
+                videoReceiverHoldsRoute: AetherEngine.airPlayVideoReceiverHoldsRoute(
+                    wirelessAirPlayRoute: AetherEngine.isWirelessAirPlayRoute(),
+                    receiverShowsVideo: engine.airPlayReceiverShowsVideo))
         }
         guard tookPicture(self, host) else { return }
         let generation = loadGeneration
@@ -113,8 +119,19 @@ extension AetherEngine {
                   self.loadGeneration == generation, tookPicture(self, host) else { return }
             EngineLog.emit("[AirPlay] AE#1547 the player waits without an item while it has one: the receiver took "
                            + "the picture and external playback was not reported", category: .engine)
+            self.airPlayReceiverWasUnreported = true
             self.handleExternalPlaybackChange(active: true)
         }
+        #endif
+    }
+
+    /// The end of such a handover. The player never reported its start, so no edge reports its end either.
+    func settleUnreportedReceiverLeaving() {
+        #if os(iOS)
+        guard airPlayReceiverWasUnreported, !Self.isWirelessAirPlayRoute(),
+              nativeHost?.avPlayer.isExternalPlaybackActive != true else { return }
+        airPlayReceiverWasUnreported = false
+        handleExternalPlaybackChange(active: false)
         #endif
     }
 

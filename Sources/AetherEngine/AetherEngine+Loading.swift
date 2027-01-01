@@ -2024,6 +2024,10 @@ extension AetherEngine {
             storeIn: &nativeCancellables
         )
         wireFailureHold(host: host)
+        host.$isReady
+            .first { $0 }
+            .sink { [weak self] _ in self?.watchForUnreportedReceiver() }
+            .store(in: &nativeCancellables)
         host.$timeControlStatus
             .sink { [weak self, weak host] status in
                 guard let self = self else { return }
@@ -2108,7 +2112,7 @@ extension AetherEngine {
                 // A cleared reason arrives just ahead of the status that ends the wait; that edge settles it.
                 // A held failure reads as a rebuffer whatever the wait says (`failureHoldAbsorbs`).
                 guard let self, let host, reason != nil else { return }
-                self.watchForUnreportedReceiver(host: host)
+                self.watchForUnreportedReceiver()
                 guard !self.failureHoldsPlay else { return }
                 let startedPlaying = self.state == .playing || self.state == .paused
                 self.isBuffering = startedPlaying

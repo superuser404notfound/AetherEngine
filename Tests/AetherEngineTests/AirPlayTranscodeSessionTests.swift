@@ -461,7 +461,8 @@ struct AirPlayTranscodeDecisionTests {
         #expect(Decision.notTaken(.receiverRefusedEveryCodec).keepsPictureOnDevice(codecID: AV_CODEC_ID_AV1))
         #expect(Decision.notTaken(.noHardwareEncoder).keepsPictureOnDevice(codecID: AV_CODEC_ID_AV1))
         #expect(!Decision.taken(.hevc).keepsPictureOnDevice(codecID: AV_CODEC_ID_AV1))
-        #expect(!Decision.notTaken(.noDecodablePicture).keepsPictureOnDevice(codecID: AV_CODEC_ID_AV1))
+        #expect(Decision.notTaken(.noDecodablePicture).keepsPictureOnDevice(codecID: AV_CODEC_ID_AV1))
+        #expect(!Decision.notTaken(.live).keepsPictureOnDevice(codecID: AV_CODEC_ID_AV1))
         #expect(!Decision.notTaken(.receiverRefusedEveryCodec).keepsPictureOnDevice(codecID: AV_CODEC_ID_H264))
     }
 

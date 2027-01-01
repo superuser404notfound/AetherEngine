@@ -897,6 +897,9 @@ public final class AetherEngine: ObservableObject {
     var airPlayRouteRecheckOwed = false
     /// AE#1547: the wait before a receiver the player did not report is taken for real.
     var unreportedReceiverWatch: Task<Void, Never>?
+    /// AE#1547: `airPlayActive` came from that wait, not from the player. Kept through a teardown, because
+    /// the handover itself rebuilds the session.
+    var airPlayReceiverWasUnreported = false
     #if DEBUG
     var airPlayRouteRecheckForTesting: (() -> Void)?
     #endif
@@ -1161,6 +1164,7 @@ public final class AetherEngine: ObservableObject {
         EngineLog.emit("[AirPlay] host reports the receiver \(shows ? "shows" : "does not show") video: \(effect)",
             category: .engine)
         recheckAirPlayRouteWhenSettled()
+        watchForUnreportedReceiver()
         recomputeAirPlayRouteAwaitsLoad()
     }
 
@@ -7686,15 +7690,22 @@ public final class AetherEngine: ObservableObject {
                isTelevision: VideoRoutingPolicy.isTelevision),
            // The profile the RPU corrected, and none for a base layer on its own, as in the gate below.
            !VideoRoutingPolicy.hevcDolbyVisionHasIPTBase(
-               presentsDolbyVisionBaseLayer ? nil : (correctedDVProfile ?? Self.dvProfile(stream: vStream))),
-           // Only VideoToolbox decodes smaller. libavcodec would take the picture at its full size.
-           opensHardwareHEVC() {
-            useSoftwarePath = true
-            EngineLog.emit(
-                "[AetherEngine] \(codecpar.pointee.width)x\(codecpar.pointee.height) is larger than this platform's "
-                + "compositor holds at full size; routing to the software path, which decodes it smaller",
-                category: .engine
-            )
+               presentsDolbyVisionBaseLayer ? nil : (correctedDVProfile ?? Self.dvProfile(stream: vStream))) {
+            // AE#348: a panel that switches can refuse the probe's session, and the native route this would
+            // fall to is the one that ends the app. So the panel settles first, and no refusal from before counts.
+            if !panelRoutingSettled {
+                try await settlePanelRouting(ownsProbe: true)
+                if opensHardwareHEVCAnswer == false { opensHardwareHEVCAnswer = nil }
+            }
+            // Only VideoToolbox decodes smaller. libavcodec would take the picture at its full size.
+            if opensHardwareHEVC() {
+                useSoftwarePath = true
+                EngineLog.emit(
+                    "[AetherEngine] \(codecpar.pointee.width)x\(codecpar.pointee.height) is larger than this platform's "
+                    + "compositor holds at full size; routing to the software path, which decodes it smaller",
+                    category: .engine
+                )
+            }
         }
         // #2: an H.264 / HEVC format AVPlayer accepts at the HLS CODECS level but VideoToolbox can't
         // hardware-decode (H.264 High 4:2:2/4:4:4/High-10, HEVC Rext on Intel Macs / older Apple TV) reaches
@@ -10482,8 +10493,12 @@ public final class AetherEngine: ObservableObject {
     /// Where the fallback item starts, on the item's own axis. `currentTime` is the display's, which differs
     /// after a start that opened on a keyframe above its target (AE#1177).
     private func itemPositionAfterReceiverRefusal(host: NativeAVPlayerHost) -> Double {
-        let displayAhead = displaySeconds(forPlaylistSeconds: host.currentTime) - host.currentTime
-        return host.positionAfterReceiverRefusal(currentTime: currentTime - displayAhead)
+        host.positionAfterReceiverRefusal(currentTime: itemPlayhead(host: host))
+    }
+
+    /// `currentTime` on the item's own axis, for an item swap.
+    private func itemPlayhead(host: NativeAVPlayerHost) -> Double {
+        currentTime - (displaySeconds(forPlaylistSeconds: host.currentTime) - host.currentTime)
     }
 
     /// AE#1356: the receiver took neither playlist. Nothing would follow from here, so the host is told.
@@ -10674,7 +10689,7 @@ public final class AetherEngine: ObservableObject {
         }
         // Live: no position, as for any live rejoin (a playhead taken here would be on the outgoing
         // item's axis). On demand: the playhead, as the sequential hop always did.
-        let position: Double? = loadedOptions.isLive ? nil : currentTime
+        let position: Double? = loadedOptions.isLive ? nil : itemPlayhead(host: host)
         let served: (url: URL, subtitleRenditionsServed: Bool)
         if airPlayActive {
             // AE#1213: remembered on the way out, so the way back returns to the item the device played

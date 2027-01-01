@@ -295,7 +295,8 @@ struct SlowConnectionTests {
     func lateCrawlIsJudgedOnTime() async throws {
         // The first tick comes half a threshold after the byte. The next one has to come half a threshold
         // later, not a whole one: the player has nothing left by then.
-        // Twice the suite's threshold: a whole one late is 4 s late, so a slow runner has 1.4 s of room.
+        // Twice the suite's threshold: the late verdict would come at 8 s, the right one at 6 s, so a slow
+        // runner has 1.4 s of room.
         let stallTimeout = 2 * Self.stallTimeout
         let origin = try Self.origin { _ in
             usleep(useconds_t(stallTimeout * 0.5 * 1_000_000))
