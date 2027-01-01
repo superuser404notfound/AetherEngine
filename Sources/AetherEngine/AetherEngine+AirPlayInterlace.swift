@@ -71,6 +71,9 @@ extension AetherEngine {
     /// then, and runs once the session has settled (AE#1542). A seek the host made meanwhile lands first,
     /// since the reload would end it and could lose its target. A receiver the host reports, or a route that
     /// changes, during a seek is owed the same way (AE#1545).
+    ///
+    /// A load passes through `.paused` or `.playing` before it returns. A reload there would end the host's own
+    /// `load()` with a `CancellationError`, so the recheck waits for its exit (`endLoadInFlight`).
     func recheckAirPlayRouteWhenSettled() {
         airPlayRouteRecheckOwed = true
         settleOwedAirPlayRouteRecheck()
@@ -137,7 +140,7 @@ extension AetherEngine {
 
     private var sessionSettledForAirPlayRecheck: Bool {
         switch state {
-        case .playing, .paused: !sessionPreservingReloadInFlight
+        case .playing, .paused: !sessionPreservingReloadInFlight && !loadInFlight
         default: false
         }
     }

@@ -124,12 +124,29 @@ struct AirPlayReceiverRefusalTests {
     func watchWaitsForPlay() {
         func waits(_ master: Bool, playing: Bool, background: Bool = false) -> Bool {
             AirPlayPlaylistDecision.startWatchWaits(
-                servedMaster: master, intentIsPlaying: playing, backgrounded: background)
+                servedMaster: master, mayPlay: playing, backgrounded: background)
         }
         #expect(waits(true, playing: false) && waits(false, playing: false))
         #expect(!waits(true, playing: true) && !waits(false, playing: true))
         #expect(!waits(true, playing: true, background: true))
         #expect(waits(false, playing: true, background: true))
+    }
+
+    /// A call right after `play()` pauses the player and leaves the play intent up. Read as a refusal, it
+    /// kept the receiver off the HDR master for the rest of the process (AE#1541).
+    @Test("a call or Siri is a pause for the start watch, until somebody plays again")
+    @MainActor func systemStopHoldsTheWatch() {
+        let host = NativeAVPlayerHost()
+        func waits() -> Bool {
+            AirPlayPlaylistDecision.startWatchWaits(
+                servedMaster: true, mayPlay: host.playsAfterSwap, backgrounded: false)
+        }
+        host.play()
+        #expect(!waits())
+        host.noteSystemStop()
+        #expect(host.transportIntentIsPlaying && waits())
+        host.play()
+        #expect(!waits())
     }
 
     /// The fallback itself can be slow, so the media playlist gets longer than the master and a pause

@@ -37,10 +37,11 @@ the public-API contract.
 - **An Apple TV in SDR that refuses an HDR master over AirPlay gets the media playlist (AE#1541, reported by @RootBloader).** The
   sender's item failed with `-11868` after a flicker to playing. The engine waited for a recovery that never came, so the TV kept
   its spinner. With the master on the receiver and nothing played yet, `-11868` and `-11848` now count as its refusal. The watch
-  for a receiver that stays silent also ended before `play()` when the host loads paused. It waits for it now.
+  for a receiver that stays silent also ended before `play()` when the host loads paused. It waits for it now. A call or Siri right
+  after `play()` no longer counts as a refusal, there and on the transcode route. Confirmed on an Apple TV in SDR by @RootBloader.
 - **An AV1 file loaded paused with an Apple TV already on the route is transcoded for it (AE#1542, reported by @RootBloader).** The
   check at the end of `load` ran before a paused load had settled and did nothing, so the TV got raw AV1. It now runs again once
-  the session is playing or paused.
+  `load` has returned and the session is playing or paused.
 - **AV1 stays on the phone when the AirPlay receiver took no transcode (AE#1543, reported by @RootBloader).** The source kept the
   native route, so the TV got raw AV1 and showed nothing, and no signal said so. It moves to the software host now: picture here,
   sound on the receiver, and `airPlayPictureStaysLocal` is true. The same when no hardware encoder takes the format,

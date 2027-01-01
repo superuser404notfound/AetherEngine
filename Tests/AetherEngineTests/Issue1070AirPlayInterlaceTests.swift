@@ -173,6 +173,32 @@ struct Issue1070AirPlayInterlaceTests {
         #expect(rechecks == 4)
     }
 
+    /// The software route publishes `.paused` inside `load`. The reload started there superseded the load, so
+    /// the host's own `load()` threw `CancellationError` (AE#1542).
+    @Test("a receiver reported while a load runs is rechecked when the load returns")
+    @MainActor func owedRecheckWaitsForTheLoad() {
+        let engine = AetherEngine()
+        defer { engine.stop() }
+        var rechecks = 0
+        engine.airPlayRouteRecheckForTesting = { rechecks += 1 }
+        let generation = engine.loadGeneration
+        engine.beginLoadInFlight(generation)
+        engine.state = .loading
+        engine.recheckAirPlayRouteWhenSettled()
+        engine.state = .paused
+        #expect(rechecks == 0)
+        engine.endLoadInFlight(generation)
+        #expect(rechecks == 1)
+        // A load that returns while still loading is rechecked once its item is ready.
+        engine.beginLoadInFlight(generation)
+        engine.state = .loading
+        engine.recheckAirPlayRouteWhenSettled()
+        engine.endLoadInFlight(generation)
+        #expect(rechecks == 1)
+        engine.state = .paused
+        #expect(rechecks == 2)
+    }
+
     @Test("the host's 'show it on the TV' action is offered only where it moves the picture")
     func canMoveToReceiver() {
         #expect(AetherEngine.airPlayPictureCanMoveToReceiver(

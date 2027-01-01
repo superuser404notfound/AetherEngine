@@ -10347,7 +10347,7 @@ public final class AetherEngine: ObservableObject {
                 let seeked = seekGeneration != self.currentSeekGeneration
                 seekGeneration = self.currentSeekGeneration
                 if seeked || AirPlayPlaylistDecision.startWatchWaits(
-                    servedMaster: servedMaster, intentIsPlaying: host.transportIntentIsPlaying,
+                    servedMaster: servedMaster, mayPlay: host.playsAfterSwap,
                     backgrounded: self.isBackgrounded) {
                     armedAt = DispatchTime.now().uptimeNanoseconds
                     pausedSince = nil

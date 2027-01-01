@@ -575,7 +575,8 @@ final class NativeAVPlayerHost {
     /// Somebody pressed play since, the resume after a call included.
     func endSystemStop() { systemStopAt = nil }
 
-    /// Whether an item swapped in under the running session may start.
+    /// Whether an item swapped in under the running session may start. Also what the AirPlay start watches
+    /// ask, so a call is not read as the receiver refusing.
     var playsAfterSwap: Bool { playIntent && systemStopAt == nil }
 
     /// A player that runs a second later was not stopped, or somebody started it on AVPlayer itself.
