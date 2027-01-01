@@ -22,7 +22,7 @@ public enum EngineNetwork {
     /// `matchDomains` is fetched directly, and that includes one a redirect or a playlist names.
     ///
     /// **Read when a session is built.** A change applies from the next `load`: a reader that is
-    /// already open keeps the process-wide sessions it was opened with, and tasks in flight finish
+    /// already open keeps the list it was opened with, and tasks in flight finish
     /// where they started. Fetches that take a session per call (live subtitle renditions, sidecars,
     /// a carriage probe, a reconnect of the forward-only download or the held connection) read the
     /// list as it stands then. Every set rebuilds the process-wide sessions, so set it on a change,
