@@ -1181,7 +1181,7 @@ The engine publishes the system Now-Playing card and answers the remote commands
 
 ## Source connections
 
-`AVIOReader` (`Demuxer/`) reads the engine's HTTP sources. Seven mechanisms change how it treats an origin (the server a source comes from). The host contracts are in api.md.
+`AVIOReader` (`Demuxer/`) reads the engine's HTTP sources. These mechanisms change how it treats an origin (the server a source comes from). The host contracts are in api.md.
 
 - **One request budget per origin.** `OriginRequestBudget` counts requests, not TCP connections, across every path a reader fetches on: the pump's ranges, detour blocks (out-of-order reads, for example an index at the end of the file), size probes and the side readers.
 
@@ -1189,6 +1189,28 @@ The engine publishes the system Now-Playing card and answers the remote commands
 - **Held source connection** ([`heldSourceConnection`](api.md#heldsourceconnection), AE#377). The default reader ends its connection once its read-ahead window is full, and sends a new request every 8 to 16 MB the player consumes.
 
   Some origins punish repeated requests. Against those, `HeldSourceConnection` asks once and pulls over a `URLSessionStreamTask`, with the engine's own HTTP/1.1 framing. On the HLS VOD ingest the same option uses one persistent HTTP/1.1 connection per origin (see [HLS ingest](#hls-ingest-into-the-loopback)).
+- **Slow connections** (AE#1504). A connection can be far too slow for the film while the next one is fine. HTTP keep-alive would hand it from one range to the next, so the reader leaves it behind.
+
+  | While reads wait | What ends the connection | How often |
+  | --- | --- | --- |
+  | Any on-demand source | Less than 2 MiB in 20 s (about 0.8 Mbit/s), or less than the source's average bitrate if that is lower | Every time |
+  | The average bitrate is known | Less than that average over 20 s from its first byte, or over a range | Once per stall |
+
+  A stall starts when a read has to wait. It ends when the window holds a second of playback again (8 MB at most), or when a producer restart moves playback to another position. So a link that is simply slow pays for one extra connection per stall.
+
+  Within the same stall, a further connection is only left behind when it brings less than a quarter of the best rate since the last replacement. That is a second bad connection, not an uneven link.
+
+  A range is measured without its first second, in which a distant connection is still getting up to speed, and only when at least another second follows.
+
+  The next request runs on a new `URLSession`, because `URLSession.flush` does not force a new connection ([measured](measurements.md#what-replaces-a-slow-source-connection)). Only the playback reader is measured against the average, and not in these cases:
+
+  - On a held connection, whose origin may refuse the next request.
+  - While the origin is refusing requests (429, 503).
+  - At the end of a range, on an origin known to take one request at a time.
+
+  A connection that brings nothing at all for 20 s is ended too, and the next request then also runs on a new session. Over HTTP/2 it would otherwise go out on the same dead connection. A live source, an origin that is refusing requests and one that takes one request at a time stay on their session.
+
+  A live source arrives at its own bitrate, so neither rule in the table applies to it. A Matroska file whose declared duration may be its end timestamp (AE#1236) counts as one with an unknown average.
 - **Sequential origins** ([`sequentialOrigin`](api.md#sequentialorigin), AE#693, AE#958). An origin that ignores `Range`, or answers ranges it does not honour, is read as one long unranged GET. The session plays front to back, and seeks land only inside the resident span that reaches the producer's frontier.
 - **An archive that starts mid-GOP** (AE#958). When the probe found no H.264 SPS/PPS (the parameter sets a decoder needs first), the session starts at the first keyframe that carries them, on demand as on live. Without them in the init segment, AVPlayer refuses the item with `-19601`.
 

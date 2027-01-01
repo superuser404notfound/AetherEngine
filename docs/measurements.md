@@ -2092,6 +2092,36 @@ Two more readings from the same listener, taken on 2026-12-04 before the request
 - A stream task (`streamTask(withHostName:port:)`, a hand-written HTTP/1.1 exchange) arrives as the same `CONNECT`, so `HeldSourceConnection` and `PersistentHTTP1Transport` need no case of their own.
 - With the proxy's port closed and `allowFailover` left at its default (false), the request fails with `NSURLErrorCannotConnectToHost` and nothing reaches the origin.
 
+### What replaces a slow source connection
+
+Measured 2026-12-31 on macOS 27.3.1 for AE#1504. It decided that the reader moves to a new `URLSession` to get off a slow connection; the current rule is [Source connections](architecture-native.md#source-connections).
+
+**`URLSession.flush` keeps the connection.** Its documentation says later requests use a new one. Two requests one after the other, a `flush` that was waited for, then a third request, with the local port read from the task metrics:
+
+| Protocol | Third request |
+| --- | --- |
+| HTTP/1.1, loopback server | Same connection, 3 of 3 runs |
+| HTTP/2, public server | Same connection, 3 of 3 runs |
+
+**Playback with one slow connection.** `aetherctl play` (debug build) on a 130 s 1080p HEVC MP4 at 72.7 Mbit/s without audio, 90 s per run, one run per cell. A loopback HTTP/1.1 server with keep-alive gives every connection 18 MB/s. The connection that carries the first 32 MB range after 15 s is slow from then on.
+
+| Slow connection | Before | With the rule |
+| --- | --- | --- |
+| 0.24 MB/s, as in the report | Stalled after 31 s, for the rest of the run | Ended after 20.1 s at 1.9 Mbit/s. Stalled after 31 s, playing again about 4 s later |
+| 4 MB/s, a range every 8.4 s | Four stalls, every range on the same connection | No stall. Left behind after one range |
+
+The first row still stalls because this clip had 16 s in hand and the verdict takes 20 s.
+
+**Playback on a link that is simply slow.** Same clip and server, but every range from 268 MB on arrives at 4 MB/s, whichever connection carries it. A replacement cannot help here. One run each:
+
+| | Before | With the rule |
+| --- | --- | --- |
+| Stalls in 90 s | 4 | 4 |
+| Film position after 90 s | 60.87 s | 60.87 s |
+| Connections opened | 2 | 3 |
+
+Loopback has no round trip and no TLS, so the one extra connection costs nothing in this table. On a distant server it costs a handshake and the time to reach full speed, which is why a stall gets one. Playback over HTTP/2 was not measured.
+
 ### API history notes
 
 Short notes on how an API behaved before its current rule. Each note starts with the API it belongs to; the current rule is that API's section in [api.md](api.md).

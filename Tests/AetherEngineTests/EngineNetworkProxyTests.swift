@@ -141,6 +141,29 @@ struct EngineNetworkProxyTests {
         #expect(again.session.configuration.proxyConfigurations.isEmpty)
     }
 
+    @Test("AE#1504: a renewed lease is a new session on the old route, and later readers get it too")
+    func renewedLeaseKeepsTheRoute() async throws {
+        let shared = EngineNetwork.SharedSession {
+            URLSession(configuration: EngineNetwork.configure(.ephemeral))
+        }
+        try await Self.withProxies([Self.socks(port: 1080)]) {
+            let old = shared.lease()
+            let renewed = shared.renew(old)
+            #expect(renewed.session !== old.session)
+            #expect(renewed.session.configuration.proxyConfigurations.count == 1)
+            #expect(shared.lease() === renewed, "a reopen would pick the slow connection out of the old pool")
+            old.session.dataTask(with: try #require(URL(string: "http://127.0.0.1:9/"))).cancel()
+
+            // A reader still on the old session renews for itself and leaves the shared one alone.
+            let again = shared.renew(old)
+            #expect(again !== renewed)
+            #expect(shared.lease() === renewed)
+        }
+        // The film that is playing keeps its route when the list changes; the next load does not.
+        let direct = shared.lease()
+        #expect(direct.session.configuration.proxyConfigurations.isEmpty)
+    }
+
     // MARK: - The network service type (AE#1352)
 
     private static func withServiceType<T>(_ type: NSURLRequest.NetworkServiceType,

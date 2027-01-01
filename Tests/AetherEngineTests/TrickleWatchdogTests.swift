@@ -36,6 +36,8 @@ struct TrickleWatchdogTests {
         /// `bytes` at loopback speed, then nothing until an override replaces this pace. Nothing
         /// waits in the socket buffers, so what follows the hold arrives at the override's pace.
         case holdAfter(bytes: Int)
+        /// One write, silence for `holdUs`, then the drip: a connection that takes a while to get going.
+        case dripAfterHold(holdUs: useconds_t, bytes: Int, everyUs: useconds_t)
     }
 
     /// Loopback 206 origin with a per-request pace. Keep-alive, Range-aware, no other features.
@@ -43,11 +45,12 @@ struct TrickleWatchdogTests {
         let port: UInt16
         private let listener: LoopbackListener
         private let totalSize: Int64
-        private let pace: @Sendable (_ start: Int64, _ attemptAtStart: Int) -> Pace
+        private let pace: @Sendable (_ start: Int64, _ attemptAtStart: Int, _ connection: Int) -> Pace
         private let lock = NSLock()
         private var _stopped = false
         private var _fds: [Int32] = []
-        private var _requests: [(start: Int64, at: Date)] = []
+        private var _accepted = 0
+        private var _requests: [(start: Int64, at: Date, connection: Int)] = []
         private var _paceOverride: Pace?
 
         /// Re-paces every body from its next write on, including one already in progress.
@@ -59,7 +62,14 @@ struct TrickleWatchdogTests {
             return _paceOverride
         }
 
-        init?(totalSize: Int64, pace: @escaping @Sendable (_ start: Int64, _ attemptAtStart: Int) -> Pace) {
+        convenience init?(totalSize: Int64,
+                          pace: @escaping @Sendable (_ start: Int64, _ attemptAtStart: Int) -> Pace) {
+            self.init(totalSize: totalSize, connectionPace: { start, attempt, _ in pace(start, attempt) })
+        }
+
+        /// `connection` counts accepted connections from 1, for an origin whose connections differ.
+        init?(totalSize: Int64, connectionPace pace: @escaping @Sendable (_ start: Int64, _ attemptAtStart: Int,
+                                                                          _ connection: Int) -> Pace) {
             guard let listener = LoopbackListener() else { return nil }
             self.listener = listener
             self.port = listener.port
@@ -68,7 +78,7 @@ struct TrickleWatchdogTests {
             listener.start { [self] fd in admit(fd) }
         }
 
-        var requests: [(start: Int64, at: Date)] {
+        var requests: [(start: Int64, at: Date, connection: Int)] {
             lock.lock(); defer { lock.unlock() }
             return _requests
         }
@@ -97,9 +107,11 @@ struct TrickleWatchdogTests {
                 return false
             }
             _fds.append(fd)
+            _accepted += 1
+            let connection = _accepted
             lock.unlock()
             Thread.detachNewThread { [self] in
-                while !stopped, serveOne(fd) {}
+                while !stopped, serveOne(fd, connection: connection) {}
                 lock.lock()
                 _fds.removeAll { $0 == fd }
                 close(fd)
@@ -108,7 +120,7 @@ struct TrickleWatchdogTests {
             return true
         }
 
-        private func serveOne(_ fd: Int32) -> Bool {
+        private func serveOne(_ fd: Int32, connection: Int) -> Bool {
             var buf = [UInt8](repeating: 0, count: 16 * 1024)
             var collected = Data()
             while collected.range(of: Data("\r\n\r\n".utf8)) == nil {
@@ -135,7 +147,7 @@ struct TrickleWatchdogTests {
             }
             lock.lock()
             let attempt = _requests.filter { $0.start == start }.count + 1
-            _requests.append((start, Date()))
+            _requests.append((start, Date(), connection))
             lock.unlock()
 
             let length = last - start + 1
@@ -146,7 +158,7 @@ struct TrickleWatchdogTests {
                 + "Connection: keep-alive\r\n\r\n"
             guard writeAll(fd, Array(header.utf8)) else { return false }
 
-            let requested = pace(start, attempt)
+            var requested = pace(start, attempt, connection)
             let body = [UInt8](repeating: 0x55, count: 256 * 1024)
             var sent: Int64 = 0
             // The drip's schedule: when its first write went out, and how many have since.
@@ -161,6 +173,12 @@ struct TrickleWatchdogTests {
                 switch current {
                 case .fast:
                     piece = 256 * 1024
+                case .dripAfterHold(let holdUs, let bytes, let everyUs):
+                    guard writeAll(fd, Array(body[0..<bytes])) else { return false }
+                    sent += Int64(bytes)
+                    usleep(holdUs)
+                    requested = .drip(bytes: bytes, everyUs: everyUs)
+                    continue
                 case .drip(let bytes, let everyUs):
                     piece = min(bytes, body.count)
                     dripping = true
