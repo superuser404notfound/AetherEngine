@@ -29,6 +29,10 @@ the public-API contract.
   profile 2, compatibility 4) was refused with `unsupportedDVProfile`, although its base layer is ordinary HEVC. When the record
   says that a base layer is present and compatible (1 HDR10, 2 SDR, 4 HLG), it now plays as plain `hvc1` in that range, as
   profile 8.2 does. A profile without a compatible base layer is still refused.
+- **A seek to the start lands after a playlist has ended under the player.** When an `EVENT` playlist gains its `EXT-X-ENDLIST`
+  during playback, AVPlayer can be left with a seekable range collapsed onto the end, and it then refuses every seek to exactly
+  zero while later positions still land. The title played on to its end and stood there. Such a refusal is now asked again once,
+  at 0.05 s.
 
 - **The first 1080i picture no longer waits for the GPU deinterlacer to compile (AE#1493, found by @classicjazz).** Since 8.0.0
   the warm-up ran on a small picture, which leaves out `strict_still` and its Metal pipelines. The first 1080i graph then made
