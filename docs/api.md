@@ -3444,7 +3444,7 @@ The new session takes the kept segments below the first one missing at or after 
 
 ## Optional components
 
-Six parts of the engine are compiled only with their package trait, all off by default ([Installation › Optional components](installation.md#optional-components)). The options that ask for them stay in the API and do nothing without the trait. So a host compiles the same either way, and asks at run time whether a setting would do anything:
+Six parts of the engine are compiled only with their package trait. Five are off by default, `DolbyVisionStillReshaping` is on ([Installation › Optional components](installation.md#optional-components)). The options that ask for them stay in the API and do nothing without the trait. So a host compiles the same either way, and asks at run time whether a setting would do anything:
 
 | Symbol | Notes |
 | --- | --- |
@@ -3458,7 +3458,7 @@ Six parts of the engine are compiled only with their package trait, all off by d
 - It pauses on its own on a tvOS HDR10 panel without Dolby Vision.
 - See [dolby-vision-fel.md §7](dolby-vision-fel.md#7-curve-fold-on-the-native-route).
 
-**Without `DolbyVisionStillReshaping`**, a Profile 5 / 20 / 10.0 source yields no still instead of a wrong one. Its planes are IPT, which the standard path would read as YCbCr:
+**Without `DolbyVisionStillReshaping`** (on by default, off when a host lists traits without it), a Profile 5 / 20 / 10.0 source yields no still instead of a wrong one. Its planes are IPT, which the standard path would read as YCbCr:
 
 - `scrubThumbnail`, `scrubPreviewFrame` and the extractor's stills return nil
 - `supportsCacheBackedStills` is false

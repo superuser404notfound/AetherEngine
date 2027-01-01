@@ -19,18 +19,19 @@
 
 ## Building with optional components
 
-`aetherctl` builds with the package's traits. The optional components ([Installation › Optional components](installation.md#optional-components)) are in it only when you build it with them:
+`aetherctl` builds with the package's traits. A plain `swift run aetherctl` has the default one, `DolbyVisionStillReshaping`. The other optional components ([Installation › Optional components](installation.md#optional-components)) are in it only when you build it with them, and a `--traits` list replaces the default:
 
 ```bash
 swift run --traits TrueHDObjectAudio,DTSXObjectAudio,DualLayerDolbyVision,DolbyVisionStillReshaping aetherctl …
 swift run --enable-all-traits aetherctl …     # every trait, DolbyVisionFelCurves included
+swift run --disable-default-traits aetherctl …  # none, for the default scrubpreview mode
 ```
 
 | Trait | Needed for |
 |---|---|
 | `TrueHDObjectAudio`, `DTSXObjectAudio` | `--atmos-bed` |
 | `DualLayerDolbyVision` | `play --fel`, `--cycle-el`, `--dv-pin`, `feltest`, `elsurvey`, `elframe`, `dmpass` |
-| `DolbyVisionStillReshaping` | Profile 5 / 10.0 stills in `extract` and `play --host-calls` (without it those stills print as nil). Leave it out for the default `scrubpreview` mode, which fails with it. `--enable-all-traits` turns it on too. |
+| `DolbyVisionStillReshaping` | Profile 5 / 10.0 stills in `extract` and `play --host-calls` (without it those stills print as nil). On by default. The default `scrubpreview` mode fails with it, so build that one with `--disable-default-traits`. |
 | `DolbyVisionFelCurves` | `felcurves`; `felcheck` with `DualLayerDolbyVision` as well |
 
 Some drills (`bgaudio`, `play --host-calls stallclock`, `play --dv-pin`) use DEBUG-only engine hooks. Build a debug binary for them with `swift build --product aetherctl`.
@@ -1491,7 +1492,7 @@ leaks --atExit -- .build/debug/aetherctl extract --loops 8 <url>   # leak sweep
 
 Tests scrub previews. By default it covers Dolby Vision Profile 5 / 10.0 sources, whose previews the compositor draws in a view. With `--stills` it covers any source.
 
-The default mode needs a build WITHOUT the `DolbyVisionStillReshaping` trait. With the trait such a source serves reshaped stills instead of drawing in a view, so the default mode fails with exit 1; use `--stills` there.
+The default mode needs a build WITHOUT the `DolbyVisionStillReshaping` trait, which is on by default: `swift run --disable-default-traits aetherctl scrubpreview …`. With the trait such a source serves reshaped stills instead of drawing in a view, so the default mode fails with exit 1; use `--stills` there.
 
 **Usage:** `aetherctl scrubpreview [--warm S] [--at s1,s2,...] [--keep DIR] [--throttle-kbps N] [--stills [--max-concurrent-requests N] [--forward-buffer-segments N] [--inverse-telecine auto|off|force]] <url>`
 

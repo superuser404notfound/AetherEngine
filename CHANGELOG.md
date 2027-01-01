@@ -10,7 +10,16 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Changed
+
+- **The `DolbyVisionStillReshaping` trait is on by default.** A host that lists no traits now gets scrub thumbnails,
+  I-frame stills and HDR captures of Dolby Vision Profile 5 and AV1 Profile 10.0 titles. Without it such a title simply
+  showed no preview. The other five traits stay off.
+  - A list of traits replaces the default, so `traits: ["TrueHDObjectAudio"]` still builds without the stills. Name
+    `DolbyVisionStillReshaping` too, or add `.defaults`.
+  - `traits: []` leaves it out. The component may need a third-party patent licence, like the other Dolby and DTS ones.
+  - With it on, `scrubPreviewDrawsInView` is false for these titles and `scrubThumbnail` answers instead.
+  - See [Installation › Optional components](docs/installation.md#optional-components).
 
 ## [8.1.0] - 2027-01-01
 

@@ -49,7 +49,7 @@ What CI runs:
 | `xcode26-compat.yml` | Weekly (best effort), and before each release | Builds the package with Xcode 26.3 (Swift 6.2), for tvOS in Debug and for iOS in Release. A break there is known before a release ships, but it does not block one. |
 | `floor-smoke.yml` | Weekly (best effort), and before each release | Plays a VP9 and an H.264 clip on the iOS 17.5 and tvOS 17.5 Simulators ([Probes/FloorSmoke](../Probes/FloorSmoke/README.md)), so the code paths below 18 run somewhere. |
 
-A pull request runs a shorter `ci.yml`: the tests with every optional component, the integration tests, the tvOS Simulator build, and the doc links. The tests without the optional components and the iOS Simulator build run after the merge, on `main`. Two kinds of code are therefore worth a local build before you open the PR. For `#if os(iOS)`, build the `AetherEngineTests` scheme for an iOS Simulator. For `#if !SomeTrait`, or code that uses something declared only inside `#if SomeTrait`, run `swift build --build-tests`.
+A pull request runs a shorter `ci.yml`: the tests with every optional component, the integration tests, the tvOS Simulator build, and the doc links. The tests without the optional components and the iOS Simulator build run after the merge, on `main`. Two kinds of code are therefore worth a local build before you open the PR. For `#if os(iOS)`, build the `AetherEngineTests` scheme for an iOS Simulator. For `#if !SomeTrait`, or code that uses something declared only inside `#if SomeTrait`, run `swift build --build-tests --disable-default-traits`.
 
 A change that touches only documentation (`docs/`, any `.md` file, `LICENSE`) skips most of `ci.yml`. It runs the doc link check and the three test suites that read the docs (version pins, documented constants, the API tour, the `aetherctl` flags), not the full suite or the Simulator builds. `Scripts/ci-change-scope.sh` decides; a manual run and anything it cannot diff count as a code change.
 
@@ -77,14 +77,14 @@ The macOS registration path is unchanged.
 
 ## Optional components
 
-Six components are only compiled when a host asks for them. Each sits behind a package trait (a SwiftPM build switch set on the package dependency) that is **off by default**.
+Six components are optional. Each sits behind a package trait, a SwiftPM build switch set on the package dependency. Five are **off by default**. `DolbyVisionStillReshaping` is **on by default**, because without it a Dolby Vision Profile 5 title shows no scrub preview and that looks like a bug.
 
 | Trait | Compiles and links | Without it |
 | --- | --- | --- |
 | `TrueHDObjectAudio` | [LibTrueHD](https://github.com/superuser404notfound/LibTrueHD) and the bed regression | TrueHD Atmos keeps the channel bridge whatever `objectAudioRendering` asks |
 | `DTSXObjectAudio` | the DTS:X decoder (FFmpeg's `dca` with FFmpegBuild's height patch, no extra library) and the bed regression that builds the layout from its 7.1 bed | DTS:X keeps the channel bridge whatever `objectAudioRendering` asks |
 | `DualLayerDolbyVision` | the Profile 7 FEL dual-layer composer (`DualLayerVideoDecoder`, its Metal composer and the per-frame display metadata); not recommended for distributed apps, see below | a Profile 7 source keeps the native route whatever `preferDualLayerDolbyVision` asks |
-| `DolbyVisionStillReshaping` | the reshaping that turns a Dolby Vision Profile 5 / AV1 Profile 10.0 frame into a still | such a source has no scrub stills or I-frame stills (`supportsCacheBackedStills` is false), and a held picture comes through the compositor instead of a reshaped still; playback is unaffected |
+| `DolbyVisionStillReshaping` (on by default) | the reshaping that turns a Dolby Vision Profile 5 / AV1 Profile 10.0 frame into a still | such a source has no scrub stills or I-frame stills (`supportsCacheBackedStills` is false), and a held picture comes through the compositor instead of a reshaped still; playback is unaffected |
 | `DolbyVisionFelCurves` | the fold of a Profile 7 FEL enhancement layer into the Profile 8.1 RPU on the native route (the stream's mapping kept, the luma residual added to its luma curve per scene) ([Dolby Vision FEL › Curve fold](dolby-vision-fel.md#7-curve-fold-on-the-native-route)) | the native route's Profile 8.1 conversion drops the enhancement layer |
 | `BitstreamMediaClock` | the code that sets Remote IO's undocumented clock property (2024) for `audioBitstreamMediaClock` on tvOS. **Not for an App Store build**, because Apple allows public APIs only ([Bitstream passthrough](formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental)) | TrueHD decodes instead of going to the receiver, and DTS-HD goes in stereo |
 
@@ -115,7 +115,7 @@ To hide a setting your build cannot honour, ask `AetherEngine.OptionalComponent`
 
 How each works and how close the fold gets to the composed picture: [Dolby Vision FEL › In one minute](dolby-vision-fel.md#in-one-minute) and [Curve fold](dolby-vision-fel.md#7-curve-fold-on-the-native-route).
 
-### Turning traits on
+### Turning traits on or off
 
 List the traits on the package dependency:
 
@@ -124,6 +124,8 @@ List the traits on the package dependency:
          traits: ["TrueHDObjectAudio", "DTSXObjectAudio", "DolbyVisionFelCurves", "DolbyVisionStillReshaping"])
 ```
 
+**Your list replaces the default.** With `traits: ["TrueHDObjectAudio"]` the Dolby Vision stills are off. Name `DolbyVisionStillReshaping` as well, or add `.defaults`. An empty list (`traits: []`) builds the engine without any optional component. With no `traits:` at all you get the default, the stills alone.
+
 **Xcode project.** Set a remote package's traits in the package dependency editor (Project › Package Dependencies). Xcode stores them in the `.pbxproj`.
 
 **XcodeGen** cannot express traits yet (2.45.4 silently drops a `traits:` key on a package). Two workarounds:
@@ -131,7 +133,7 @@ List the traits on the package dependency:
 1. Patch the generated `.pbxproj` after each generate: a `traits = ( TrueHDObjectAudio, DTSXObjectAudio, );` list in the package's `XCRemoteSwiftPackageReference`, which Xcode 27 builds with.
 2. Depend on a small local package that depends on AetherEngine with the traits set and re-exports it (`@_exported import AetherEngine`). [Probes/AllTraits](../Probes/AllTraits/Package.swift) is such a package with every trait on, and `Probes/DolbyVisionPulse/Device/PulseEngine` one with `DualLayerDolbyVision` alone.
 
-**Building the engine itself** with traits: `swift build --traits TrueHDObjectAudio,DTSXObjectAudio,DualLayerDolbyVision,DolbyVisionFelCurves,DolbyVisionStillReshaping,BitstreamMediaClock` (or `--enable-all-traits`). CI builds and tests the all-traits configuration on every code change and the default one on `main`, and nightly builds the all-traits engine for tvOS and iOS through `Probes/AllTraits`.
+**Building the engine itself** with traits: `swift build --traits TrueHDObjectAudio,DTSXObjectAudio,DualLayerDolbyVision,DolbyVisionFelCurves,DolbyVisionStillReshaping,BitstreamMediaClock` (or `--enable-all-traits`). `--traits` replaces the default here too, and `--disable-default-traits` builds without any component. CI tests the all-traits configuration on every code change and the one without traits on `main`. The simulator builds use the default. Nightly CI builds the all-traits engine for tvOS and iOS through `Probes/AllTraits`.
 
 ## The FFmpeg package
 

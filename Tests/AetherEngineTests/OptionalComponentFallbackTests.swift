@@ -6,7 +6,7 @@ import AetherLibavutil
 @testable import AetherEngine
 
 /// The object renderer, the dual-layer composer and the Dolby Vision still reshaping are compiled only
-/// with their package traits, all off by default. A build without one still accepts the option that asks
+/// with their package traits, and only the still reshaping is on by default. A build without one still accepts the option that asks
 /// for it, and the option changes nothing: object audio keeps the channel bridge, a Profile 7 source keeps
 /// the native route, a Profile 5 source yields no still. The track pick is pinned the same way in
 /// `AudioLanguageSelectionTests.withoutTraitNothingIsPreferred`.

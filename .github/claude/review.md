@@ -80,9 +80,9 @@ say so and leave the call to the maintainer.
   loses the viewer's position.
 - **Protocol readers for one consumer's backend** (NNTP/Usenet, AE#791): `IOReader` is public, such a
   reader lives in the app; engine gaps found while building one are welcome.
-- **Turning on a patent-sensitive optional component by default** (`TrueHDObjectAudio`,
-  `DTSXObjectAudio`, `DualLayerDolbyVision`, `DolbyVisionStillReshaping`): they are off by default on
-  purpose and integrators opt in.
+- **Turning on a further patent-sensitive optional component by default** (`TrueHDObjectAudio`,
+  `DTSXObjectAudio`, `DualLayerDolbyVision`, `DolbyVisionFelCurves`): they are off by default on purpose
+  and integrators opt in. `DolbyVisionStillReshaping` is on by default since 2027-01-01, also on purpose.
 - "What the engine does not do" (`docs/features.md`): no UI, no analytics, no playlist management, no subtitle drawing, no
   third-party networking.
 

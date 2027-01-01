@@ -112,14 +112,14 @@ iOS 17.4, tvOS 17.4, macOS 14.4, visionOS 1 and Mac Catalyst, built with Xcode 2
 
 ## Optional components
 
-Six components are only built when you turn on their package trait (a build switch you set on the package dependency):
+Six components sit behind a package trait (a build switch you set on the package dependency). Only the Dolby Vision stills are on by default:
 
 - height channels from TrueHD (`TrueHDObjectAudio`) and DTS:X (`DTSXObjectAudio`)
 - the Dolby Vision FEL curve fold (`DolbyVisionFelCurves`) and the FEL dual-layer composer (`DualLayerDolbyVision`), two ways to play Profile 7 Blu-ray sources
-- Dolby Vision stills (`DolbyVisionStillReshaping`)
+- stills of Dolby Vision Profile 5 and AV1 Profile 10.0, such as scrub previews (`DolbyVisionStillReshaping`), on by default
 - the undocumented tvOS clock property that TrueHD bitstream output needs (`BitstreamMediaClock`), not for App Store builds
 
-The Dolby and DTS ones may need third-party patent licences. How to turn them on and which FEL option to choose: [Installation › Optional components](docs/installation.md#optional-components).
+The Dolby and DTS ones may need third-party patent licences. How to turn them on or off and which FEL option to choose: [Installation › Optional components](docs/installation.md#optional-components).
 
 ## How it compares
 

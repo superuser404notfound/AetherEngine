@@ -2,8 +2,8 @@ import Foundation
 
 extension AetherEngine {
 
-    /// The parts of the engine that are compiled only when a host enables their package trait, all off
-    /// by default (README, "Optional components"). Without its trait a component is not in the binary
+    /// The parts of the engine that are compiled only with their package trait, all off by default except
+    /// `dolbyVisionStillReshaping` (README, "Optional components"). Without its trait a component is not in the binary
     /// and the option that asks for it changes nothing, so a host reads `isBuiltIn` to hide a setting
     /// that would do nothing in its build.
     public enum OptionalComponent: String, CaseIterable, Sendable {
@@ -15,7 +15,7 @@ extension AetherEngine {
         /// (trait `DualLayerDolbyVision`).
         case dualLayerDolbyVision = "DualLayerDolbyVision"
         /// Stills (scrub thumbnails, I-frame stills, held pictures) of Dolby Vision Profile 5 / 10.0
-        /// sources, which have no base layer to show (trait `DolbyVisionStillReshaping`).
+        /// sources, which have no base layer to show (trait `DolbyVisionStillReshaping`, on by default).
         case dolbyVisionStillReshaping = "DolbyVisionStillReshaping"
         /// A Profile 7 FEL source's enhancement layer folded into the Profile 8.1 RPU on the native route: the
         /// stream's mapping kept, its luma curve lifted by the scene's residual (trait `DolbyVisionFelCurves`).

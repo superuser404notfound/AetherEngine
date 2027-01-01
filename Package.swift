@@ -25,13 +25,14 @@ let package = Package(
         // platforms. The target is preserved below so `swift build` on
         // macOS still produces the CLI for upstream development.
     ],
-    // Six optional components, all off by default. A host that wants one enables its trait
+    // Six optional components, all off by default except the Dolby Vision stills: without those a
+    // Profile 5 title shows no scrub preview, which reads as a bug. A host that wants one enables its trait
     // (`.package(url:..., traits: [...])`, or the package's traits in Xcode); without it the code is not
     // compiled and the library behind it is not linked. These components may be subject to third-party
     // patent licensing; an integrator that enables one is responsible for its own licensing. Off, the
     // matching LoadOptions are accepted and change nothing: object audio keeps the channel bridge, a
     // Profile 7 source keeps the native route, and a Dolby Vision Profile 5 / 10.0 source yields no
-    // scrub still or held picture. LibDovi, FFmpeg and everything else are unaffected.
+    // scrub still. A host that lists traits replaces the default, so it names the stills too if it wants them. LibDovi, FFmpeg and everything else are unaffected.
     traits: [
         .trait(
             name: "TrueHDObjectAudio",
@@ -57,7 +58,7 @@ let package = Package(
             name: "BitstreamMediaClock",
             description: "Compile Remote IO's undocumented clock property for audioBitstreamMediaClock (tvOS), which TrueHD bitstream output needs. Not a public API, so not for an App Store build."
         ),
-        .default(enabledTraits: []),
+        .default(enabledTraits: ["DolbyVisionStillReshaping"]),
     ],
     dependencies: [
         // Trimmed FFmpeg build (avcodec, avformat, avutil, swresample, swscale, avfilter).

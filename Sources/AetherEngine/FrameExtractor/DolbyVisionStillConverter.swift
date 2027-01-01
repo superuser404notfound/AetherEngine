@@ -1,4 +1,4 @@
-// Only with the DolbyVisionStillReshaping trait (off by default).
+// Only with the DolbyVisionStillReshaping trait (on by default).
 #if DolbyVisionStillReshaping
 import Foundation
 import CoreGraphics

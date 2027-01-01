@@ -154,8 +154,10 @@ jobs:
       - name: Check the tier split
         run: python3 Scripts/test-tiers.py check
 
-      - name: swift build --build-tests
-        run: swift build --build-tests
+      # Without the default trait too: every other job has DolbyVisionStillReshaping on, so the code and
+      # tests behind `#if !DolbyVisionStillReshaping` would run nowhere.
+      - name: swift build --build-tests (no traits)
+        run: swift build --build-tests --disable-default-traits
 
       # A test process that dies mid-run reads as exit 1 with no ✘, no backtrace and no swift-testing
       # summary: `swift test` collapses every abnormal child exit to a plain 1, and a signal takes the
@@ -176,8 +178,8 @@ jobs:
       # on the wall clock. Those run in `test-macos-integration` at a narrow width, because on this
       # fully parallel runner their task could wait tens of seconds for its turn while an engine clock
       # ran out (36 of 60 main runs red 2026-12-14..19, nearly all that way).
-      - name: swift test (gate tier)
-        run: Scripts/ci-hang-watchdog.sh 15 swift test --skip-build --skip "$(python3 Scripts/test-tiers.py filter)"
+      - name: swift test (no traits, gate tier)
+        run: Scripts/ci-hang-watchdog.sh 15 swift test --disable-default-traits --skip-build --skip "$(python3 Scripts/test-tiers.py filter)"
 
       # The one-thread cooperative pool pass runs nightly in ci-extended.yml, not here: each extra
       # pass over the suite on every push was one more draw for an unrelated flake (2 of 6 flaky reds
@@ -202,9 +204,9 @@ jobs:
           bash Scripts/test-h264-partial-composition-controls.sh
 
   # The optional components (TrueHDObjectAudio, DTSXObjectAudio, DualLayerDolbyVision,
-  # DolbyVisionStillReshaping, DolbyVisionFelCurves, BitstreamMediaClock) are off by
-  # default, so the job above builds and tests without them. This one keeps the opt-in code compiling
-  # and its tests running, in parallel instead of after the default run.
+  # DolbyVisionStillReshaping, DolbyVisionFelCurves, BitstreamMediaClock) are left out of the job
+  # above. This one keeps their code compiling and its tests running, in parallel instead of after it.
+  # The default configuration (the stills alone) is built by the two simulator jobs and tested nightly.
   test-macos-all-traits:
     name: swift test (macOS, all traits)
     needs: changes

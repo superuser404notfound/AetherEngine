@@ -36,8 +36,8 @@ says nothing about the XCTest half, and an XCTest failure still ends the process
 a run through a pipe (`| tail` returns tail's exit code); read the real exit code.
 
 Six package traits (`TrueHDObjectAudio`, `DTSXObjectAudio`, `DualLayerDolbyVision`,
-`DolbyVisionStillReshaping`, `DolbyVisionFelCurves`, `BitstreamMediaClock`) are off by default. Code behind a trait must compile both ways; CI
-builds and tests the default and the all-traits configuration, and builds tvOS + visionOS
+`DolbyVisionStillReshaping`, `DolbyVisionFelCurves`, `BitstreamMediaClock`) are off by default, except `DolbyVisionStillReshaping`, which is on. Code behind a trait must compile both ways; CI
+tests without any trait and with all of them, and builds the default for the tvOS + visionOS
 simulators. The simulator has no hardware video decoders, so a `-12906` there is not a device finding.
 
 To verify a playback change against real media, use `aetherctl` (`swift run aetherctl`, commands in
