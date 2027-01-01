@@ -131,12 +131,20 @@ struct Issue1070AirPlayInterlaceTests {
         #expect(rechecks == 2)
         engine.sessionPreservingReloadInFlight = false
         #expect(rechecks == 3)
+        // A seek made while the load ran lands first.
+        engine.state = .loading
+        engine.recheckAirPlayRouteAfterLoad()
+        engine.isSeeking = true
+        engine.state = .paused
+        #expect(rechecks == 3)
+        engine.isSeeking = false
+        #expect(rechecks == 4)
         // A load that failed or was stopped owes nothing to the next session.
         engine.state = .loading
         engine.recheckAirPlayRouteAfterLoad()
         engine.stop()
         engine.state = .playing
-        #expect(rechecks == 3)
+        #expect(rechecks == 4)
     }
 
     @Test("the host's 'show it on the TV' action is offered only where it moves the picture")

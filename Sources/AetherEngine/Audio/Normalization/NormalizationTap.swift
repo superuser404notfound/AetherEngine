@@ -35,6 +35,8 @@ final class NormalizationTap: @unchecked Sendable {
             var processor: NormalizationGainProcessor?
             var preparation: Preparation = .pending
             var interleaved = false
+            var failedReads = 0
+            var lastReadStatus: OSStatus = noErr
             /// Figures of processors an earlier preparation built (AVPlayer re-prepares on a route change).
             var carried = NormalizationGainProcessor.Statistics()
             init(gainDB: Double = 0) { self.gainDB = gainDB }
@@ -85,6 +87,16 @@ final class NormalizationTap: @unchecked Sendable {
             }
         }
 
+        /// Source reads that failed and were played as silence, and the last one's status.
+        var failedReads: (count: Int, status: OSStatus) { lock.withLock { ($0.failedReads, $0.lastReadStatus) } }
+
+        fileprivate func noteFailedRead(_ status: OSStatus) {
+            _ = lock.withLockIfAvailable { state in
+                state.failedReads += 1
+                state.lastReadStatus = status
+            }
+        }
+
         fileprivate func unprepare() {
             // Keep the processor: its statistics are what the host reads after the track.
         }
@@ -123,9 +135,15 @@ final class NormalizationTap: @unchecked Sendable {
             process: { tap, frameCount, _, bufferList, frameCountOut, flagsOut in
                 let status = MTAudioProcessingTapGetSourceAudio(tap, frameCount, bufferList, flagsOut, nil,
                                                                 frameCountOut)
-                guard status == noErr else { return }
                 let context = Unmanaged<Context>.fromOpaque(MTAudioProcessingTapGetStorage(tap))
                     .takeUnretainedValue()
+                guard status == noErr else {
+                    // Nothing was written, so the buffers hold whatever was in memory. Play silence.
+                    NormalizationTap.silence(bufferList)
+                    frameCountOut.pointee = frameCount
+                    context.noteFailedRead(status)
+                    return
+                }
                 guard let (processor, interleaved) = context.renderState() else { return }
                 NormalizationTap.render(processor: processor, interleaved: interleaved,
                                         bufferList: bufferList, frames: Int(frameCountOut.pointee))
@@ -149,6 +167,12 @@ final class NormalizationTap: @unchecked Sendable {
         let mix = AVMutableAudioMix()
         mix.inputParameters = [parameters]
         return mix
+    }
+
+    static func silence(_ bufferList: UnsafeMutablePointer<AudioBufferList>) {
+        for buffer in UnsafeMutableAudioBufferListPointer(bufferList) {
+            if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+        }
     }
 
     private static func render(processor: NormalizationGainProcessor, interleaved: Bool,

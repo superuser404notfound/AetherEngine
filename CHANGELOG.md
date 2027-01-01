@@ -36,10 +36,13 @@ the public-API contract.
   at 0.05 s, and `canSeek` stays true in that state. Thanks to @playovahq (PR #1540).
 - **An Apple TV in SDR that refuses an HDR master over AirPlay gets the media playlist (AE#1541, reported by @RootBloader).** The
   sender's item failed with `-11868` after a flicker to playing. The engine waited for a recovery that never came, so the TV kept
-  its spinner. With the master on the receiver and the clock still at its start, `-11868` and `-11848` now count as its refusal.
+  its spinner. With the master on the receiver and nothing played yet, `-11868` and `-11848` now count as its refusal. The watch
+  for a receiver that stays silent also ended before `play()` when the host loads paused. It waits for it now.
 - **An AV1 file loaded paused with an Apple TV already on the route is transcoded for it (AE#1542, reported by @RootBloader).** The
   check at the end of `load` ran before a paused load had settled and did nothing, so the TV got raw AV1. It now runs again once
   the session is playing or paused.
+- **The loudness tap of an audio-only session plays silence when its source read fails.** It returned without writing, so whatever
+  was in the buffer could go out as sound. Found while chasing a test failure, never heard on a device.
 - **The first 1080i picture no longer waits for the GPU deinterlacer to compile (AE#1493, found by @classicjazz).** Since 8.0.0
   the warm-up ran on a small picture, which leaves out `strict_still` and its Metal pipelines. The first 1080i graph then made
   them on the decoder thread, 56 ms on an A15 and 66 ms on an A19. The warm-up picture is above SD now.

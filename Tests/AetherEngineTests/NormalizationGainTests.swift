@@ -169,6 +169,21 @@ struct NormalizationGainTests {
         return 20 * log10(Double(peak))
     }
 
+    @Test("a source read that failed plays silence, not what was in memory")
+    func failedReadIsSilence() {
+        let list = AudioBufferList.allocate(maximumBuffers: 2)
+        defer { free(list.unsafeMutablePointer) }
+        var left = [Float](repeating: .infinity, count: 64), right = left
+        left.withUnsafeMutableBytes { l in
+            right.withUnsafeMutableBytes { r in
+                list[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(l.count), mData: l.baseAddress)
+                list[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(r.count), mData: r.baseAddress)
+                NormalizationTap.silence(list.unsafeMutablePointer)
+            }
+        }
+        #expect(left.allSatisfy { $0 == 0 } && right.allSatisfy { $0 == 0 })
+    }
+
     @Test("the tap lifts a quiet file inside an audio mix")
     func tapLiftsThroughAudioMix() async throws {
         let url = try writeSine(amplitudeDB: -15, seconds: 2)
@@ -181,7 +196,8 @@ struct NormalizationGainTests {
 
         let tap = try #require(NormalizationTap(gainDB: 12))
         let lifted = try readPeak(asset, track: track, mix: tap.audioMix(for: track))
-        #expect(abs(lifted - (-3)) < 0.1)
+        #expect(abs(lifted - (-3)) < 0.1,
+                "peak \(lifted) dBFS, failed source reads \(tap.context.failedReads), \(String(describing: tap.context.statistics))")
         if case .running(let rate, let channels) = tap.context.preparation {
             #expect(rate == Self.rate)
             #expect(channels == 2)

@@ -68,14 +68,15 @@ extension AetherEngine {
 
     /// The recheck at the end of a load. A paused mount is still `.loading` there until its item is
     /// ready, and a rebuild is still marked as running, so the recheck would do nothing: it is owed
-    /// then, and runs once the session has settled (AE#1542).
+    /// then, and runs once the session has settled (AE#1542). A seek the host made meanwhile lands first,
+    /// since the reload would end it and could lose its target.
     func recheckAirPlayRouteAfterLoad() {
         airPlayRouteRecheckOwed = true
         settleOwedAirPlayRouteRecheck()
     }
 
     func settleOwedAirPlayRouteRecheck() {
-        guard airPlayRouteRecheckOwed, sessionSettledForAirPlayRecheck else { return }
+        guard airPlayRouteRecheckOwed, !isSeeking, sessionSettledForAirPlayRecheck else { return }
         airPlayRouteRecheckOwed = false
         recheckInterlaceRouteForAirPlayReceiver()
     }

@@ -1905,6 +1905,7 @@ extension AetherEngine {
         host.receiverHoldsMaster = { [weak self] in
             self?.airPlayActive == true && self?.airPlayServedMasterToReceiver == true
         }
+        host.receiverHoldsLastPlaylist = { [weak self] in self?.airPlayReceiverHoldsLastPlaylist == true }
         host.endJudgeSeconds = { [weak self] raw in self?.nativeEndJudgeSeconds(raw: raw) ?? raw }
         host.onWillAttachItem = { [weak self] in
             // The host owns this closure, so it reaches back for the host rather than capturing it.
@@ -3760,6 +3761,8 @@ extension AetherEngine {
         lastInverseTelecine = preservedInverseTelecine
         sessionVideoTranscodeCodec = preservedVideoTranscode
         transcodeRouteReceiverAtLoad = preservedTranscodeReceiverAtLoad
+        // The stop above took the recheck a paused load still owed; this rebuild keeps the old answer.
+        airPlayRouteRecheckOwed = true
         airPlayTranscodeRefusalAwaitsLoad = preservedTranscodeRefusalAwaitsLoad
 
         // Custom sources: no URL to reopen; rebuild on the retained reader. Demuxer opens at byte 0; loadSoftware/loadNative seek to startPosition.

@@ -31,8 +31,8 @@ import Foundation
 /// declaring the range as SDR was disproven in #98 Stage 1.5, so there is nothing to gain by dressing the
 /// manifest up: what the variant filter wants is a receiver that can present the range.
 ///
-/// The master is therefore always offered. A receiver that will not take it fails silently, with no
-/// `-11868`, no failed item, and the rate flickering to `playing` for one tick so even `hasEverPlayed`
+/// The master is therefore always offered. A receiver that will not take it usually fails silently
+/// (AE#1541 is one that did not), with no `-11868`, no failed item, and the rate flickering to `playing` for one tick so even `hasEverPlayed`
 /// latches, which is why `AetherEngine`'s progress watchdog is the thing that catches it (`receiverStart`):
 /// 2.5 s paused against the play intent, or five seconds in all, without the receiver fetching a segment
 /// reloads the LAN media playlist, and that receiver is remembered for the rest of the process so it is
@@ -189,8 +189,8 @@ enum AirPlayPlaylistDecision {
 
     /// AE#1541: an Apple TV in SDR can also fail the sender's item with the display refusal (`-11868`,
     /// `-11848`) instead of staying silent. With the master on the receiver it is that screen's answer.
-    /// It names no receiver, so it counts only while the clock has not moved from where the item was
-    /// mounted: the flicker to `.playing` is not a start, and a title that did play keeps the confirmation.
+    /// It names no receiver, so it counts only until the item's clock has run: the flicker to
+    /// `.playing` is not a start, and a title that did play keeps the confirmation.
     static func isReceiverDisplayRefusal(_ error: NSError, clockMoved: Bool) -> Bool {
         !clockMoved && error.domain == AVFoundationErrorDomain
             && MasterFallbackDecision.isDisplayRejectionCode(error.code)
@@ -207,6 +207,13 @@ enum AirPlayPlaylistDecision {
         receiverStart(elapsed: elapsed, clockAdvanced: clockAdvanced,
                       receiverFetchedSegment: receiverFetchedSegment,
                       pausedAgainstIntentFor: 0, deadline: mediaStartDeadlineSeconds)
+    }
+
+    /// Whether the start watch holds its verdict. A paused session's receiver fetches nothing and its clock
+    /// stands still exactly like a refusal, and the fallback would resume it against the viewer's pause.
+    /// The media watch also waits in the background, where iOS refuses a start (AE#1356).
+    static func startWatchWaits(servedMaster: Bool, intentIsPlaying: Bool, backgrounded: Bool) -> Bool {
+        !intentIsPlaying || (!servedMaster && backgrounded)
     }
 
     static func receiverStart(elapsed: Double,

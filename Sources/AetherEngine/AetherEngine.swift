@@ -173,7 +173,10 @@ public final class AetherEngine: ObservableObject {
     /// A LEVEL signal: it says a seek is in flight, never why it stopped being one. Observe `seekEvents`
     /// where the falling edge itself carries weight (landed vs gave up vs superseded, and which target).
     @Published public internal(set) var isSeeking: Bool = false {
-        didSet { recomputePlaybackPhase() }
+        didSet {
+            recomputePlaybackPhase()
+            if oldValue, !isSeeking { settleOwedAirPlayRouteRecheck() }
+        }
     }
 
     /// Source-PTS seek destination, or nil when idle. Cleared on landing. For native scrubs, set to the
@@ -10286,22 +10289,24 @@ public final class AetherEngine: ObservableObject {
             // paused at once, so the refusal is called after `refusalGraceSeconds` of that.
             var armedAt = DispatchTime.now().uptimeNanoseconds
             var pausedSince: UInt64?
+            var resumeAt = position
             while true {
                 try? await Task.sleep(nanoseconds: UInt64(AetherEngine.airPlayProgressPollSeconds * 1_000_000_000))
                 guard let self, !Task.isCancelled, self.loadGeneration == gen,
                       self.airPlayActive, self.airPlayServedMasterToReceiver == servedMaster,
                       let host = self.nativeHost else { return }
-                // The media watch outlives a pause and the background, where iOS refuses a start, and counts
-                // anew after them: nothing else would answer for this receiver (AE#1356).
-                if !servedMaster, !host.transportIntentIsPlaying || self.isBackgrounded {
+                // A pause is waited out and the count starts anew: a host that loads paused and plays once the
+                // item is ready comes here before its play() (AE#1541), and a seek made meanwhile moves the
+                // place a fallback goes on at.
+                if AirPlayPlaylistDecision.startWatchWaits(
+                    servedMaster: servedMaster, intentIsPlaying: host.transportIntentIsPlaying,
+                    backgrounded: self.isBackgrounded) {
                     armedAt = DispatchTime.now().uptimeNanoseconds
+                    pausedSince = nil
                     baseline = self.currentTime
+                    resumeAt = host.positionAfterReceiverRefusal(currentTime: self.currentTime)
                     continue
                 }
-                // A paused session gives no verdict: its receiver fetches nothing and its clock stands
-                // still exactly like a refusal, and the fallback would resume it against the viewer's
-                // pause. The rebuild armed this only for an autostart load for the same reason.
-                guard host.transportIntentIsPlaying else { return }
                 guard self.airPlayReceiverStartIsJudgeable(host: host) else {
                     EngineLog.emit("[AirPlay] the item failed on this side; no verdict on the playlist the receiver was handed",
                                    category: .engine)
@@ -10336,7 +10341,7 @@ public final class AetherEngine: ObservableObject {
                     }
                     self.handleRefusedAirPlayMaster(
                         "did not start in \(String(format: "%.1f", elapsed))s (clock advanced "
-                        + "\(String(format: "%.2f", clockAdvanced))s, no segment fetched)", position: position)
+                        + "\(String(format: "%.2f", clockAdvanced))s, no segment fetched)", position: resumeAt)
                     return
                 }
             }
@@ -10424,9 +10429,9 @@ public final class AetherEngine: ObservableObject {
         guard loadGeneration == expectedGeneration else { return }
         // This runs a hop after the failure. When AirPlay ended meanwhile, or the item was replaced, the
         // refusal belongs to an item nobody plays any more.
-        guard airPlayActive, airPlayServedMasterToReceiver,
+        guard airPlayActive, airPlayServedMasterToReceiver || airPlayReceiverHoldsLastPlaylist,
               nativeHost?.avPlayer.currentItem?.status == .failed else { return }
-        guard nativeVideoSession?.mediaPlaylistURL != nil else {
+        guard airPlayServedMasterToReceiver, nativeVideoSession?.mediaPlaylistURL != nil else {
             publishError(PlaybackErrorInfo(kind: .airPlayReceiverRefused, message: refusal.message,
                                            underlyingDomain: refusal.domain, underlyingCode: refusal.code))
             return
@@ -10809,6 +10814,9 @@ public final class AetherEngine: ObservableObject {
 
     /// AE#1356: the receiver refused a master and holds the media playlist, so the watchdog judges that.
     private var airPlayWatchesMediaStart = false
+    var airPlayReceiverHoldsLastPlaylist: Bool {
+        airPlayActive && !airPlayServedMasterToReceiver && airPlayWatchesMediaStart
+    }
     /// The receiver's segment requests before it was handed the media playlist. Taken at the swap, since
     /// the readiness gate waits on that playlist before the watchdog is armed.
     private var airPlayRequestsBeforeMedia = 0

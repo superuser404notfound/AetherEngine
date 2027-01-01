@@ -87,6 +87,8 @@ final class NativeAVPlayerHost {
     /// AE#1356: whether an AirPlay receiver was handed this session's master, so a refusal still has the
     /// media playlist to go to. Set by the engine at mount.
     var receiverHoldsMaster: (@MainActor () -> Bool)?
+    /// AE#1541: the receiver refused the master with an error and now has the media playlist, the last one.
+    var receiverHoldsLastPlaylist: (@MainActor () -> Bool)?
     /// AE#561: what the session can still offer when AVPlayer refuses the media, answered by the
     /// engine because the host owns none of it. Set at mount, read only while classifying a failure.
     var softwarePathAvailability: (@MainActor () -> SoftwarePathEscalation.Availability?)?
@@ -252,8 +254,9 @@ final class NativeAVPlayerHost {
     func markPlayedForTesting() { hasEverPlayed = true }
 
     func setMountForTesting(start: Double?, clock: Double) {
-        mountedStartPosition = start
         receiverStart = start
+        playedSeconds = 0
+        lastPlayedTick = nil
         renderedTime = clock
     }
 
@@ -403,29 +406,21 @@ final class NativeAVPlayerHost {
     /// AE#1356: the current item failed because the AirPlay receiver refused the master.
     var startupReceiverRefused: Bool {
         guard let item = playerItem, item.status == .failed else { return false }
-        return receiverRefusalRoute(item.error as NSError?) != nil
+        return receiverHoldsMaster?() == true && receiverRefusalRoute(item.error as NSError?) != nil
     }
 
     func receiverRefusalRoute(_ error: NSError?) -> ItemFailureRoute? {
-        guard let error, receiverHoldsMaster?() == true,
+        guard let error, receiverHoldsMaster?() == true || receiverHoldsLastPlaylist?() == true,
               AirPlayPlaylistDecision.isReceiverRefusal(error)
-                || AirPlayPlaylistDecision.isReceiverDisplayRefusal(error, clockMoved: clockMovedSinceMount)
+                || AirPlayPlaylistDecision.isReceiverDisplayRefusal(error, clockMoved: clockHasRun)
         else { return nil }
         return .receiverRefusal(code: error.code)
-    }
-
-    /// Whether the current item played on from the place it was mounted at. A join without a placement has
-    /// no such place, so there the first `.playing` decides.
-    private var clockMovedSinceMount: Bool {
-        guard hasEverPlayed else { return false }
-        guard let mountedStartPosition else { return true }
-        return renderedTime >= mountedStartPosition + AirPlayPlaylistDecision.startedClockAdvance
     }
 
     /// Where an item its receiver refused goes on. The receiver can report 0 after the flicker to
     /// `.playing`, which is not the resume position (`receiverClockIsAStart`).
     func positionAfterReceiverRefusal(currentTime: Double) -> Double {
-        guard let receiverStart, currentTime < receiverStart - 5 else { return currentTime }
+        guard let receiverStart, !clockHasRun, currentTime < receiverStart - 5 else { return currentTime }
         return receiverStart
     }
 
@@ -470,6 +465,22 @@ final class NativeAVPlayerHost {
     private var mountSeekPending = false
     /// AE#1356: where this item was mounted, until it plays or somebody seeks. See `receiverClockIsAStart`.
     private var receiverStart: Double?
+    /// AE#1541: how long this item's clock has run while playing, and the tick before. A flicker to
+    /// `.playing` leaves it at 0. Jumps do not count, so a seek is neither a start nor undoes one.
+    private var playedSeconds: Double = 0
+    private var lastPlayedTick: Double?
+    private var clockHasRun: Bool { playedSeconds >= AirPlayPlaylistDecision.startedClockAdvance }
+
+    nonisolated static func playedSeconds(_ played: Double, tick: Double, previous: Double?) -> Double {
+        guard let previous, tick > previous, tick - previous < 2 else { return played }
+        return played + tick - previous
+    }
+
+    func notePlayedTick(_ clock: Double, playing: Bool) {
+        guard playing else { lastPlayedTick = nil; return }
+        playedSeconds = Self.playedSeconds(playedSeconds, tick: clock, previous: lastPlayedTick)
+        lastPlayedTick = clock
+    }
     /// AE#1247: the item time of the last seek, the mount seek and AVPlayer's own jumps (AVKit, Control
     /// Center) included. AVPlayer's first loaded range after an exact seek opens here, which the #418
     /// readings must not take for a placement.
@@ -841,6 +852,8 @@ final class NativeAVPlayerHost {
         mountSeekPending = Self.mountHoldsClock(inPlaceSwap: inPlaceSwap, skipInitialSeek: skipInitialSeek,
                                                 startPosition: startPosition, isLive: contract.isLive)
         receiverStart = skipInitialSeek || contract.isLive ? nil : startPosition
+        playedSeconds = 0
+        lastPlayedTick = nil
         // A swap keeps the outgoing item's clock, which already reads the place it holds. A fresh
         // mount has nothing there yet, so it states the place it is mounted at until the landing.
         if mountSeekPending, !inPlaceSwap, let startPosition {
@@ -1364,6 +1377,7 @@ final class NativeAVPlayerHost {
                 guard let self, self.sessionID == sid else { return }
                 if self.mountSeekPending { return }
                 self.forgetSystemStopIfPlaying()
+                self.notePlayedTick(value, playing: self.avPlayer.timeControlStatus == .playing)
                 if let start = self.receiverStart,
                    Self.receiverClockIsAStart(value, mountedAt: start, hasPlayed: self.hasEverPlayed,
                                               external: AetherEngine.externalPlaybackActive(self)) { return }
@@ -1739,8 +1753,8 @@ final class NativeAVPlayerHost {
                                                        domain: failureError?.domain)
         case .receiverRefusal(let refusal):
             EngineLog.emit(
-                "[NativeAVPlayerHost] #\(sessionID) the AirPlay receiver refused the master (code=\(refusal)); "
-                + "signalling engine for the media playlist instead of surfacing", category: .engine)
+                "[NativeAVPlayerHost] #\(sessionID) the AirPlay receiver refused the playlist (code=\(refusal)); "
+                + "signalling the engine instead of surfacing", category: .engine)
             pendingReceiverRefusal = DisplayRejection(code: refusal, message: desc, domain: failureError?.domain)
         case .stereoRefusal:
             stereoRefusalFallbackArmed = false
