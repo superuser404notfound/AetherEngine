@@ -10,6 +10,10 @@ the public-API contract.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [8.1.0] - 2027-01-01
+
 ### Added
 
 - **A screenshot of a Dolby Vision title keeps HDR (AetherPlayer#22, asked for by mann-127).** `captureDisplayedFrame()`

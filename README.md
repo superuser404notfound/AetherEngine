@@ -53,7 +53,7 @@ AetherEngine is a video and audio player engine for iOS, tvOS, macOS, visionOS a
 Add the package:
 
 ```swift
-.package(url: "https://github.com/superuser404notfound/AetherEngine", from: "8.0.0")
+.package(url: "https://github.com/superuser404notfound/AetherEngine", from: "8.1.0")
 ```
 
 Play a video:
