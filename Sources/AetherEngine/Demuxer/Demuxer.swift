@@ -3828,6 +3828,41 @@ public final class Demuxer: @unchecked Sendable {
         return 0
     }
 
+    /// A track's first timestamp and the length the file states for it, in seconds.
+    struct StatedTrackLength: Equatable {
+        let start: Double
+        let seconds: Double
+    }
+
+    /// nil when the file states no length. Matroska leaves `AVStream.duration` unset; mkvmerge and ffmpeg write a
+    /// `DURATION` tag instead. An MP4's length leaves out the edit that delays a late track. Other containers
+    /// answer nil, because a transport stream's value is only an estimate.
+    func statedTrackLength(streamIndex: Int32) -> StatedTrackLength? {
+        let matroska = containerFormatName?.contains("matroska") == true
+        guard matroska || isFragmentedMP4Container else { return nil }
+        return withStream(at: streamIndex) { stream -> StatedTrackLength? in
+            let timeBase = stream.pointee.time_base
+            guard stream.pointee.start_time != Int64.min, timeBase.num > 0, timeBase.den > 0 else { return nil }
+            let tick = Double(timeBase.num) / Double(timeBase.den)
+            let start = Double(stream.pointee.start_time) * tick
+            if matroska {
+                return metadataValue(stream.pointee.metadata, key: "DURATION", flags: Int32(AV_DICT_IGNORE_SUFFIX))
+                    .flatMap(Self.durationTagSeconds).map { StatedTrackLength(start: start, seconds: $0) }
+            }
+            guard stream.pointee.duration > 0 else { return nil }
+            return StatedTrackLength(start: start, seconds: Double(stream.pointee.duration) * tick)
+        } ?? nil
+    }
+
+    /// Reads a Matroska `DURATION` tag, `00:49:20.500000000`.
+    static func durationTagSeconds(_ tag: String) -> Double? {
+        let parts = tag.trimmingCharacters(in: .whitespaces).split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 3, let hours = UInt32(parts[0]), let minutes = UInt32(parts[1]), minutes < 60,
+              let seconds = Double(parts[2]), (0..<60).contains(seconds) else { return nil }
+        let total = Double(hours) * 3600 + Double(minutes) * 60 + seconds
+        return total > 0 ? total : nil
+    }
+
     func stream(at index: Int32) -> UnsafeMutablePointer<AVStream>? {
         guard index >= 0 else { return nil }
         // `try`, not `lock`: a read can hold `accessLock` for a whole network stall, and a caller

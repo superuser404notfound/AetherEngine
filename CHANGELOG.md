@@ -10,7 +10,12 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **A film no longer hangs at its last frame when an unused audio track is longer.** With a 49-minute picture and a
+  58-minute second track, the playlist listed nine minutes of segments that nobody could make. Reopening near the end hung
+  too. The native path now ends the playlist and `duration` with the tracks that play, for seekable Matroska and MP4 files
+  that state each track's length. See [architecture-native.md](docs/architecture-native.md#segment-plan).
 
 ## [8.2.0] - 2027-01-02
 
