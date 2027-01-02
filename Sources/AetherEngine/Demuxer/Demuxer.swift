@@ -3835,19 +3835,26 @@ public final class Demuxer: @unchecked Sendable {
     }
 
     /// nil when the file states no length. Matroska leaves `AVStream.duration` unset; mkvmerge and ffmpeg write a
-    /// `DURATION` tag instead. An MP4's length leaves out the edit that delays a late track. Other containers
-    /// answer nil, because a transport stream's value is only an estimate.
+    /// `DURATION` tag instead. ffmpeg's is the end timestamp, so a late start comes off it. From another writer
+    /// the tag of a late track could be either, and the answer is nil. An MP4's length leaves out the edit that
+    /// delays a late track. Other containers answer nil, because a transport stream's value is only an estimate.
     func statedTrackLength(streamIndex: Int32) -> StatedTrackLength? {
         let matroska = containerFormatName?.contains("matroska") == true
         guard matroska || isFragmentedMP4Container else { return nil }
+        let writtenByFFmpeg = metadataValue(formatContext?.pointee.metadata, key: "encoder")?.hasPrefix("Lavf") == true
         return withStream(at: streamIndex) { stream -> StatedTrackLength? in
             let timeBase = stream.pointee.time_base
             guard stream.pointee.start_time != Int64.min, timeBase.num > 0, timeBase.den > 0 else { return nil }
             let tick = Double(timeBase.num) / Double(timeBase.den)
             let start = Double(stream.pointee.start_time) * tick
             if matroska {
-                return metadataValue(stream.pointee.metadata, key: "DURATION", flags: Int32(AV_DICT_IGNORE_SUFFIX))
-                    .flatMap(Self.durationTagSeconds).map { StatedTrackLength(start: start, seconds: $0) }
+                let tag = metadataValue(stream.pointee.metadata, key: "DURATION", flags: Int32(AV_DICT_IGNORE_SUFFIX))
+                guard let stated = tag.flatMap(Self.durationTagSeconds) else { return nil }
+                if abs(start) <= HLSVideoEngine.playedTracksStartToleranceSeconds {
+                    return StatedTrackLength(start: start, seconds: stated)
+                }
+                guard writtenByFFmpeg, stated > start else { return nil }
+                return StatedTrackLength(start: start, seconds: stated - start)
             }
             guard stream.pointee.duration > 0 else { return nil }
             return StatedTrackLength(start: start, seconds: Double(stream.pointee.duration) * tick)

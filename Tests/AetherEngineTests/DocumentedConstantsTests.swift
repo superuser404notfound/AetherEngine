@@ -807,6 +807,8 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("(`cuePrewarmTargetSeconds`, 1 ms)", archNative)
         assertDocumented("within two segments of the end at open (`keyframeIndexIsCompleteAtOpen`)", archNative)
         assertDocumented("with a 250 ms fallback (`ProgressiveSegmentReader.fallbackWaitSeconds`)", archNative)
+        XCTAssertEqual(HLSVideoEngine.playedTracksStartToleranceSeconds, 0.5, "documented as 0.5 s")
+        assertDocumented("within 0.5 s of the video (`playedTracksStartToleranceSeconds`)", archNative)
     }
 
     /// docs/architecture-native.md states the stall watchdog's 6 s grace window (#65, AE#422).

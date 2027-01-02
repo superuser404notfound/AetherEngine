@@ -25,6 +25,7 @@
 #   eac3-short-frames.mkv         - E-AC-3 5.1 with three blocks per syncframe (AE#1465)
 #   audio-tail.mkv                - 6 s of video, 70 s of audio, interleaved by time (AE#962)
 #   unplayed-audio-tail.{mkv,mp4} - 6 s of video and audio, and a second audio track of 70 s
+#   unplayed-audio-tail-late.mkv  - the same, with timestamps that start at 40 s
 #   late-audio-tail.mp4           - 6 s of video, and 60 s of audio that starts at 30 s
 #   fragmented-long.mp4           - 100 s in 10 s fragments, no mfra
 #   letterbox239.mp4              - a 2.39 picture with black bars painted into 640x360 (Sodalite#118)
@@ -498,6 +499,8 @@ ffmpeg -hide_banner -loglevel error -y \
     "$FIXTURES_DIR/unplayed-audio-tail.mkv"
 ffmpeg -hide_banner -loglevel error -y -i "$FIXTURES_DIR/unplayed-audio-tail.mkv" -map 0 -c copy \
     "$FIXTURES_DIR/unplayed-audio-tail.mp4"
+ffmpeg -hide_banner -loglevel error -y -i "$FIXTURES_DIR/unplayed-audio-tail.mkv" -map 0 -c copy \
+    -output_ts_offset 40 -avoid_negative_ts disabled "$FIXTURES_DIR/unplayed-audio-tail-late.mkv"
 
 # Stated track lengths that don't say where the tracks end: audio that starts late, and a fragmented file
 # that a forward-only source has read only in part.

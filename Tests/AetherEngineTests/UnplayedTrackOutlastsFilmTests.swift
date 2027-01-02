@@ -90,6 +90,23 @@ struct UnplayedTrackOutlastsFilmTests {
         #expect(abs(last.startSeconds + last.durationSeconds - 90) < 0.5)
     }
 
+    /// ffmpeg writes 46 s into the tag of a 6 s track that starts at 40 s.
+    @Test("a late start comes off the end timestamp ffmpeg writes",
+          .enabled(if: FileManager.default.fileExists(atPath: fixtureURL("unplayed-audio-tail-late.mkv").path),
+                   "run Scripts/fetch-fixtures.sh to generate the clips"))
+    func lateFFmpegFile() throws {
+        let demuxer = Demuxer()
+        try demuxer.open(url: fixtureURL("unplayed-audio-tail-late.mkv"))
+        #expect(demuxer.statedTrackLength(streamIndex: demuxer.videoStreamIndex) == .init(start: 40, seconds: 6))
+        demuxer.close()
+
+        let engine = HLSVideoEngine(url: fixtureURL("unplayed-audio-tail-late.mkv"), dvModeAvailable: false)
+        _ = try engine.start()
+        defer { engine.stop() }
+        let last = try #require(engine.segmentPlan.last)
+        #expect(abs(last.startSeconds + last.durationSeconds - 6) < 0.2)
+    }
+
     /// Only the first fragments are read when the plan is made, and the index and track lengths agree on those.
     @Test("a fragmented file on a forward-only source keeps the declared duration",
           .enabled(if: FileManager.default.fileExists(atPath: fixtureURL("fragmented-long.mp4").path),
