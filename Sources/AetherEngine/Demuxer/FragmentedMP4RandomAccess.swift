@@ -56,7 +56,7 @@ struct FragmentedMP4RandomAccess: Equatable, Sendable {
         let size = avio_size(pb)
         guard size > 32 else { return .notFragmented }
         func read(_ offset: Int64, _ count: Int) -> Data? {
-            guard count > 0, offset >= 0, offset + Int64(count) <= size,
+            guard count > 0, offset >= 0, offset <= size, Int64(count) <= size - offset,
                   avio_seek(pb, offset, SEEK_SET) == offset else { return nil }
             var data = Data(count: count)
             let n = data.withUnsafeMutableBytes { raw -> Int32 in
@@ -76,6 +76,8 @@ struct FragmentedMP4RandomAccess: Equatable, Sendable {
             // (moov at the end, read by the open's own trailing-index pass): nothing more is read
             // here, so its tail costs no extra request.
             if box.type == "mdat" || box.type == "moof" { return .notFragmented }
+            // Compared by subtracting: a largesize near Int64.max would overflow a sum.
+            guard box.size <= size - offset else { return .notFragmented }
             if box.type == "moov" { moov = (offset, box.size == 0 ? size - offset : box.size, box.headerSize); break }
             guard box.size > 0 else { return .notFragmented }
             offset += box.size
@@ -147,12 +149,20 @@ struct FragmentedMP4RandomAccess: Equatable, Sendable {
     /// indexed keyframes inside a fragment are fine, a tfra may list only the first of each.
     static func shiftOntoIndex(times: [Int64], indexedKeyframes indexed: [Int64]) -> Int64? {
         guard let first = times.first, let firstIndexed = indexed.min() else { return nil }
-        let shift = firstIndexed - first
+        let (shift, shiftOverflow) = firstIndexed.subtractingReportingOverflow(first)
+        guard !shiftOverflow else { return nil }
+        // The times are the file's own numbers. Callers add the shift to each of them again.
+        var shifted: [Int64] = []
+        shifted.reserveCapacity(times.count)
+        for raw in times {
+            let (time, overflow) = raw.addingReportingOverflow(shift)
+            guard !overflow else { return nil }
+            shifted.append(time)
+        }
         let keyframes = Set(indexed)
         let sorted = indexed.sorted()
-        for (i, raw) in times.enumerated() {
-            let time = raw + shift
-            let next = i + 1 < times.count ? times[i + 1] + shift : Int64.max
+        for (i, time) in shifted.enumerated() {
+            let next = i + 1 < shifted.count ? shifted[i + 1] : Int64.max
             var lo = 0, hi = sorted.count
             while lo < hi { let mid = (lo + hi) / 2; if sorted[mid] < time { lo = mid + 1 } else { hi = mid } }
             guard lo < sorted.count, sorted[lo] < next else { continue }   // fragment not read
@@ -237,6 +247,7 @@ struct FragmentedMP4RandomAccess: Equatable, Sendable {
                 let trun = Int(beN(mfra, numbers, trunBytes))
                 let sample = Int(beN(mfra, numbers + trunBytes, sampleBytes))
                 at += entryBytes
+                guard time >= 0, moof >= 0 else { return nil }   // unsigned in the box, past Int64.max
                 if let last = entries.last {
                     guard time >= last.time else { return nil }   // out of order: not trusted for a plan
                     if time == last.time { continue }

@@ -23,6 +23,7 @@ extension VideoConfigRecord {
         /// Walk one length-prefixed packet and keep the first VPS / SPS / PPS seen. Only top-level
         /// NAL units count: a Profile 7 enhancement layer's parameter sets travel inside `unspec63`
         /// (type 63) wrappers and are never mistaken for the base layer's.
+        /// One longer than an hvcC can state (16 bits) is skipped.
         mutating func collect(from data: UnsafePointer<UInt8>, size: Int, naluLengthSize: Int = 4) {
             var offset = 0
             while offset + naluLengthSize <= size {
@@ -34,6 +35,7 @@ extension VideoConfigRecord {
                 if nalLen == 0 || offset + nalLen > size { break }
                 let nalType = (Int(data[offset]) >> 1) & 0x3F  // HEVC NAL type: bits 1..6 of byte 0
                 switch nalType {
+                case _ where nalLen > Int(UInt16.max): break
                 case 32 where vps == nil: vps = Array(UnsafeBufferPointer(start: data + offset, count: nalLen))
                 case 33 where sps == nil: sps = Array(UnsafeBufferPointer(start: data + offset, count: nalLen))
                 case 34 where pps == nil: pps = Array(UnsafeBufferPointer(start: data + offset, count: nalLen))

@@ -234,7 +234,8 @@ extension DASHManifest {
     static func parseByteRange(_ text: String) -> ClosedRange<Int64>? {
         let parts = text.trimmingCharacters(in: .whitespaces).split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 2, let first = Int64(parts[0]), let last = Int64(parts[1]),
-              first >= 0, last >= first, last - first < DASHSourceOpener.maxHeadBytes else { return nil }
+              first >= 0, last >= first, last < ContentRange.maximumTotal,
+              last - first < DASHSourceOpener.maxHeadBytes else { return nil }
         return first...last
     }
 }

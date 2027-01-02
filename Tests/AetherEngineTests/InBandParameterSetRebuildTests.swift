@@ -213,6 +213,19 @@ struct InBandParameterSetRebuildTests {
         #expect(VideoConfigRecord.avcNALULengthSize([0x01, 0x64, 0x00, 0x20, 0xFE, 0xE0, 0x00]) == nil)
     }
 
+    @Test("A parameter set too long for an hvcC is skipped", .timeLimit(.minutes(3)))
+    func collectorSkipsOversizedSets() {
+        func packet(_ bytes: [UInt8]) -> [UInt8] {
+            [UInt8(bytes.count >> 24), UInt8(bytes.count >> 16 & 0xFF), UInt8(bytes.count >> 8 & 0xFF),
+             UInt8(bytes.count & 0xFF)] + bytes
+        }
+        let long = packet([0x42, 0x01] + [UInt8](repeating: 1, count: 65_534))
+        let good = packet([0x42, 0x01, 0xAA])
+        var sets = VideoConfigRecord.HEVCParameterSets()
+        (long + good).withUnsafeBufferPointer { sets.collect(from: $0.baseAddress!, size: $0.count) }
+        #expect(sets.sps == [0x42, 0x01, 0xAA])
+    }
+
     @Test("The H.264 collector keeps the first SPS and PPS and honours the NAL length size")
     func h264CollectorKeepsFirstSets() {
         func nal(_ bytes: [UInt8]) -> [UInt8] { [UInt8(bytes.count >> 8), UInt8(bytes.count & 0xFF)] + bytes }

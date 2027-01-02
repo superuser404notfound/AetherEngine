@@ -142,4 +142,12 @@ struct RemoteHLSTimelineGapTests {
         #expect(out.components(separatedBy: "#EXTINF:6.000,").count - 1 == 5)
         #expect(out.contains("#EXTINF:1.250,"))
     }
+
+    @Test("numbers too large for an Int are capped or left alone", .timeLimit(.minutes(3)), arguments: ["1e300", "inf"])
+    func absurdNumbers(value: String) {
+        let input = Self.silo.replacingOccurrences(of: "#EXT-X-TARGETDURATION:10", with: "#EXT-X-TARGETDURATION:\(value)")
+        #expect(RemoteHLSTimelineGap.prefixed(input, origin: 31.25).contains("#EXTINF:31.250,"))
+        let start = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-START:TIME-OFFSET=\(value)\n"
+        #expect(RemoteHLSTimelineGap.prefixed(start, origin: 31.25).contains("TIME-OFFSET=\(value)"))
+    }
 }

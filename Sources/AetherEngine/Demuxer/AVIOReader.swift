@@ -6726,7 +6726,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
             return total
         }
         if (200...299).contains(http.statusCode), requestedOffset == 0,
-           http.expectedContentLength > 0 {
+           http.expectedContentLength > 0, http.expectedContentLength <= ContentRange.maximumTotal {
             return http.expectedContentLength
         }
         return nil
@@ -6965,6 +6965,7 @@ final class AVIOReader: AVIOProvider, FragmentedSegmentBoundarySource, @unchecke
                 return -1
             }
             let length = http.expectedContentLength
+            guard length <= ContentRange.maximumTotal else { return -1 }
             #if DEBUG
             EngineLog.emit("[AVIOReader] File size: \(length) bytes (HEAD fallback)", category: .demux)
             #endif

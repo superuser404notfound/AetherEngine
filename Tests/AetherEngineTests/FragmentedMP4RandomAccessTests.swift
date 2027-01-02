@@ -171,6 +171,24 @@ private func fragmentedFile(secondStarts: UInt32) -> Data {
     #expect(seeks.allSatisfy { $0 <= Int64(ftyp.count) }, "seeks: \(seeks)")
 }
 
+/// A box size near Int64.max once overflowed the sum it was added to, which ends the app.
+@Test(.timeLimit(.minutes(3)), arguments: ["free", "moov"])
+func aBoxLargerThanTheFileIsNotFollowed(type: String) throws {
+    let huge = be32(1) + Data(type.utf8) + be64(.max) + Data(count: 4_096)
+    let (result, _) = try probe(ftyp + huge)
+    #expect(result == .notFragmented)
+}
+
+@Test(.timeLimit(.minutes(3)))
+func tfraNumbersThatDoNotFitAreNotTrusted() {
+    typealias Access = FragmentedMP4RandomAccess
+    #expect(Access.shiftOntoIndex(times: [.min, .max], indexedKeyframes: [.max]) == nil)
+    #expect(Access.shiftOntoIndex(times: [0, .max], indexedKeyframes: [10]) == nil)
+    for entry: (Int64, Int64) in [(-1, 0), (0, -1)] {
+        #expect(Access.tfraEntries(mfra: box("mfra", tfra(track: 1, version: 1, entries: [entry])), trackID: 1) == nil)
+    }
+}
+
 // MARK: tfra entries against their moof
 
 /// A moof with one traf for `track`: tfhd with optional default flags, one trun with optional

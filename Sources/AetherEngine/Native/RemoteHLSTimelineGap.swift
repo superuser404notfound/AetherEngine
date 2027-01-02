@@ -78,7 +78,8 @@ enum RemoteHLSTimelineGap {
               value >= 1
         else { return fallbackTargetSeconds }
         // The spec writes an integer; a fractional one is floored so no gap entry is longer than it.
-        return Int(value.rounded(.down))
+        // Capped at a day, `Int` traps on a number it cannot hold.
+        return Int(min(value, 86_400).rounded(.down))
     }
 
     /// Whole targets, then the remainder, counted in milliseconds so the entries add up to exactly
@@ -100,7 +101,8 @@ enum RemoteHLSTimelineGap {
             let key = "TIME-OFFSET="
             guard line.hasPrefix("#EXT-X-START:"), let range = line.range(of: key) else { return line }
             let valueEnd = line[range.upperBound...].firstIndex(of: ",") ?? line.endIndex
-            guard let offset = Double(line[range.upperBound..<valueEnd]), offset >= 0 else { return line }
+            guard let offset = Double(line[range.upperBound..<valueEnd]), offset >= 0,
+                  offset <= 1e9 else { return line }
             let shifted = Int(((offset + origin) * 1000).rounded())
             return line.replacingCharacters(in: range.upperBound..<valueEnd, with: seconds(shifted))
         }

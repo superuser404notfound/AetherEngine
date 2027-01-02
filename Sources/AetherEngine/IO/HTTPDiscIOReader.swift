@@ -230,7 +230,7 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
 
     /// Inclusive byte-range header for a half-open `[offset, offset+length)` window.
     static func rangeHeader(offset: Int64, length: Int) -> String {
-        "bytes=\(offset)-\(offset + Int64(length) - 1)"
+        "bytes=\(offset)-\(offset + (Int64(length) - 1))"
     }
 
     /// Total size from a `Content-Range` value (`bytes 0-0/12345` -> 12345). Nil for `*` or junk.
@@ -618,7 +618,7 @@ private final class RangeFetchDelegate: EngineTLS.TaskDelegate, URLSessionDataDe
         }
         self.response = http
         answer = AVIOReader.rangeAnswer(
-            http, requestedStart: offset, requestedEnd: offset + Int64(length) - 1)
+            http, requestedStart: offset, requestedEnd: offset + (Int64(length) - 1))
         switch answer {
         case .honoured, .overWide:
             body.reserveCapacity(Int(max(0, min(http.expectedContentLength, Int64(length)))))

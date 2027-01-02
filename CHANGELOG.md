@@ -50,6 +50,9 @@ the public-API contract.
 
 ### Fixed
 
+- **Sizes, times and byte ranges that cannot be real are refused where they are read.** This covers MP4 boxes, the index at
+  the end of a fragmented MP4, DASH and HTTP byte ranges, an HLS target duration with `timelineOrigin` set, and HEVC
+  parameter sets inside the video packets. A source that claims more than one exbibyte counts as one of unknown size.
 - **An SDR film from a fast server no longer starts into a running refresh-rate switch (AE#1522, PR #1551 by @cmcpherson274).** The play gate
   waits for the end of the switch when it knows the TV ran at another rate before. On a fast source the engine asked
   for the new rate before the display link had ticked once, so it did not know, and the gate opened about 0.4 s into
