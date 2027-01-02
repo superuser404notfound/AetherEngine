@@ -2417,6 +2417,25 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
             let keyframeEntries = lazyKeyframeEntries ?? dem.indexedKeyframeEntries(streamIndex: videoIndex)
             let keyframes = keyframeEntries.map(\.pts)
+            // Skipped where the index grows as the file is read: the stated track lengths can be just as partial.
+            if !lazyFragments, !dem.isDASHSource, dem.timeSeekableReader == nil,
+               dem.isSourceSeekable, !sequentialOrigin {
+                let override = audioSourceStreamIndexOverride.flatMap {
+                    Self.isAudioStream(demuxer: dem, index: $0) ? $0 : nil
+                }
+                let playedAudio = override ?? dem.audioStreamIndex
+                if let played = Self.playedTracksDuration(
+                    video: dem.statedTrackLength(streamIndex: videoIndex),
+                    audio: dem.statedTrackLength(streamIndex: playedAudio),
+                    playsAudio: playedAudio >= 0, containerSeconds: durationSeconds,
+                    keyframes: keyframes, videoTimeBase: videoTimeBase) {
+                    EngineLog.emit(
+                        "[HLSVideoEngine] an unplayed track runs to \(String(format: "%.3f", durationSeconds))s; "
+                        + "the played ones end at \(String(format: "%.3f", played))s, and so does the plan",
+                        category: .session)
+                    durationSeconds = played
+                }
+            }
             let indexTrustworthy = Self.keyframeIndexIsTrustworthy(
                 keyframes: keyframes,
                 videoTimeBase: videoTimeBase,

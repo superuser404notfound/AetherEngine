@@ -160,6 +160,35 @@ extension HLSVideoEngine {
         return largestGapSeconds <= maxTrustedGapSeconds
     }
 
+    static let playedTracksStartToleranceSeconds: Double = 0.5
+
+    /// The length of the tracks this session plays, when an unplayed one outlasts them. nil keeps the container's
+    /// duration, which is the longest track's: a plan that long lists segments nobody can make, and AVPlayer
+    /// waits for the first of them at the film's last frame.
+    ///
+    /// Stated lengths can be wrong, so the index has to fail its checks against the container's duration, pass
+    /// them against the shorter one, and end before the video does. Audio that starts apart from the video keeps
+    /// the container's duration, because its length doesn't say where it ends.
+    static func playedTracksDuration(
+        video: Demuxer.StatedTrackLength?, audio: Demuxer.StatedTrackLength?, playsAudio: Bool, containerSeconds: Double,
+        keyframes: [Int64], videoTimeBase: AVRational
+    ) -> Double? {
+        guard let video, let first = keyframes.min(), let last = keyframes.max(),
+              videoTimeBase.num > 0, videoTimeBase.den > 0 else { return nil }
+        var played = video.seconds
+        if playsAudio {
+            guard let audio, abs(audio.start - video.start) <= playedTracksStartToleranceSeconds else { return nil }
+            played = max(played, audio.seconds)
+        }
+        let coverage = (Double(last) - Double(first)) * Double(videoTimeBase.num) / Double(videoTimeBase.den)
+        guard played < containerSeconds, coverage < video.seconds,
+              !keyframeIndexIsTrustworthy(
+                keyframes: keyframes, videoTimeBase: videoTimeBase, sourceDurationSeconds: containerSeconds),
+              keyframeIndexIsTrustworthy(
+                keyframes: keyframes, videoTimeBase: videoTimeBase, sourceDurationSeconds: played) else { return nil }
+        return played
+    }
+
     /// What a bitstream scan learned about the source's random-access spacing (#358).
     enum KeyframeSpacing: Equatable {
         /// Two consecutive IRAPs were seen this far apart.

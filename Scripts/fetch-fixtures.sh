@@ -24,6 +24,11 @@
 #   bridge-eac3-51.mkv            - 5.1 PCM in MKV, drives the EAC3 audio bridge (AE#561 follow-up)
 #   eac3-short-frames.mkv         - E-AC-3 5.1 with three blocks per syncframe (AE#1465)
 #   audio-tail.mkv                - 6 s of video, 70 s of audio, interleaved by time (AE#962)
+#   unplayed-audio-tail.{mkv,mp4} - 6 s of video and audio, and a second audio track of 70 s
+#   unplayed-audio-tail-late.mkv  - the same, with timestamps that start at 40 s
+#   unplayed-audio-tail-stats.mkv - the late one, with mkvmerge's statistics tag on each track
+#   late-audio-tail.mp4           - 6 s of video, and 60 s of audio that starts at 30 s
+#   fragmented-long.mp4           - 100 s in 10 s fragments, no mfra
 #   letterbox239.mp4              - a 2.39 picture with black bars painted into 640x360 (Sodalite#118)
 #
 # Real-world DV / Atmos / multichannel sources have to come from your
@@ -483,6 +488,38 @@ ffmpeg -hide_banner -loglevel error -y \
 ffmpeg -hide_banner -loglevel error -y -i "$FIXTURES_DIR/audio-tail-raw.mkv" -c copy \
     -max_interleave_delta 0 "$FIXTURES_DIR/audio-tail.mkv"
 rm -f "$FIXTURES_DIR/audio-tail-raw.mkv"
+
+# The second audio track sets the container's duration, over 60 s past the last keyframe.
+echo "→ unplayed-audio-tail.mkv, .mp4 (video and audio 0-6 s, second audio 0-70 s)"
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "testsrc2=size=320x180:rate=24:duration=6" \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=6" \
+    -f lavfi -i "sine=frequency=220:sample_rate=48000:duration=70" \
+    -map 0:v -map 1:a -map 2:a -c:v libx264 -preset veryfast -pix_fmt yuv420p -b:v 200k \
+    -g 24 -sc_threshold 0 -c:a aac -ac 2 -disposition:a:0 default -disposition:a:1 0 \
+    "$FIXTURES_DIR/unplayed-audio-tail.mkv"
+ffmpeg -hide_banner -loglevel error -y -i "$FIXTURES_DIR/unplayed-audio-tail.mkv" -map 0 -c copy \
+    "$FIXTURES_DIR/unplayed-audio-tail.mp4"
+ffmpeg -hide_banner -loglevel error -y -i "$FIXTURES_DIR/unplayed-audio-tail.mkv" -map 0 -c copy \
+    -output_ts_offset 40 -avoid_negative_ts disabled "$FIXTURES_DIR/unplayed-audio-tail-late.mkv"
+ffmpeg -hide_banner -loglevel error -y -i "$FIXTURES_DIR/unplayed-audio-tail.mkv" -map 0 -c copy \
+    -output_ts_offset 40 -avoid_negative_ts disabled -metadata:s _STATISTICS_WRITING_APP=mkvmerge \
+    "$FIXTURES_DIR/unplayed-audio-tail-stats.mkv"
+
+# Stated track lengths that don't say where the tracks end: audio that starts late, and a fragmented file
+# that a forward-only source has read only in part.
+echo "→ late-audio-tail.mp4, fragmented-long.mp4"
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "testsrc2=size=320x180:rate=24:duration=6" \
+    -itsoffset 30 -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=60" \
+    -map 0:v -map 1:a -c:v libx264 -preset veryfast -pix_fmt yuv420p -b:v 200k \
+    -g 24 -sc_threshold 0 -c:a aac -ac 2 "$FIXTURES_DIR/late-audio-tail.mp4"
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "testsrc2=size=320x180:rate=24:duration=100" \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=100" \
+    -map 0:v -map 1:a -c:v libx264 -preset veryfast -pix_fmt yuv420p -b:v 200k \
+    -g 24 -sc_threshold 0 -c:a aac -ac 2 -movflags empty_moov+default_base_moof+skip_trailer \
+    -frag_duration 10000000 "$FIXTURES_DIR/fragmented-long.mp4"
 
 # A 2.39 picture painted into a 16:9 raster, the shape PictureAreaScanner exists for.
 echo "→ letterbox239.mp4 (2.39 picture letterboxed into 640x360, keyframe every second)"

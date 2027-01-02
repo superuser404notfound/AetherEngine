@@ -49,7 +49,8 @@ enum SourcePrewarmStartPoint {
     }
 
     /// Nil wherever the session would not plan from an index either (no Cues, a `moov` past the warm
-    /// head, MPEG-TS), and where the position falls into the first segment, which the head covers.
+    /// head, MPEG-TS), and where the position falls into the first segment, which the head covers. Also nil when
+    /// an unplayed track outlasts the film (`playedTracksDuration`): which audio will play isn't known here.
     static func locate(head: Data, tail: ResidentSpan?, total: Int64,
                        startPosition: Double, vodSegmentDuration: Double?) -> Point? {
         guard startPosition.isFinite, startPosition > 0 else { return nil }
