@@ -306,7 +306,7 @@ A third case is 24p film, where the pulldown retimer decides which packets reach
 
 The opposite case is a first sample that decodes before the previous one ended. movenc then drops its presentation time and shows the frame at its decode time, on top of a neighbour. A fraction of a millisecond is enough, for example when one decode time took its grid slot and the next one did not. It can happen at every fragment, and a long segment is flushed as several. So `MP4SegmentMuxer` moves such a decode time up to the end of the previous sample (AE#1376).
 
-**When the declared rate is not a standard rate.** Then `SourceFrameRateMeasurement` fits the rate to the head packets that `find_stream_info` already queued (peeked, not consumed), and the load uses that instead (Sodalite#236). This matters because mkvmerge writes the first frame's duration as a track's DefaultDuration, so film carrying 2:3 pulldown timing declares 20 fps while it runs at 23.976.
+**When the declared rate is not a standard rate.** Then `SourceFrameRateMeasurement` fits a rate to the times of the first frames, and the load uses that instead (Sodalite#236). An MP4 names those times in its sample table, which is in memory once the file is open, so no packet is read for it. Any other container, and an MP4 with fewer than 48 indexed frames, is measured on the head packets that `find_stream_info` already queued and as many more as it needs (peeked, not consumed). This matters because mkvmerge writes the first frame's duration as a track's DefaultDuration, so film carrying 2:3 pulldown timing declares 20 fps while it runs at 23.976.
 
 ### 2:3 pulldown timing on 24p film
 

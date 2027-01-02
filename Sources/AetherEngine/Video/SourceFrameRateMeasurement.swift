@@ -54,8 +54,17 @@ enum SourceFrameRateMeasurement {
 
     /// Reads the head video timestamps without consuming them (`Demuxer.peekPackets`: playback gets
     /// the same packets next) and measures them. Blocking; call off the main actor.
+    ///
+    /// An MP4 names the time of every frame in its sample table, which is in memory once it is open, so
+    /// nothing is read for it. Its picture and sound can also lie far apart: on a file that keeps them 9 MB
+    /// apart, over an origin that serves one connection, reading 120 frames in file order moved the
+    /// connection back and forth for 4.6 s before the first picture.
     static func measure(demuxer: Demuxer, videoStreamIndex: Int32, declared: AVRational,
                         timeBase: AVRational) -> AVRational? {
+        let indexed = demuxer.sampleTableTimestamps(streamIndex: videoStreamIndex, limit: targetFrames)
+        if indexed.count >= minimumFrames {
+            return measuredRate(declared: declared, videoPts: indexed, timeBase: timeBase)
+        }
         var pts: [Int64] = []
         var bytes = 0
         try? demuxer.peekPackets(maxPackets: packetBudget) { packet in
