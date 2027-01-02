@@ -6716,7 +6716,8 @@ public final class AetherEngine: ObservableObject {
                     capabilities: sessionDisplayCaps)
                 detectedRate = Self.detectFrameRate(stream: stream)
                 // Sodalite#236: an odd declared rate (a Matroska DefaultDuration of 50 ms on 2:3 film
-                // reads as 20 fps) is checked against the packets find_stream_info already queued.
+                // reads as 20 fps) is checked against an MP4's sample table, or else against the head packets
+                // (`SourceFrameRateMeasurement`).
                 let declaredRate = stream.pointee.avg_frame_rate.num > 0
                     ? stream.pointee.avg_frame_rate : stream.pointee.r_frame_rate
                 if !options.isLive, declaredRate.num > 0, declaredRate.den > 0,
