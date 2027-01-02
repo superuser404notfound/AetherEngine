@@ -10,6 +10,10 @@ the public-API contract.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [8.2.0] - 2027-01-02
+
 ### Added
 
 - **`LoadOptions.prefersHLSIngest` plays a finished MPEG-TS playlist through the engine instead of AVPlayer.** It is meant for
