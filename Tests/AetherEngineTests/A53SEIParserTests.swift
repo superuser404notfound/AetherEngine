@@ -115,10 +115,10 @@ struct A53SEIParserTests {
         let noCaptions: [UInt8] = [0x00, 0x00, 0x00, 0x01, 0x06, 0x04, 0x02, 0xAA, 0xBB, 0x80]
         #expect(parse(noCaptions).isEmpty)
         noCaptions.withUnsafeBufferPointer {
-            #expect(!A53SEIParser.mayContainA53($0.baseAddress!, $0.count))
+            #expect(!A53SEIParser.mayContainA53($0.baseAddress!, $0.count, codec: .h264, framing: .annexB))
         }
         Self.h264AnnexBOneTriplet.withUnsafeBufferPointer {
-            #expect(A53SEIParser.mayContainA53($0.baseAddress!, $0.count))
+            #expect(A53SEIParser.mayContainA53($0.baseAddress!, $0.count, codec: .h264, framing: .annexB))
         }
     }
 

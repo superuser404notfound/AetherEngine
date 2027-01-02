@@ -43,15 +43,10 @@ enum A53SEIParser {
         }
     }
 
-    /// Cheap prefilter so packets without captions skip the NAL walk. "GA94" contains no zero
-    /// pair, so no emulation-prevention byte can split it; false positives (slice data) are
-    /// rejected by the structural parse in `triplets(in:...)`.
-    static func mayContainA53(_ data: UnsafePointer<UInt8>, _ size: Int) -> Bool {
-        guard size >= 4 else { return false }
-        return ga94Needle.withUnsafeBufferPointer { memmem(data, size, $0.baseAddress, $0.count) != nil }
-    }
-
-    /// The prefilter for a packet of known framing, which looks in the SEI units only (`SEIByteSearch`).
+    /// Cheap prefilter so packets without captions skip the NAL walk. It looks in the SEI units only when
+    /// the packet is length-prefixed (`SEIByteSearch`). "GA94" contains no zero pair, so no
+    /// emulation-prevention byte can split it; false positives are rejected by the structural parse in
+    /// `triplets(in:...)`.
     static func mayContainA53(_ data: UnsafePointer<UInt8>, _ size: Int, codec: CodecKind, framing: NALFraming) -> Bool {
         SEIByteSearch.finds(ga94Needle, in: data, size: size, isHEVC: codec == .hevc, framing: framing)
     }
