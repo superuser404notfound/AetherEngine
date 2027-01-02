@@ -90,9 +90,14 @@ final class ExtractorYieldState: @unchecked Sendable {
         return (_active, _session, _consecutiveHealthyTicks)
     }
 
-    func shouldYieldNow() -> Bool {
+    /// `localFile` is for stills read from a disk in this device. They take no link from the session, and
+    /// the native path leaves the decode to AVPlayer. Every seek empties the forward buffer, and holding
+    /// local stills back for it froze the picture under a second swipe (AetherPlayer#21). Where the
+    /// session decodes on the CPU itself (the software host, the AirPlay video transcode) the gate stays.
+    func shouldYieldNow(localFile: Bool = false) -> Bool {
         let snap = snapshot()
         guard snap.active else { return false }
+        if localFile, let session = snap.session, session.videoTranscodeStatus == nil { return false }
         return FrameExtractor.shouldYield(
             restartInFlight: snap.session?.restartInFlight ?? false,
             consecutiveHealthyTicks: snap.consecutiveHealthyTicks
@@ -130,7 +135,7 @@ extension AetherEngine {
                               selectTitleID: activeDiscTitleID,
                               decryption: loadedOptions.decryption,
                               sourceByteStore: sourceByteStore,
-                              yieldWhile: sessionYieldSignal())
+                              yieldWhile: sessionYieldSignal(reading: url))
     }
 
     /// Session-coupled extractor over a HOST-chosen URL: stills often come from the original
@@ -143,14 +148,22 @@ extension AetherEngine {
     /// On a one-request origin it does not, and sends its own requests.
     public func makeFrameExtractor(url: URL, httpHeaders: [String: String] = [:]) -> FrameExtractor {
         FrameExtractor(url: url, httpHeaders: httpHeaders, sessionByteStores: sessionByteStores,
-                       yieldWhile: sessionYieldSignal())
+                       yieldWhile: sessionYieldSignal(reading: url))
     }
 
     /// Starvation signal for session-coupled extractors. Reads live state at call time (the
     /// host may build the extractor before the session finishes wiring); no active pipeline
     /// means no gate.
-    private func sessionYieldSignal() -> (@Sendable () -> Bool) {
+    private func sessionYieldSignal(reading url: URL? = nil) -> (@Sendable () -> Bool) {
         let state = extractorYieldState
-        return { state.shouldYieldNow() }
+        let localFile = url.map(Self.isOnLocalDisk) ?? false
+        return { state.shouldYieldNow(localFile: localFile) }
+    }
+
+    /// A file on a mounted network share comes over a link like any stream, also behind a symlink, whose
+    /// own volume would answer otherwise.
+    nonisolated static func isOnLocalDisk(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        return (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal ?? false
     }
 }

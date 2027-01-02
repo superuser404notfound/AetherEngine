@@ -47,6 +47,20 @@ struct ExtractorYieldStateTests {
         #expect(!state.shouldYieldNow())
     }
 
+    @Test("a local file is held back on the software path only (AetherPlayer#21)", .timeLimit(.minutes(3)))
+    func localFileYieldsOnlyInSoftware() throws {
+        let state = ExtractorYieldState()
+        let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nowhere.mkv"), dvModeAvailable: false)
+        state.activate(session: session)
+        #expect(state.shouldYieldNow())
+        #expect(!state.shouldYieldNow(localFile: true))
+        state.activatePipeline()
+        #expect(state.shouldYieldNow(localFile: true))
+
+        #expect(AetherEngine.isOnLocalDisk(FileManager.default.temporaryDirectory))
+        #expect(!AetherEngine.isOnLocalDisk(try #require(URL(string: "https://origin.example/film.mkv"))))
+    }
+
     private func verdict(_ state: PlaybackState, live: Bool = false, rebuffering: Bool = false,
                          cushion: Double? = 0.4, runway: Int? = 8 * 1_048_576) -> Bool? {
         ExtractorYieldState.softwareTickVerdict(state: state, isLive: live, isRebuffering: rebuffering,

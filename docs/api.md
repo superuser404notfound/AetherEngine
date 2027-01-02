@@ -3183,6 +3183,8 @@ A session-coupled extractor (`makeFrameExtractor()`, `makeFrameExtractor(url:htt
 
 Two cases differ. A live session skips the 4 MB rule, because near the edge the reader only holds what the origin has sent so far. A tick during a seek or a load gives no verdict, so the healthy run keeps counting and previews come back right after the seek.
 
+A file on a disk in the device does not yield on the native path. Its stills use no link, so there is nothing to step aside for. The one exception is a session that transcodes its video for an AirPlay receiver, which needs the CPU. A file on a mounted network share yields like a stream.
+
 ### Finding the picture area
 
 `PictureAreaScanner` learns where the picture sits inside the frame, for a film whose black bars are painted into the raster. It samples keyframes through any `StillSource` and returns a `PictureArea`: a normalized `rect`, the cinema ratio it snapped to (`snappedRatio`), and `isFullFrame`.

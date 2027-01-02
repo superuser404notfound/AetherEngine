@@ -26,6 +26,11 @@ the public-API contract.
   had two threads at the priority of scrub previews, which an iPhone runs on its slow cores. Every decoded capture
   also logs how long the decode, the buffer and the image took (`[FrameCapture]`).
 
+- **Scrub stills of a local file no longer stop for three seconds after a seek.** A session's extractor steps aside until
+  the forward buffer has been healthy for three ticks, and every seek empties that buffer. So a second scrub right
+  after the first got no picture at all. Stills read from a disk in the device take no link from playback, and on the
+  native path they now come at once (AetherPlayer#21).
+
 - **Playing an MP4 or MKV no longer reads every video packet twice to look for HDR10+ and captions.** Both prefilters
   searched the whole packet, picture included, for as long as the title played. They now look in its SEI units only and
   step over the slices by their length prefix. On 15 s of 4K HEVC at 25 Mbit/s one search took 25 ms on an M-series
