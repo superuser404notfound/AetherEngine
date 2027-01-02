@@ -609,6 +609,13 @@ public final class Demuxer: @unchecked Sendable {
     /// reposition and by `close()`. Guarded by `accessLock`.
     private var peekedPackets: [UnsafeMutablePointer<AVPacket>] = []
 
+    /// How many packets the open-time checks hold back for playback.
+    var heldPacketCount: Int {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        return peekedPackets.count
+    }
+
     /// One already requested key packet, not a read-ahead. Guarded by accessLock.
     private var packingSample: (index: Int32, receive: @Sendable ([UInt8]) -> Void)?
 
@@ -3860,6 +3867,27 @@ public final class Demuxer: @unchecked Sendable {
             result.append((pts: placed, pos: moof))
         }
         return result.count >= 2 ? result : nil
+    }
+
+    /// The decode times of the first `limit` frames of `streamIndex` as an MP4's sample table names them, or
+    /// an empty list for any other container: those index keyframes only. Reads nothing from the source.
+    /// Frames an edit list drops are left out, as the demuxer never returns them.
+    func sampleTableTimestamps(streamIndex: Int32, limit: Int) -> [Int64] {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard let ctx = formatContext, let name = ctx.pointee.iformat?.pointee.name,
+              String(cString: name).split(separator: ",").contains("mov"),
+              streamIndex >= 0, streamIndex < Int32(ctx.pointee.nb_streams),
+              let stream = ctx.pointee.streams[Int(streamIndex)] else { return [] }
+        var times: [Int64] = []
+        for i in 0..<avformat_index_get_entries_count(stream) {
+            guard times.count < limit else { break }
+            // AVINDEX_DISCARD_FRAME = 0x0002.
+            guard let entry = avformat_index_get_entry(stream, i), entry.pointee.flags & 0x0002 == 0,
+                  entry.pointee.timestamp != Int64.min else { continue }
+            times.append(entry.pointee.timestamp)
+        }
+        return times
     }
 
     /// `indexedKeyframes` with each entry's byte position in the source (AE#783), -1 where the index

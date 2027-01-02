@@ -37,6 +37,11 @@ the public-API contract.
   the multiple before the request, in SDR, the gate now opens on the first reading. 25 fps on a 50 Hz TV is the same
   case. The hold stays when the engine can tell that the home screen is in HDR, and after a title that proved the TV's HDR
   until the app goes to the background. An Apple TV that reports no HDR headroom can hide an HDR home screen.
+- **An MP4 with an unusual declared frame rate opens without reading its first 120 frames.** The rate check read them
+  in file order. On a file that keeps picture and sound 9 MB apart, over an origin that serves one connection, that
+  moved the connection back and forth for 4.6 s before the first picture. An MP4's sample table names the time of every
+  frame and is in memory once the file is open, so the rate is now measured from it and nothing is read. Matroska is
+  measured as before, its index holds keyframes only.
 
 ## [8.1.0] - 2027-01-01
 
