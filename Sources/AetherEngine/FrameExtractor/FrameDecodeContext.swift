@@ -148,8 +148,8 @@ final class FrameDecodeContext: @unchecked Sendable {
     }
 
     /// Thread budget for a screenshot over a natively played session (AE#1554). Someone waits for it, and
-    /// AVPlayer decodes the video in hardware, so there is no software decode to starve. Two cores stay
-    /// free for the segment producer and the audio.
+    /// AVPlayer decodes the video in hardware, so there is no software decode to starve. From four cores up,
+    /// two stay free for the segment producer and the audio.
     static func screenshotThreadCount(activeProcessorCount: Int) -> Int {
         return max(stillExtractionThreadCount(activeProcessorCount: activeProcessorCount),
                    min(4, activeProcessorCount - 2))

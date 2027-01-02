@@ -146,14 +146,14 @@ enum DolbyVisionStillConverter {
 
     /// BT.2020 LMS -> RGB (Hunt-Pointer-Estevez, no crosstalk), applied after the RPU
     /// rgb_to_lms matrix. Constant from libplacebo's Dolby Vision path.
-    private static let lms2rgb: [Double] = [
+    static let lms2rgb: [Double] = [
          3.06441879, -2.16597676,  0.10155818,
         -0.65612108,  1.78554118, -0.12943749,
          0.01736321, -0.04725154,  1.03004253,
     ]
 
     /// Linear BT.2020 -> BT.709 gamut conversion.
-    private static let bt2020to709: [Double] = [
+    static let bt2020to709: [Double] = [
          1.660491, -0.587641, -0.072850,
         -0.124550,  1.132900, -0.008349,
         -0.018151, -0.100579,  1.118730,

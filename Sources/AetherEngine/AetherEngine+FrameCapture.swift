@@ -26,8 +26,8 @@ public enum FrameCapturePolicy: Sendable {
 public enum FrameCaptureOutput: Sendable {
     /// `CapturedFrame.image`, and the frame in its own depth and colour as `CapturedFrame.pixelBuffer`.
     case imageAndPixelBuffer
-    /// Only `CapturedFrame.image`, the same one. `pixelBuffer` is nil and is not made, which saves a decoded
-    /// Dolby Vision Profile 5 frame its second conversion.
+    /// Only `CapturedFrame.image`, the same one. `pixelBuffer` is nil. On the `.decoded` route it is not
+    /// made at all, which saves a Dolby Vision Profile 5 frame its second conversion.
     case imageOnly
 }
 
@@ -151,7 +151,10 @@ extension AetherEngine {
                            category: .engine)
             return nil
         }
-        let extractor = FrameExtractor(screenshotReader: reader, formatHint: "mp4")
+        let extractor = sessionVideoTranscodeCodec == nil
+            ? FrameExtractor(screenshotReader: reader, formatHint: "mp4")
+            // The producer decodes this one in software for an AirPlay receiver, so the screenshot stands back.
+            : FrameExtractor(reader: reader, formatHint: "mp4")
         let offset = max(0, itemSeconds - source.startSeconds)
         let captured = await Self.boundedDecode(on: extractor) {
             await $0.capture(.afterFirstFrame(offset), withBuffer: output != .imageOnly)

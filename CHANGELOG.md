@@ -13,7 +13,7 @@ the public-API contract.
 ### Added
 
 - **`captureDisplayedFrame(output: .imageOnly)` makes only the sRGB picture (AE#1554, asked for by @meguoe).** `pixelBuffer` is
-  nil then, and the time to make it is saved. The default still gives both. See
+  nil then, and a decoded capture saves the time to make it. The default still gives both. See
   [api.md](docs/api.md#the-frame-on-screen).
 
 ### Changed

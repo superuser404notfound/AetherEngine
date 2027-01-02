@@ -2946,7 +2946,7 @@ if let frame = await engine.captureDisplayedFrame() {
 
 **A screenshot that leaves the player alone.** Attaching the output can flash the picture on some devices (AE#1499, seen on an iPhone 12 Pro Max). `captureDisplayedFrame(.decodedOnly)` never attaches one and never reads the renderer. It decodes the frame at the playhead: from the segment the session holds on the native path, with a second reader of the source on the software path. `route` is always `.decoded`. It answers nil where the decode cannot run (see below) and does not fall back to the output. A live session therefore always gets nil.
 
-**Only the sRGB picture.** `captureDisplayedFrame(output: .imageOnly)` leaves `pixelBuffer` nil and does not make one. `image` is the same. It saves a decoded Dolby Vision Profile 5 frame its second conversion, and a decoded frame of any other kind a copy. It combines with both policies.
+**Only the sRGB picture.** `captureDisplayedFrame(output: .imageOnly)` leaves `pixelBuffer` nil. `image` is the same. On the `.decoded` route the buffer is not made at all, which saves a Dolby Vision Profile 5 frame its second conversion and any other frame a copy. A frame read off the screen takes as long as before. It combines with both policies.
 
 **How each path reads the frame, with the default `.screenFirst`:**
 
