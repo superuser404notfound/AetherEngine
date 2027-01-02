@@ -26,6 +26,11 @@ the public-API contract.
   had two threads at the priority of scrub previews, which an iPhone runs on its slow cores. Every decoded capture
   also logs how long the decode, the buffer and the image took (`[FrameCapture]`).
 
+- **Playing an MP4 or MKV no longer reads every video packet twice to look for HDR10+ and captions.** Both prefilters
+  searched the whole packet, picture included, for as long as the title played. They now look in its SEI units only and
+  step over the slices by their length prefix. On 15 s of 4K HEVC at 25 Mbit/s one search took 25 ms on an M-series
+  Mac and now takes about 0.001 ms. What is found does not change. Annex B and AV1 are searched as before.
+
 - **The `DolbyVisionStillReshaping` trait is on by default.** A host that lists no traits now gets scrub thumbnails,
   I-frame stills and HDR captures of Dolby Vision Profile 5 and AV1 Profile 10.0 titles. Without it
   `scrubThumbnail` answers nil for such a title, so a host that did not draw `showScrubPreview` showed no preview at

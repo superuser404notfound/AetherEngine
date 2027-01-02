@@ -25,7 +25,7 @@ extension HDR10PlusMetadataScan {
         av_packet_side_data_remove(packet.pointee.side_data, &packet.pointee.side_data_elems, AV_PKT_DATA_DYNAMIC_HDR10_PLUS)
         guard codecID == AV_CODEC_ID_HEVC || codecID == AV_CODEC_ID_H264,
               let data = packet.pointee.data, packet.pointee.size > 0,
-              mayContainT35Header(data, size: Int(packet.pointee.size)) else { return 0 }
+              mayContainT35Header(data, size: Int(packet.pointee.size), codecID: codecID, framing: framing) else { return 0 }
         let size = Int(packet.pointee.size)
         let bytes = UnsafeBufferPointer(start: data, count: size)
         var out: [UInt8] = []

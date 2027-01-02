@@ -51,11 +51,16 @@ enum A53SEIParser {
         return ga94Needle.withUnsafeBufferPointer { memmem(data, size, $0.baseAddress, $0.count) != nil }
     }
 
+    /// The prefilter for a packet of known framing, which looks in the SEI units only (`SEIByteSearch`).
+    static func mayContainA53(_ data: UnsafePointer<UInt8>, _ size: Int, codec: CodecKind, framing: NALFraming) -> Bool {
+        SEIByteSearch.finds(ga94Needle, in: data, size: size, isHEVC: codec == .hevc, framing: framing)
+    }
+
     /// All A53 `cc_data` triplets in the packet, in bitstream (decode) order.
     static func triplets(
         in data: UnsafePointer<UInt8>, size: Int, codec: CodecKind, framing: NALFraming
     ) -> [CCDataParser.CCTriplet] {
-        guard mayContainA53(data, size) else { return [] }
+        guard mayContainA53(data, size, codec: codec, framing: framing) else { return [] }
         var out: [CCDataParser.CCTriplet] = []
         forEachSEIRBSP(data, size, codec: codec, framing: framing) { rbsp in
             forEachSEIPayload(rbsp) { type, offset, payloadSize in
