@@ -73,6 +73,9 @@ struct CaptureDisplayedFrameTests {
         let shown = try #require(host.displayedFrame())
         #expect(CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue()
                 != CVPixelBufferGetIOSurface(shown)?.takeUnretainedValue())
+        let pictureOnly = try #require(await engine.captureDisplayedFrame(output: .imageOnly))
+        #expect(pictureOnly.route == .displayed)
+        #expect(pictureOnly.pixelBuffer == nil)
 
         // An upscale stage's frames are display-sized, so the capture decodes the source frame instead.
         host.upscalePlan = UpscalePlan(sourceWidth: 128, sourceHeight: 72, mlScale: nil,
@@ -106,6 +109,11 @@ struct CaptureDisplayedFrameTests {
         #expect(CVPixelBufferGetHeight(buffer) == 72)
         #expect(frame.image.width == 128)
         #expect(frame.image.height == 72)
+        // AE#1554: the same picture without the buffer nobody asked for.
+        let pictureOnly = try #require(await engine.captureDisplayedFrame(output: .imageOnly))
+        #expect(pictureOnly.route == .decoded)
+        #expect(pictureOnly.pixelBuffer == nil)
+        #expect(pictureOnly.image.width == 128)
     }
 
     @Test("Dolby Vision and external playback never read the native output")

@@ -147,6 +147,16 @@ final class FrameDecodeContext: @unchecked Sendable {
         return max(1, min(2, activeProcessorCount))
     }
 
+    /// Thread budget for a screenshot over a natively played session (AE#1554). Someone waits for it, and
+    /// AVPlayer decodes the video in hardware, so there is no software decode to starve. Two cores stay
+    /// free for the segment producer and the audio.
+    static func screenshotThreadCount(activeProcessorCount: Int) -> Int {
+        return max(stillExtractionThreadCount(activeProcessorCount: activeProcessorCount),
+                   min(4, activeProcessorCount - 2))
+    }
+    /// Set before the first open, decode-queue only after that.
+    var usesScreenshotThreads = false
+
     /// Wall-clock ceiling for a single still/thumbnail decode's HTTP reads. A healthy
     /// chunk returns far sooner; this only bounds a genuinely stalled remote source so
     /// a frozen read cannot pin the FrameExtractor's serial decode queue (issue #27).
@@ -453,8 +463,10 @@ final class FrameDecodeContext: @unchecked Sendable {
                 } else {
                     ctx.pointee.get_format = FFmpegDecoderContext.softwareOnlyGetFormat
                 }
-                ctx.pointee.thread_count = Int32(Self.stillExtractionThreadCount(
-                    activeProcessorCount: ProcessInfo.processInfo.activeProcessorCount))
+                let cores = ProcessInfo.processInfo.activeProcessorCount
+                ctx.pointee.thread_count = Int32(usesScreenshotThreads
+                    ? Self.screenshotThreadCount(activeProcessorCount: cores)
+                    : Self.stillExtractionThreadCount(activeProcessorCount: cores))
                 ctx.pointee.thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE
             }
         } catch FFmpegDecoderContext.Failure.allocation {
@@ -536,8 +548,8 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// A resident decode always stops at the 750 ms / 900 packet bound; `bounded` applies the same
     /// bound to a decode of any other kind.
     ///
-    /// `reportBuffer` gets the decoded frame at source size in its own depth and colour, just before its
-    /// image is made (`DecodedStillBuffer`).
+    /// `capture` gets the decoded frame at source size in its own depth and colour if it asks for it, made
+    /// just before the image (`DecodedStillBuffer`), and how long each step took.
     func decodeFrame(
         at seconds: Double,
         mode: FrameMode,
@@ -549,7 +561,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         reportResidentTime: ((Double, Bool) -> Void)? = nil,
         residentDeadline: ContinuousClock.Instant? = nil,
         reportDecodedTime: ((Double?) -> Void)? = nil,
-        reportBuffer: ((CVPixelBuffer) -> Void)? = nil,
+        capture: StillCapture? = nil,
         bounded: Bool = false
     ) -> CGImage? {
         guard isOpen, let ctx = codecContext, let demuxer else { return nil }
@@ -692,10 +704,13 @@ final class FrameDecodeContext: @unchecked Sendable {
             let width = mode.usesTargetWidth
                 ? targetWidth
                 : Self.clampedWidth(frame: f, sar: sar, maxSize: maxSize)
+            capture?.finish(.decode)
+            defer { capture?.finish(.image) }
             // After the transfer, so a VideoToolbox frame comes through the same path.
-            if let reportBuffer, let buffer = DecodedStillBuffer.buffer(
-                from: f, sar: sar, isDolbyVisionNoBaseLayer: isDolbyVisionNoBaseLayer, hdr10: hdr10) {
-                reportBuffer(buffer)
+            if let capture, capture.wantsBuffer {
+                capture.buffer = DecodedStillBuffer.buffer(
+                    from: f, sar: sar, isDolbyVisionNoBaseLayer: isDolbyVisionNoBaseLayer, hdr10: hdr10)
+                capture.finish(.pixelBuffer)
                 // A reshaped frame took its time, and the image takes it again.
                 if isCancelled() { return nil }
             }
@@ -795,7 +810,8 @@ final class FrameDecodeContext: @unchecked Sendable {
                 // AE#499: before the DV, tone-map and sws branches below read it, and before the
                 // hardware transfer copies its props onto the software frame.
                 ColorDescription.backfill(frame: f, container: containerColor)
-                if reportBuffer != nil {
+                if let capture {
+                    capture.decodedFrames += 1
                     hdr10 = HDR10StaticMetadataSEI.fromFrameSideData(f).filling(from: hdr10)
                 }
 
@@ -829,7 +845,7 @@ final class FrameDecodeContext: @unchecked Sendable {
                         reportResidentTime: reportResidentTime,
                         residentDeadline: deadline,
                         reportDecodedTime: reportDecodedTime,
-                        reportBuffer: reportBuffer,
+                        capture: capture,
                         bounded: bounded)
                 }
                 if let residentTarget {
@@ -852,6 +868,39 @@ final class FrameDecodeContext: @unchecked Sendable {
                 reportDecodedTime?(decodedSeconds)
                 return image
             }
+        }
+    }
+
+    /// What a capture wants from the decode besides its image, and what it learned (AE#1554). Used on
+    /// the extractor's queue only.
+    final class StillCapture {
+        let wantsBuffer: Bool
+        var buffer: CVPixelBuffer?
+        var decodedFrames = 0
+        private var spent: [Step: Duration] = [:]
+        private var mark = ContinuousClock.now
+
+        enum Step {
+            /// Opening the source, reading and decoding up to the frame.
+            case decode
+            case pixelBuffer
+            case image
+        }
+
+        init(wantsBuffer: Bool) { self.wantsBuffer = wantsBuffer }
+
+        /// Books the time since the last step to `step`.
+        func finish(_ step: Step) {
+            let now = ContinuousClock.now
+            spent[step, default: .zero] += now - mark
+            mark = now
+        }
+
+        var summary: String {
+            func ms(_ step: Step) -> Int { Int((spent[step, default: .zero] / .milliseconds(1)).rounded()) }
+            return "\(decodedFrames) frames decoded in \(ms(.decode)) ms, "
+                + (wantsBuffer ? "pixel buffer \(ms(.pixelBuffer)) ms, " : "no pixel buffer, ")
+                + "image \(ms(.image)) ms"
         }
     }
 

@@ -44,4 +44,12 @@ struct FrameDecodeThreadBudgetTests {
         #expect(SoftwareVideoDecoder.playbackThreadCount(activeProcessorCount: 18, frameRate: frameRate) == threads)
         #expect(SoftwareVideoDecoder.playbackThreadCount(activeProcessorCount: 2, frameRate: frameRate) == min(2, threads))
     }
+
+    @Test("A screenshot of a native session takes up to four threads and leaves two cores")
+    func screenshotThreads() {
+        #expect(FrameDecodeContext.screenshotThreadCount(activeProcessorCount: 6) == 4)
+        #expect(FrameDecodeContext.screenshotThreadCount(activeProcessorCount: 8) == 4)
+        #expect(FrameDecodeContext.screenshotThreadCount(activeProcessorCount: 3) == 2)
+        #expect(FrameDecodeContext.screenshotThreadCount(activeProcessorCount: 1) == 1)
+    }
 }

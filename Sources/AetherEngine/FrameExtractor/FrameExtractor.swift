@@ -154,7 +154,7 @@ public actor FrameExtractor: StillSource {
     }
 
     private init(context: FrameDecodeContext, yieldWhile: (@Sendable () -> Bool)?, residentIdentity: String? = nil,
-                 idleInterval: Duration = .seconds(10)) {
+                 idleInterval: Duration = .seconds(10), qos: DispatchQoS = .utility) {
         self.context = context
         self.idleInterval = idleInterval
         self.residentIdentity = residentIdentity
@@ -164,8 +164,9 @@ public actor FrameExtractor: StillSource {
             snapshotLimit: 2,
             thumbnailBucketSeconds: 1.0
         )
-        // Still extraction is elective work and must yield to playback under CPU contention.
-        self.decodeQueue = DispatchQueue(label: "com.aetherengine.frameextractor", qos: .utility)
+        // Still extraction is elective work and must yield to playback under CPU contention. A screenshot is
+        // not (`init(screenshotReader:formatHint:)`).
+        self.decodeQueue = DispatchQueue(label: "com.aetherengine.frameextractor", qos: qos)
     }
 
     /// `selectTitleID` picks the disc title for a Blu-ray / DVD ISO URL (nil = main title); it lets a
@@ -217,6 +218,14 @@ public actor FrameExtractor: StillSource {
         self.init(context: FrameDecodeContext(reader: reader, formatHint: formatHint,
                                               selectTitleID: selectTitleID),
                   yieldWhile: yieldWhile)
+    }
+
+    /// For a screenshot over a natively played session: more threads, and a priority that reaches the fast
+    /// cores. At `.utility` an iPhone keeps the decode on its slow ones (AE#1554).
+    init(screenshotReader: IOReader, formatHint: String) {
+        let context = FrameDecodeContext(reader: screenshotReader, formatHint: formatHint)
+        context.usesScreenshotThreads = true
+        self.init(context: context, yieldWhile: nil, qos: .userInitiated)
     }
 
     init(residentReader: IOReader, formatHint: String, identity: String,
@@ -292,8 +301,9 @@ public actor FrameExtractor: StillSource {
         case afterFirstFrame(Double)
     }
 
-    /// One full-size still with the decoded frame behind it, for `captureDisplayedFrame()`. Uncached.
-    func capture(_ position: CapturePosition) async -> DecodedCapture? {
+    /// One full-size still, with the decoded frame behind it unless `withBuffer` is false, for
+    /// `captureDisplayedFrame()`. Uncached.
+    func capture(_ position: CapturePosition, withBuffer: Bool = true) async -> DecodedCapture? {
         let seconds: Double, offset: Double?
         switch position {
         case .source(let value): (seconds, offset) = (value, nil)
@@ -307,15 +317,17 @@ public actor FrameExtractor: StillSource {
         let result = await withTaskCancellationHandler {
             await runOnQueue { () -> DecodedCapture? in
                 guard !token.isCancelled else { return nil }
+                let still = FrameDecodeContext.StillCapture(wantsBuffer: withBuffer)
                 do { try context.ensureOpen() } catch {
                     FrameDecodeContext.logOpenFailure(error)
                     return nil
                 }
-                var buffer: CVPixelBuffer?
                 let image = context.decodeFrame(at: seconds, mode: .snapshot, targetWidth: 0, maxSize: nil,
                                                 afterFirstFrame: offset, isCancelled: { token.isCancelled },
-                                                reportBuffer: { buffer = $0 })
-                return image.map { DecodedCapture(image: $0, pixelBuffer: buffer) }
+                                                capture: still)
+                guard let image else { return nil }
+                EngineLog.emit("[FrameCapture] \(image.width)x\(image.height): \(still.summary)", category: .engine)
+                return DecodedCapture(image: image, pixelBuffer: still.buffer)
             }
         } onCancel: { token.cancel() }
         scheduleIdleClose()
@@ -558,7 +570,7 @@ public actor FrameExtractor: StillSource {
 /// What `FrameExtractor.capture(_:)` decoded. Nothing writes to the buffer after it was filled.
 struct DecodedCapture: @unchecked Sendable {
     let image: CGImage
-    /// Source size, own depth and colour. nil when none could be made, the image stands alone then.
+    /// Source size, own depth and colour. nil when none was asked for or none could be made.
     let pixelBuffer: CVPixelBuffer?
 }
 

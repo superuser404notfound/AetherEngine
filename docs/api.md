@@ -2946,6 +2946,8 @@ if let frame = await engine.captureDisplayedFrame() {
 
 **A screenshot that leaves the player alone.** Attaching the output can flash the picture on some devices (AE#1499, seen on an iPhone 12 Pro Max). `captureDisplayedFrame(.decodedOnly)` never attaches one and never reads the renderer. It decodes the frame at the playhead: from the segment the session holds on the native path, with a second reader of the source on the software path. `route` is always `.decoded`. It answers nil where the decode cannot run (see below) and does not fall back to the output. A live session therefore always gets nil.
 
+**Only the sRGB picture.** `captureDisplayedFrame(output: .imageOnly)` leaves `pixelBuffer` nil and does not make one. `image` is the same. It saves a decoded Dolby Vision Profile 5 frame its second conversion, and a decoded frame of any other kind a copy. It combines with both policies.
+
 **How each path reads the frame, with the default `.screenFirst`:**
 
 | Session | Route |
@@ -2961,7 +2963,7 @@ if let frame = await engine.captureDisplayedFrame() {
 - Profiles 7, 8 and AV1 10.1 / 10.4 give their base layer as it is, HDR10 or HLG. Profiles 8.2 and 9 have an SDR one. The RPU's per-frame mapping and an enhancement layer are not applied.
 - Profile 5 and AV1 Profile 10.0 have no such base layer. The frame is reshaped with its RPU to 10-bit BT.2020 PQ, without tone mapping. That needs the `DolbyVisionStillReshaping` trait, like the still itself.
 
-A decode route gives up after 10 s. A 4K Dolby Vision Profile 5 still takes about a second on an M1, on all cores, and a capture converts the frame twice, once for `image` and once for `pixelBuffer`.
+A decode route gives up after 10 s. Converting a 4K Dolby Vision Profile 5 frame takes about 0.1 s for `image` and 0.07 s for `pixelBuffer` on an M1, on all cores. Each decoded capture logs how long its steps took, for example `[FrameCapture] 3840x2160: 31 frames decoded in 700 ms, pixel buffer 60 ms, image 70 ms`. The decode starts at the keyframe before the playhead, so its share depends on where in the segment that is.
 
 **When it returns nil:**
 

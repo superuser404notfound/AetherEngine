@@ -10,7 +10,21 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Added
+
+- **`captureDisplayedFrame(output: .imageOnly)` makes only the sRGB picture (AE#1554, asked for by @meguoe).** `pixelBuffer` is
+  nil then, and the time to make it is saved. The default still gives both. See
+  [api.md](docs/api.md#the-frame-on-screen).
+
 ### Changed
+
+- **A Dolby Vision Profile 5 or AV1 Profile 10.0 still converts about five times as fast (AE#1554).** The conversion
+  called `pow` about fourteen times a pixel and read nested arrays there. It reads tables now. A 4K frame takes 0.1 s
+  for the image and 0.07 s for the HDR buffer on an M1, and together they took 0.7 to 0.8 s before. In three 4K frames
+  compared with the old output, fewer than 0.02 % of the values differ, by one step.
+- **A screenshot of a natively played title decodes on up to four threads and at user-initiated priority (AE#1554).** It
+  had two threads at the priority of scrub previews, which an iPhone runs on its slow cores. Every decoded capture
+  also logs how long the decode, the buffer and the image took (`[FrameCapture]`).
 
 - **The `DolbyVisionStillReshaping` trait is on by default.** A host that lists no traits now gets scrub thumbnails,
   I-frame stills and HDR captures of Dolby Vision Profile 5 and AV1 Profile 10.0 titles. Without it

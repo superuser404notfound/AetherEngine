@@ -22,6 +22,15 @@ public enum FrameCapturePolicy: Sendable {
     case decodedOnly
 }
 
+/// What `AetherEngine.captureDisplayedFrame(_:output:)` makes of the frame (AE#1554).
+public enum FrameCaptureOutput: Sendable {
+    /// `CapturedFrame.image`, and the frame in its own depth and colour as `CapturedFrame.pixelBuffer`.
+    case imageAndPixelBuffer
+    /// Only `CapturedFrame.image`, the same one. `pixelBuffer` is nil and is not made, which saves a decoded
+    /// Dolby Vision Profile 5 frame its second conversion.
+    case imageOnly
+}
+
 /// A full-resolution capture of the current frame (AE#1318).
 public struct CapturedFrame: @unchecked Sendable {
     /// The picture at source resolution in sRGB, 8 bits per channel. An HDR frame is tone-mapped
@@ -33,7 +42,7 @@ public struct CapturedFrame: @unchecked Sendable {
     ///
     /// Dolby Vision comes as its base layer (HDR10, HLG, or SDR for Profile 8.2 and 9), without the
     /// RPU's per-frame mapping, and Profile 5 / AV1 Profile 10.0 is reshaped to 10-bit BT.2020 PQ. nil when
-    /// no buffer could be made for the frame, `image` is all there is then.
+    /// no buffer could be made for the frame, `image` is all there is then, and with `.imageOnly`.
     public let pixelBuffer: CVPixelBuffer?
     public let route: FrameCaptureRoute
 }
@@ -62,7 +71,10 @@ extension AetherEngine {
     ///
     /// Attaching the output can flash the picture on some devices (AE#1499, an iPhone 12 Pro Max).
     /// `.decodedOnly` never attaches one: it takes the route Dolby Vision takes for every title.
-    public func captureDisplayedFrame(_ policy: FrameCapturePolicy = .screenFirst) async -> CapturedFrame? {
+    ///
+    /// A host that only saves the sRGB picture passes `.imageOnly` for `output`.
+    public func captureDisplayedFrame(_ policy: FrameCapturePolicy = .screenFirst,
+                                      output: FrameCaptureOutput = .imageAndPixelBuffer) async -> CapturedFrame? {
         let generation = loadGeneration
         if let host = nativeHost {
             // The source's format, not the published badge: `videoFormat` follows the display
@@ -72,24 +84,24 @@ extension AetherEngine {
             if Self.frameCaptureReadsNativeOutput(policy: policy, videoFormat: servedFormat,
                                                   externalPlaybackActive: Self.externalPlaybackActive(host)),
                let buffer = await host.captureDisplayedFrame(timeout: Self.frameCaptureNativeWait) {
-                let captured = await Self.capturedFrameOffMain(UncheckedSendable(buffer), format: nil, copies: false)
+                let captured = await Self.capturedFrameOffMain(UncheckedSendable(buffer), format: nil, copies: false, output: output)
                 guard generation == loadGeneration, nativeHost === host else { return nil }
                 if let captured { return captured }
             }
             guard generation == loadGeneration, nativeHost === host else { return nil }
             return await nativeSegmentCapture(itemSeconds: host.avPlayer.currentTime().seconds,
-                                              generation: generation)
+                                              generation: generation, output: output)
         }
         if let host = softwareHost {
             if policy == .screenFirst,
                !Self.heldPictureNeedsReshaping(videoFormat: sourceVideoFormat, dolbyVisionProfile: sourceDVProfile),
                let shown = host.capturableShownFrame() {
                 let captured = await Self.capturedFrameOffMain(UncheckedSendable(shown.frame),
-                                                               format: shown.format, copies: true)
+                                                               format: shown.format, copies: true, output: output)
                 guard generation == loadGeneration, softwareHost === host else { return nil }
                 if let captured { return captured }
             }
-            return await softwareDecodedCapture(host: host, generation: generation)
+            return await softwareDecodedCapture(host: host, generation: generation, output: output)
         }
         return nil
     }
@@ -107,23 +119,26 @@ extension AetherEngine {
     /// first takes the frame out of the renderer's pool (`detachedCopy`).
     nonisolated static func capturedFrameOffMain(_ shown: UncheckedSendable<CVPixelBuffer>,
                                                  format: CMFormatDescription?,
-                                                 copies: Bool) async -> CapturedFrame? {
+                                                 copies: Bool,
+                                                 output: FrameCaptureOutput = .imageAndPixelBuffer) async -> CapturedFrame? {
         await BlockingWork.detached(priority: .userInitiated) {
             let frame = copies ? detachedCopy(of: shown.value, format: format) : shown.value
-            return UncheckedSendable(frame.flatMap(capturedFrame(displayed:)))
+            return UncheckedSendable(frame.flatMap { capturedFrame(displayed: $0, output: output) })
         }.value.value
     }
 
-    nonisolated static func capturedFrame(displayed buffer: CVPixelBuffer) -> CapturedFrame? {
+    nonisolated static func capturedFrame(displayed buffer: CVPixelBuffer,
+                                          output: FrameCaptureOutput = .imageAndPixelBuffer) -> CapturedFrame? {
         guard let image = SoftwareStillExtractor.image(from: buffer, maxWidth: CVPixelBufferGetWidth(buffer)) else {
             return nil
         }
-        return CapturedFrame(image: image, pixelBuffer: buffer, route: .displayed)
+        return CapturedFrame(image: image, pixelBuffer: output == .imageOnly ? nil : buffer, route: .displayed)
     }
 
     /// The frame under the native playhead, decoded out of the segment the session already holds,
     /// so no second connection opens. VOD only: a live session's segments sit on another axis.
-    private func nativeSegmentCapture(itemSeconds: Double, generation: UInt64) async -> CapturedFrame? {
+    private func nativeSegmentCapture(itemSeconds: Double, generation: UInt64,
+                                      output: FrameCaptureOutput) async -> CapturedFrame? {
         guard !isLive, itemSeconds.isFinite, let session = nativeVideoSession, session.yieldsStills else {
             EngineLog.emit("[FrameCapture] native: no decode (live, no session or no stills)", category: .engine)
             return nil
@@ -136,9 +151,11 @@ extension AetherEngine {
                            category: .engine)
             return nil
         }
-        let extractor = FrameExtractor(reader: reader, formatHint: "mp4")
+        let extractor = FrameExtractor(screenshotReader: reader, formatHint: "mp4")
         let offset = max(0, itemSeconds - source.startSeconds)
-        let captured = await Self.boundedDecode(on: extractor) { await $0.capture(.afterFirstFrame(offset)) }
+        let captured = await Self.boundedDecode(on: extractor) {
+            await $0.capture(.afterFirstFrame(offset), withBuffer: output != .imageOnly)
+        }
         guard let captured, generation == loadGeneration else {
             EngineLog.emit("[FrameCapture] native: segment \(source.segmentIndex) decoded no frame", category: .engine)
             return nil
@@ -148,10 +165,13 @@ extension AetherEngine {
 
     /// The frame under the software playhead from a second reader of the source, on the source
     /// axis `seek(to:)` lands on. Not for live, whose source has no stable position to reopen at.
-    private func softwareDecodedCapture(host: SoftwarePlaybackHost, generation: UInt64) async -> CapturedFrame? {
+    private func softwareDecodedCapture(host: SoftwarePlaybackHost, generation: UInt64,
+                                        output: FrameCaptureOutput) async -> CapturedFrame? {
         guard !isLive, let extractor = makeFrameExtractor() else { return nil }
         let source = host.sourceSeconds(forSession: currentTime)
-        let captured = await Self.boundedDecode(on: extractor) { await $0.capture(.source(source)) }
+        let captured = await Self.boundedDecode(on: extractor) {
+            await $0.capture(.source(source), withBuffer: output != .imageOnly)
+        }
         guard let captured, generation == loadGeneration else {
             EngineLog.emit("[FrameCapture] software: no frame decoded at \(String(format: "%.3f", source))s", category: .engine)
             return nil
@@ -159,8 +179,8 @@ extension AetherEngine {
         return CapturedFrame(image: captured.image, pixelBuffer: captured.pixelBuffer, route: .decoded)
     }
 
-    /// The longest a decode route runs before the capture gives up. A 4K Profile 5 frame reshapes on
-    /// the CPU (about a second on all cores of an M1, longer on an older device), and a second reader of a slow origin needs its open; a hung one must not leave the host waiting.
+    /// The longest a decode route runs before the capture gives up. A 4K frame decodes
+    /// from its keyframe on the CPU, which takes seconds on an older device, and a second reader of a slow origin needs its open; a hung one must not leave the host waiting.
     nonisolated static let frameCaptureDecodeBudgetSeconds: Double = 10
 
     /// Runs `decode` on `extractor` for at most `frameCaptureDecodeBudgetSeconds`, then shuts the
