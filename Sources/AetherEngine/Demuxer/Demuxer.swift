@@ -3853,7 +3853,10 @@ public final class Demuxer: @unchecked Sendable {
                 if abs(start) <= HLSVideoEngine.playedTracksStartToleranceSeconds {
                     return StatedTrackLength(start: start, seconds: stated)
                 }
-                guard writtenByFFmpeg, stated > start else { return nil }
+                // mkvmerge keeps ffmpeg's global `ENCODER` tag when it remuxes, and adds this one beside its own length.
+                let mkvmergeTag = metadataValue(stream.pointee.metadata, key: "_STATISTICS_WRITING_APP",
+                                                flags: Int32(AV_DICT_IGNORE_SUFFIX))
+                guard writtenByFFmpeg, mkvmergeTag == nil, stated > start else { return nil }
                 return StatedTrackLength(start: start, seconds: stated - start)
             }
             guard stream.pointee.duration > 0 else { return nil }

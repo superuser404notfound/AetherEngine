@@ -26,6 +26,7 @@
 #   audio-tail.mkv                - 6 s of video, 70 s of audio, interleaved by time (AE#962)
 #   unplayed-audio-tail.{mkv,mp4} - 6 s of video and audio, and a second audio track of 70 s
 #   unplayed-audio-tail-late.mkv  - the same, with timestamps that start at 40 s
+#   unplayed-audio-tail-stats.mkv - the late one, with mkvmerge's statistics tag on each track
 #   late-audio-tail.mp4           - 6 s of video, and 60 s of audio that starts at 30 s
 #   fragmented-long.mp4           - 100 s in 10 s fragments, no mfra
 #   letterbox239.mp4              - a 2.39 picture with black bars painted into 640x360 (Sodalite#118)
@@ -501,6 +502,9 @@ ffmpeg -hide_banner -loglevel error -y -i "$FIXTURES_DIR/unplayed-audio-tail.mkv
     "$FIXTURES_DIR/unplayed-audio-tail.mp4"
 ffmpeg -hide_banner -loglevel error -y -i "$FIXTURES_DIR/unplayed-audio-tail.mkv" -map 0 -c copy \
     -output_ts_offset 40 -avoid_negative_ts disabled "$FIXTURES_DIR/unplayed-audio-tail-late.mkv"
+ffmpeg -hide_banner -loglevel error -y -i "$FIXTURES_DIR/unplayed-audio-tail.mkv" -map 0 -c copy \
+    -output_ts_offset 40 -avoid_negative_ts disabled -metadata:s _STATISTICS_WRITING_APP=mkvmerge \
+    "$FIXTURES_DIR/unplayed-audio-tail-stats.mkv"
 
 # Stated track lengths that don't say where the tracks end: audio that starts late, and a fragmented file
 # that a forward-only source has read only in part.

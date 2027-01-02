@@ -107,6 +107,17 @@ struct UnplayedTrackOutlastsFilmTests {
         #expect(abs(last.startSeconds + last.durationSeconds - 6) < 0.2)
     }
 
+    /// A file ffmpeg wrote and mkvmerge remuxed can still name ffmpeg, while the tag holds mkvmerge's length.
+    @Test("nothing comes off a track with mkvmerge's statistics",
+          .enabled(if: FileManager.default.fileExists(atPath: fixtureURL("unplayed-audio-tail-stats.mkv").path),
+                   "run Scripts/fetch-fixtures.sh to generate the clips"))
+    func lateMkvmergeRemux() throws {
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(url: fixtureURL("unplayed-audio-tail-stats.mkv"))
+        #expect(demuxer.statedTrackLength(streamIndex: demuxer.videoStreamIndex) == nil)
+    }
+
     /// Only the first fragments are read when the plan is made, and the index and track lengths agree on those.
     @Test("a fragmented file on a forward-only source keeps the declared duration",
           .enabled(if: FileManager.default.fileExists(atPath: fixtureURL("fragmented-long.mp4").path),

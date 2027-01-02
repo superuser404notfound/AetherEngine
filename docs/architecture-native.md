@@ -123,7 +123,7 @@ The plan needs the source's keyframe positions, read from the container's keyfra
   - The chosen audio starts within 0.5 s of the video (`playedTracksStartToleranceSeconds`).
   - The index fails the checks below against the container's duration, and passes them against the shorter one.
   - The index ends before the stated end of the video.
-  - A Matroska file whose tracks start more than 0.5 s late was written by ffmpeg. From another writer the tag could be either.
+  - A Matroska file whose tracks start more than 0.5 s late was written by ffmpeg and has no mkvmerge statistics tags. Otherwise the tag could be either.
 
   Choosing the long track rebuilds the session at full length. A duration the host declares still sets `duration`, and the software path still reports the container's.
 - **No prewarm** where the seek cannot load an index or would cost too much: a forward-only source (the seek would be a linear read of the producer's only pass, AE#550), a segmented HLS ingest (every reposition refetches a segment, #268), and an MPEG-DASH source (a fragmented MP4 with no `stss`, AE#1075). `cuePrewarmMayRun` holds that rule. `cuePrewarmCanLoadIndex` skips it for every container other than those above, and for a disc title. A Matroska file whose Cues come before the clusters skips it too: its index already reaches to within two segments of the end at open (`keyframeIndexIsCompleteAtOpen`).
