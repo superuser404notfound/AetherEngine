@@ -400,13 +400,14 @@ struct RebuildCarriesStashedSeekTests {
         let edges = CurrentValueSubject<AVPlayer.TimeControlStatus, Never>(.waitingToPlayAtSpecifiedRate)
         engine.clock.currentTime = 0.083
 
-        engine.awaitRollForStashedSeek(stash, rollEdges: edges.eraseToAnyPublisher())
+        engine.awaitRollForStashedSeek(stash, itemSeconds: 57.14, rollEdges: edges.eraseToAnyPublisher())
         defer { engine.cancelStashedSeekRollWait() }
 
         #expect(engine.stashedSeekAwaitingRoll?.stashed == stash)
         #expect(engine.isSeeking)
         #expect(engine.hostSeekStashedDuringLoad)
         #expect(engine.clock.currentTime == 57.14)
+        #expect(engine.nativeClockSeconds == 57.14)
         #expect(events.isEmpty)
         // An edge that is not a roll changes nothing.
         edges.send(.paused)
@@ -421,7 +422,7 @@ struct RebuildCarriesStashedSeekTests {
         let sub = engine.seekEvents.sink { events.append($0) }
         defer { sub.cancel() }
         let edges = CurrentValueSubject<AVPlayer.TimeControlStatus, Never>(.waitingToPlayAtSpecifiedRate)
-        engine.awaitRollForStashedSeek(stash, rollEdges: edges.eraseToAnyPublisher())
+        engine.awaitRollForStashedSeek(stash, itemSeconds: 57.14, rollEdges: edges.eraseToAnyPublisher())
 
         _ = engine.advanceSeekGeneration()
         edges.send(.playing)
@@ -433,11 +434,48 @@ struct RebuildCarriesStashedSeekTests {
     }
 
     @MainActor
+    @Test("a failure during the wait ends the seek under its own id")
+    func failureEndsTheWaitingSeek() async throws {
+        let (engine, stash) = try await Self.engineWithACarriedSeek()
+        engine.state = .playing
+        var events: [SeekEvent] = []
+        let sub = engine.seekEvents.sink { events.append($0) }
+        defer { sub.cancel() }
+        let edges = CurrentValueSubject<AVPlayer.TimeControlStatus, Never>(.waitingToPlayAtSpecifiedRate)
+        engine.awaitRollForStashedSeek(stash, itemSeconds: 57.14, rollEdges: edges.eraseToAnyPublisher())
+
+        engine.state = .error("gone")
+
+        #expect(engine.stashedSeekAwaitingRoll == nil)
+        #expect(events.map(\.outcome) == [.rejected(.noActiveSession)])
+        #expect(events.allSatisfy { $0.origin == .deferred && $0.target == 57.14 })
+        #expect(!engine.isSeeking)
+        #expect(engine.seekTarget == nil)
+    }
+
+    @MainActor
+    @Test("a failure before the item is ready ends the seek waiting for it")
+    func failureEndsTheSeekWaitingForReadiness() async throws {
+        let (engine, stash) = try await Self.engineWithACarriedSeek()
+        engine.state = .playing
+        engine.pendingPreReadySeek = stash
+        var events: [SeekEvent] = []
+        let sub = engine.seekEvents.sink { events.append($0) }
+        defer { sub.cancel() }
+
+        engine.state = .error("gone")
+
+        #expect(engine.pendingPreReadySeek == nil)
+        #expect(events.map(\.outcome) == [.rejected(.noActiveSession)])
+        #expect(!engine.isSeeking)
+    }
+
+    @MainActor
     @Test("a teardown ends the wait")
     func teardownEndsTheWait() async throws {
         let (engine, stash) = try await Self.engineWithACarriedSeek()
         let edges = CurrentValueSubject<AVPlayer.TimeControlStatus, Never>(.waitingToPlayAtSpecifiedRate)
-        engine.awaitRollForStashedSeek(stash, rollEdges: edges.eraseToAnyPublisher())
+        engine.awaitRollForStashedSeek(stash, itemSeconds: 57.14, rollEdges: edges.eraseToAnyPublisher())
 
         engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true, keepsStashedSeek: false)
 
@@ -451,7 +489,7 @@ struct RebuildCarriesStashedSeekTests {
     func rollElsewhereReplays() async throws {
         let (engine, stash) = try await Self.engineWithACarriedSeek()
         let edges = CurrentValueSubject<AVPlayer.TimeControlStatus, Never>(.waitingToPlayAtSpecifiedRate)
-        engine.awaitRollForStashedSeek(stash, rollEdges: edges.eraseToAnyPublisher())
+        engine.awaitRollForStashedSeek(stash, itemSeconds: 57.14, rollEdges: edges.eraseToAnyPublisher())
 
         // No host stands behind this engine, so nothing rolls at the target: the replay follows,
         // and with the engine still loading it stashes the seek again.

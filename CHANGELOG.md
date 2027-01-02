@@ -49,6 +49,8 @@ the public-API contract.
   0.5 s of the target, the stashed seek now ends there with `.landed` under its own id, with the clock on the
   item's position. A paused rebuild, an exact seek, a target the reopen moved (the end margin, before the
   head), a newer seek to another place, live, the software route and a forward-only source replay as before.
+  When the session fails while such a seek is still waiting, it now ends `.rejected(.noActiveSession)` under its own
+  id. Before, `isSeeking` could stay true until the next load.
   Covered by `RebuildCarriesStashedSeekTests`.
 
 ## [8.1.0] - 2027-01-01

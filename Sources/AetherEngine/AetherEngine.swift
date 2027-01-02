@@ -633,15 +633,17 @@ public final class AetherEngine: ObservableObject {
             landStashedSeekWhereTheRebuildOpened(itemSeconds: itemSeconds)
             return true
         }
-        let mountedAt = host?.readyItemSeconds.map { displaySeconds(forPlaylistSeconds: $0) }
-        if mayAwaitRoll, let host,
+        let readyAt = host?.readyItemSeconds
+        let mountedAt = readyAt.map { displaySeconds(forPlaylistSeconds: $0) }
+        if mayAwaitRoll, let host, let readyAt,
            Self.stashedSeekAwaitsTheRebuildsRoll(
             stashed, hostSeekOpen: hostSeekStashedDuringLoad, openedAt: rebuildOpenedAtSeek,
             loadGeneration: loadGeneration, isLive: isLive,
             playIsIntended: state == .playing && host.transportIntentIsPlaying,
             loopbackAVPlayerOnly: loopbackAVPlayerOnly, sourceRepositions: sourceRepositions,
             duration: duration, itemMountedAt: mountedAt) {
-            awaitRollForStashedSeek(stashed, rollEdges: host.$timeControlStatus.eraseToAnyPublisher())
+            awaitRollForStashedSeek(
+                stashed, itemSeconds: readyAt, rollEdges: host.$timeControlStatus.eraseToAnyPublisher())
             return true
         }
         // Said only for a seek the rebuild did open at, so the log of a device tells which of the
@@ -662,12 +664,15 @@ public final class AetherEngine: ObservableObject {
     /// edges and one bound, whichever comes first. The host's ticket stays open across it, so
     /// `isSeeking` holds, and the clock is put back on the seek's target.
     func awaitRollForStashedSeek(
-        _ stashed: PendingPreReadySeek, rollEdges: AnyPublisher<AVPlayer.TimeControlStatus, Never>
+        _ stashed: PendingPreReadySeek, itemSeconds: Double,
+        rollEdges: AnyPublisher<AVPlayer.TimeControlStatus, Never>
     ) {
         cancelStashedSeekRollWait()
         let armed = StashedSeekAwaitingRoll(
             stashed: stashed, loadGeneration: loadGeneration, seekGeneration: currentSeekGeneration)
         stashedSeekAwaitingRoll = armed
+        // The raw clock too: a playlist shift published during the wait folds the clock from it.
+        nativeClockSeconds = itemSeconds
         clock.currentTime = Self.vodSeekTarget(stashed.seconds, duration: duration)
         EngineLog.emit(
             "[AetherEngine] stashed seek waits up to \(Self.rebuildRollWaitSeconds)s for the rebuilt item "
@@ -2262,6 +2267,20 @@ public final class AetherEngine: ObservableObject {
     /// playable state (covers autostart paths where readiness fires while `state` is still
     /// `.loading` and the #127 sink must not replay yet), discards it when the load dies.
     private func resolveLoadingStashedSeek(from oldState: PlaybackState) {
+        // A session that dies after it settled takes a host seek still waiting with it, whether for the
+        // item's readiness (#127) or for the rebuilt item's roll. A replay into it reports a rejection of
+        // its own and leaves this seek open.
+        if oldState != .loading, hostSeekStashedDuringLoad, pendingPreReadySeek != nil || stashedSeekAwaitingRoll != nil {
+            switch state {
+            case .idle, .ended, .error:
+                cancelStashedSeekRollWait()
+                pendingPreReadySeek = nil
+                endDeferredSeek(.rejected(.noActiveSession))
+                return
+            case .loading, .seeking, .playing, .paused:
+                break
+            }
+        }
         guard let pending = pendingPreReadySeek else { return }
         switch Self.loadingStashResolution(oldState: oldState, newState: state) {
         case .hold:
