@@ -462,7 +462,8 @@ public final class AetherEngine: ObservableObject {
     }
 
     /// Ends the deferred stash window. `.superseded` when the replay hands it to a real seek, `.rejected`
-    /// when the load died under it. No-op without an open stash.
+    /// when the load died under it, `.landed` when a rebuild opened its item at the target and the item
+    /// rolled there (`landStashedSeekWhereTheRebuildOpened`). No-op without an open stash.
     func endDeferredSeek(_ outcome: SeekEvent.Outcome) {
         guard deferredSeekInFlight || deferredSeekTicket != nil else { return }
         closeSeekTicket(&deferredSeekTicket, with: outcome)
@@ -508,15 +509,234 @@ public final class AetherEngine: ObservableObject {
     /// opens where the host asked. A target within `rebuildReopenEndMarginSeconds` of the end keeps the
     /// planned position, and the replay then ends playback the way any seek to the end does.
     ///
-    /// The stash still replays once the rebuild settles, as a seek to where the item already opened.
-    /// That replay is what ends the host's seek with `.landed`. A rebuilt item reports no landing of its
-    /// own that the stashed ticket could be closed on.
+    /// The stash still resolves once the rebuild settles. Where the rebuilt item is already rolling at
+    /// the target, that roll is the landing and the stashed ticket closes on it
+    /// (`stashedSeekStandsWhereTheRebuildOpened`). Everywhere else it replays as a seek of its own, and
+    /// that replay is what ends the host's seek with `.landed`.
     nonisolated static func rebuildResumePosition(
         planned: Double, stashed: PendingPreReadySeek?, isLive: Bool, duration: Double
     ) -> Double {
         guard let stashed, !isLive, stashed.seconds.isFinite else { return planned }
         if duration > 0, stashed.seconds > duration - rebuildReopenEndMarginSeconds { return planned }
         return max(0, stashed.seconds)
+    }
+
+    /// The stashed seek a rebuild opened its item at: the target it carried into the reopen and the
+    /// load generation of the session it rebuilt. Written only when the reopen took the target as it
+    /// was asked (`rebuildOpensAtStashedSeek`), cleared by every teardown.
+    struct RebuildOpenedAtSeek: Equatable {
+        var seconds: Double
+        var loadGeneration: UInt64
+    }
+    var rebuildOpenedAtSeek: RebuildOpenedAtSeek?
+    /// The roll wait in progress, if any. See `awaitRollForStashedSeek`.
+    var stashedSeekAwaitingRoll: StashedSeekAwaitingRoll?
+    var stashedSeekRollEdge: AnyCancellable?
+    var stashedSeekRollBound: Task<Void, Never>?
+
+    /// Whether a rebuild's reopen position is the stashed seek's own target, so that the rebuilt item
+    /// standing there is the seek carried out. False where the reopen was moved off it: a target in
+    /// the end margin keeps the planned position, and one before the head opens at 0. An exact seek
+    /// is left to its replay, which states the tolerance it was asked with.
+    nonisolated static func rebuildOpensAtStashedSeek(_ stashed: PendingPreReadySeek, reopenAt: Double) -> Bool {
+        !stashed.exact && stashed.seconds.isFinite && stashed.seconds >= 0 && stashed.seconds == reopenAt
+    }
+
+    /// How far from the stashed target a rolling rebuilt item may stand and still be the seek carried
+    /// out. The mount is placed before the item's playlist shift is known, so it sits that shift past
+    /// the target (0.083 s on the measured title), and the item has rolled a tick by the time it is read.
+    nonisolated static let rebuildPlacementSatisfiedSeconds: Double = 0.5
+
+    /// Whether a stashed host seek needs no replay because the rebuild already opened the item at its
+    /// target and the item is rolling there.
+    ///
+    /// The replay is not free. It is a zero-tolerance seek into an item that has just started, so
+    /// AVPlayer drops back to `waitingToPlay` and buffers again: measured on an Apple TV, an audio
+    /// switch with a seek to 57.14 s mounted at 57.14 s, was ready and playing 0.79 s later, and the
+    /// replayed seek to the same place held the picture for another 0.48 s.
+    ///
+    /// Every condition has to hold, and anything else replays as before:
+    /// - a host is still waiting on the stash (`hostSeekOpen`) and it follows the host contract;
+    /// - it is the very target this session's rebuild opened at (`openedAt`, same load generation), so
+    ///   a newer seek to another place, or a stash left from an earlier session, replays;
+    /// - VOD on the loopback AVPlayer route, on a source a seek could reposition. The software and
+    ///   audio hosts land their own seeks, and a forward-only source has its seek refused by the replay;
+    /// - the engine reports `.playing`. A rebuild that comes back paused never rolls, so the replay
+    ///   keeps ending its seek;
+    /// - the item's own position was read back while it rolls (`itemStandsAt`, on the display axis)
+    ///   and is within `rebuildPlacementSatisfiedSeconds` of the target. An item cannot roll short of
+    ///   the place it was mounted at (AE#629), which is what makes the reading a landing rather than
+    ///   the start AVPlayer reports before it is ready (AE#881).
+    nonisolated static func stashedSeekStandsWhereTheRebuildOpened(
+        _ stashed: PendingPreReadySeek, hostSeekOpen: Bool, openedAt: RebuildOpenedAtSeek?,
+        loadGeneration: UInt64, isLive: Bool, isPlaying: Bool, loopbackAVPlayerOnly: Bool,
+        sourceRepositions: Bool, duration: Double, itemStandsAt: Double?
+    ) -> Bool {
+        guard hostSeekOpen, stashed.origin.followsHostContract, !stashed.exact,
+              let openedAt, openedAt.loadGeneration == loadGeneration, openedAt.seconds == stashed.seconds,
+              !isLive, isPlaying, loopbackAVPlayerOnly, sourceRepositions,
+              let itemStandsAt, itemStandsAt.isFinite else { return false }
+        let target = vodSeekTarget(stashed.seconds, duration: duration)
+        return abs(itemStandsAt - target) <= rebuildPlacementSatisfiedSeconds
+    }
+
+    /// How long a stashed seek waits for the rebuilt item's first roll before it is replayed after
+    /// all. The roll follows readiness within the same millisecond on a fast link; a link that needs
+    /// longer than this to fill is one where the replay's own refill no longer decides anything.
+    nonisolated static let rebuildRollWaitSeconds: Double = 1.0
+
+    /// Whether a stashed host seek waits for the rebuilt item's first roll instead of being replayed
+    /// now. The readiness publication and the player's `.playing` are two observations of one moment
+    /// and arrive in either order; replayed on the wrong order, the seek cost what it was meant to
+    /// save. So an item that is ready, was opened at the target and says it stands there, under a
+    /// host that means to play, is given `rebuildRollWaitSeconds` to roll.
+    ///
+    /// `itemMountedAt` is the ready item's own report on the display axis. Short of a roll it is
+    /// not a landing (AE#881), which is why it only buys the wait and never ends the ticket.
+    nonisolated static func stashedSeekAwaitsTheRebuildsRoll(
+        _ stashed: PendingPreReadySeek, hostSeekOpen: Bool, openedAt: RebuildOpenedAtSeek?,
+        loadGeneration: UInt64, isLive: Bool, playIsIntended: Bool, loopbackAVPlayerOnly: Bool,
+        sourceRepositions: Bool, duration: Double, itemMountedAt: Double?
+    ) -> Bool {
+        stashedSeekStandsWhereTheRebuildOpened(
+            stashed, hostSeekOpen: hostSeekOpen, openedAt: openedAt, loadGeneration: loadGeneration,
+            isLive: isLive, isPlaying: playIsIntended, loopbackAVPlayerOnly: loopbackAVPlayerOnly,
+            sourceRepositions: sourceRepositions, duration: duration, itemStandsAt: itemMountedAt)
+    }
+
+    /// A stashed seek waiting for the rebuilt item's roll: the entry taken out of
+    /// `pendingPreReadySeek` and the generations it was armed under. A teardown or any seek that
+    /// starts moves one of them, and the wait then ends without a word: whatever moved it owns the
+    /// host's ticket from there.
+    struct StashedSeekAwaitingRoll: Equatable {
+        var stashed: PendingPreReadySeek
+        var loadGeneration: UInt64
+        var seekGeneration: UInt64
+    }
+
+    /// Ends a stashed host seek on the rebuilt item's own roll instead of replaying it, when
+    /// `stashedSeekStandsWhereTheRebuildOpened` holds, or arms the wait for that roll when
+    /// `stashedSeekAwaitsTheRebuildsRoll` does. Returns false, having changed nothing, when the seek
+    /// has to be replayed now. `stashed` is the entry the caller just took out of
+    /// `pendingPreReadySeek`.
+    func settleStashedSeekWhereTheRebuildOpened(_ stashed: PendingPreReadySeek, mayAwaitRoll: Bool = true) -> Bool {
+        let host = softwareHost == nil && audioHost == nil && !audioAVPlayerActive ? nativeHost : nil
+        let loopbackAVPlayerOnly = host != nil && nativeVideoSession != nil && videoRoute == .loopback
+        let sourceRepositions = !loadedOptions.sequentialOrigin && isSourceSeekable != false
+            && loadedOptions.effectiveTimelineOrigin == nil
+        if let itemSeconds = host?.rolledItemSeconds,
+           Self.stashedSeekStandsWhereTheRebuildOpened(
+            stashed, hostSeekOpen: hostSeekStashedDuringLoad, openedAt: rebuildOpenedAtSeek,
+            loadGeneration: loadGeneration, isLive: isLive, isPlaying: state == .playing,
+            loopbackAVPlayerOnly: loopbackAVPlayerOnly, sourceRepositions: sourceRepositions,
+            duration: duration, itemStandsAt: displaySeconds(forPlaylistSeconds: itemSeconds)) {
+            landStashedSeekWhereTheRebuildOpened(itemSeconds: itemSeconds)
+            return true
+        }
+        let mountedAt = host?.readyItemSeconds.map { displaySeconds(forPlaylistSeconds: $0) }
+        if mayAwaitRoll, let host,
+           Self.stashedSeekAwaitsTheRebuildsRoll(
+            stashed, hostSeekOpen: hostSeekStashedDuringLoad, openedAt: rebuildOpenedAtSeek,
+            loadGeneration: loadGeneration, isLive: isLive,
+            playIsIntended: state == .playing && host.transportIntentIsPlaying,
+            loopbackAVPlayerOnly: loopbackAVPlayerOnly, sourceRepositions: sourceRepositions,
+            duration: duration, itemMountedAt: mountedAt) {
+            awaitRollForStashedSeek(stashed, rollEdges: host.$timeControlStatus.eraseToAnyPublisher())
+            return true
+        }
+        // Said only for a seek the rebuild did open at, so the log of a device tells which of the
+        // two happened and why; every other stash replays as it always has.
+        if let openedAt = rebuildOpenedAtSeek, openedAt.loadGeneration == loadGeneration,
+           openedAt.seconds == stashed.seconds {
+            EngineLog.emit(
+                "[AetherEngine] stashed seek goes to its replay although the rebuild opened at its target: "
+                + "state=\(state) rolling=\(host?.rolledItemSeconds != nil) "
+                + "item=\(mountedAt.map { String(format: "%.2f", $0) } ?? "not ready") "
+                + "waitedForRoll=\(!mayAwaitRoll)",
+                category: .engine)
+        }
+        return false
+    }
+
+    /// Arms the wait of `stashedSeekAwaitsTheRebuildsRoll`: one subscription to the host's transport
+    /// edges and one bound, whichever comes first. The host's ticket stays open across it, so
+    /// `isSeeking` holds, and the clock is put back on the seek's target.
+    func awaitRollForStashedSeek(
+        _ stashed: PendingPreReadySeek, rollEdges: AnyPublisher<AVPlayer.TimeControlStatus, Never>
+    ) {
+        cancelStashedSeekRollWait()
+        let armed = StashedSeekAwaitingRoll(
+            stashed: stashed, loadGeneration: loadGeneration, seekGeneration: currentSeekGeneration)
+        stashedSeekAwaitingRoll = armed
+        clock.currentTime = Self.vodSeekTarget(stashed.seconds, duration: duration)
+        EngineLog.emit(
+            "[AetherEngine] stashed seek waits up to \(Self.rebuildRollWaitSeconds)s for the rebuilt item "
+            + "to roll at its target instead of being replayed",
+            category: .engine)
+        // The value the subscription opens with is the status the wait was armed under, not an edge.
+        stashedSeekRollEdge = rollEdges.dropFirst().filter { $0 == .playing }.sink { [weak self] _ in
+            self?.resolveStashedSeekAwaitingRoll(armed)
+        }
+        stashedSeekRollBound = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.rebuildRollWaitSeconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.resolveStashedSeekAwaitingRoll(armed)
+        }
+    }
+
+    /// Ends the wait on the roll or on its bound: lands the seek if the item now rolls at the
+    /// target, replays it otherwise. Does nothing for a wait that was overtaken.
+    func resolveStashedSeekAwaitingRoll(_ armed: StashedSeekAwaitingRoll) {
+        guard stashedSeekAwaitingRoll == armed else { return }
+        cancelStashedSeekRollWait()
+        guard loadGeneration == armed.loadGeneration, currentSeekGeneration == armed.seekGeneration,
+              hostSeekStashedDuringLoad, pendingPreReadySeek == nil else { return }
+        let pending = armed.stashed
+        if settleStashedSeekWhereTheRebuildOpened(pending, mayAwaitRoll: false) { return }
+        Task { @MainActor in
+            await self.seek(to: pending.seconds, origin: pending.origin, exact: pending.exact,
+                            departure: pending.departure)
+        }
+    }
+
+    /// Drops a pending roll wait. The ticket is not touched: the caller is what ends it.
+    func cancelStashedSeekRollWait() {
+        stashedSeekAwaitingRoll = nil
+        stashedSeekRollEdge = nil
+        stashedSeekRollBound?.cancel()
+        stashedSeekRollBound = nil
+    }
+
+    /// The landing half of `settleStashedSeekWhereTheRebuildOpened`: publishes where the item stands
+    /// and closes the stashed ticket with `.landed`.
+    ///
+    /// The clock is written before the ticket closes, because `.landed` is the outcome that means
+    /// "safe to read the clock". Until here it read the stash's optimistic target, or, once the
+    /// playlist shift was published over a raw clock the fresh item had not ticked yet, the start
+    /// (0.083 s on the measured title). `sourceTime` settles with it: the item is rolling, so the
+    /// frame at this position is the one on screen (#123).
+    func landStashedSeekWhereTheRebuildOpened(itemSeconds: Double) {
+        let landedDisplay = displaySeconds(forPlaylistSeconds: itemSeconds)
+        rebuildOpenedAtSeek = nil
+        // AE#464 round 5: as for an accepted seek, the position now describes the session.
+        positionUnderReconstruction = nil
+        // The replay this stands in for was a seek to every reader of the seek generation, and the
+        // subtitle drain is one: a batch planned around the start the clock read until here is
+        // fenced off by it (AE#1022 round 3), where applied it would draw the start's lines at the
+        // landing. The tick after it sees the playhead jump and decodes the landing's own window,
+        // backscan included, so a line already on screen at the target is reconstructed.
+        _ = advanceSeekGeneration()
+        let landedSource = PresentationAxis.source(displayTime: landedDisplay, origin: sourcePresentationOrigin)
+        nativeClockSeconds = itemSeconds
+        clock.currentTime = landedDisplay
+        applySeekFinalizeSourceTime(target: landedSource, bufferingTowardTarget: false)
+        reanchorSubtitleOverlays()
+        requestSubtitlePrefetchLanding(at: landedSource)
+        EngineLog.emit(
+            "[AetherEngine] stashed seek not replayed: the rebuild opened the item at its target and it "
+            + "rolls at \(String(format: "%.2f", landedDisplay))s",
+            category: .engine)
+        endDeferredSeek(.landed(renderedTime: landedDisplay))
     }
 
     /// AE#412: run `preparedSeekLanding` off the main actor. It parks on the pump while a re-cut
@@ -2054,6 +2274,9 @@ public final class AetherEngine: ObservableObject {
             pendingPreReadySeek = nil
             EngineLog.emit("[AetherEngine] replaying seek stashed during load to \(String(format: "%.2f", pending.seconds))s (#178)", category: .engine)
             Task { @MainActor in
+                // A rebuild whose item is already rolling at the target has carried the seek out. The
+                // item is rarely ready this early; then the seek below stashes again for the #127 sink.
+                if self.settleStashedSeekWhereTheRebuildOpened(pending) { return }
                 await self.seek(to: pending.seconds, origin: pending.origin, exact: pending.exact,
                                 departure: pending.departure)
             }
@@ -12049,6 +12272,9 @@ public final class AetherEngine: ObservableObject {
         hasTransportRolled = false
         sessionPublishesVideoDisplaySignal = false
         if !keepsStashedSeek { pendingPreReadySeek = nil }
+        // The item it described is gone. A rebuild writes it again once this teardown has returned.
+        rebuildOpenedAtSeek = nil
+        cancelStashedSeekRollWait()
         liveItemAxisOffsetSeconds = 0
         liveItemAxisOffsetGeneration = -1
         liveRejoinPlacementGeneration = -1

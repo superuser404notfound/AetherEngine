@@ -463,6 +463,9 @@ final class NativeAVPlayerHost {
     /// same window, and there the rebuild resumed at 12.00 s once that load had returned. See
     /// `mountHoldsClock`.
     private var mountSeekPending = false
+    /// Where a mount was placed, a swap in place included, until the first periodic reading after the hold above is
+    /// released. See `tickWasReadBeforeTheRoll`.
+    private var mountRollFloor: Double?
     /// AE#1356: where this item was mounted, until it plays or somebody seeks. See `receiverClockIsAStart`.
     private var receiverStart: Double?
     /// AE#1541: how long this item's clock has run while playing, and the tick before. A flicker to
@@ -855,6 +858,7 @@ final class NativeAVPlayerHost {
         receiverStart = skipInitialSeek || contract.isLive ? nil : startPosition
         playedSeconds = 0
         lastPlayedTick = nil
+        mountRollFloor = Self.rollFloor(holdsClock: mountSeekPending, startPosition: startPosition, isLive: contract.isLive)
         // A swap keeps the outgoing item's clock, which already reads the place it holds. A fresh
         // mount has nothing there yet, so it states the place it is mounted at until the landing.
         if mountSeekPending, !inPlaceSwap, let startPosition {
@@ -1379,6 +1383,10 @@ final class NativeAVPlayerHost {
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 if self.mountSeekPending { return }
+                if let floor = self.mountRollFloor {
+                    self.mountRollFloor = nil
+                    if Self.tickWasReadBeforeTheRoll(value, mountedAt: floor) { return }
+                }
                 self.forgetSystemStopIfPlaying()
                 self.notePlayedTick(value, playing: self.avPlayer.timeControlStatus == .playing)
                 if let start = self.receiverStart,
@@ -1919,6 +1927,29 @@ final class NativeAVPlayerHost {
     var isEffectivelyPlaying: Bool { isRestartingTransport || avPlayer.timeControlStatus != .paused }
     var liveTimeControlStatus: AVPlayer.TimeControlStatus { avPlayer.timeControlStatus }
 
+    /// Where the mounted item stands, on the item axis, once it is rolling from its mount; nil until
+    /// then and while a seek of the host's own is in flight.
+    ///
+    /// Read off the player and the item rather than the mirrors: the engine asks from inside the
+    /// readiness publication, before the roll has released the AE#629 hold and before the periodic
+    /// observer has ticked. A ready item that plays is this item's roll (`playingIsThisItemsRoll`),
+    /// and it cannot roll short of its mount, so this is not the start AVPlayer reads for an item
+    /// that is not ready yet (AE#881).
+    var rolledItemSeconds: Double? {
+        guard avPlayer.timeControlStatus == .playing else { return nil }
+        return readyItemSeconds
+    }
+
+    /// Where a ready item says it stands, rolling or not; nil before it is ready and while a seek of
+    /// the host's own is in flight. Short of a roll this is where the item was asked to start, not a
+    /// landing (AE#881): it tells a caller whether waiting for the roll is worth it, nothing more.
+    var readyItemSeconds: Double? {
+        guard let item = playerItem, !seekInFlight,
+              Self.playingIsThisItemsRoll(itemIsReadyToPlay: item.status == .readyToPlay) else { return nil }
+        let seconds = item.currentTime().seconds
+        return seconds.isFinite ? seconds : nil
+    }
+
     /// #122: durable engine-routed transport intent (the last play/pause/setRate command), untouched
     /// by a seek. External AVKit / MediaRemote commands are reflected by `timeControlStatus` instead.
     /// Unlike `isEffectivelyPlaying` (instantaneous, momentarily `.paused`/`.waitingToPlay` right
@@ -2418,6 +2449,22 @@ final class NativeAVPlayerHost {
     /// the start of the stretch it decodes up from. The item's first roll releases the hold instead.
     nonisolated static func mountSeekCompletionLands(itemIsReadyToPlay: Bool) -> Bool {
         itemIsReadyToPlay
+    }
+
+    /// The place the first reading after the mount hold is judged against. An audio switch that swaps the
+    /// item in place holds the clock too, so it has one as well. A live item has no fixed place.
+    nonisolated static func rollFloor(holdsClock: Bool, startPosition: Double?, isLive: Bool) -> Double? {
+        holdsClock && !isLive ? startPosition : nil
+    }
+
+    /// Whether a periodic reading was taken before the mounted item rolled. The observer reads the
+    /// player on the main queue and publishes from a task behind it, so a reading of the start of the
+    /// stretch the item decodes up from (AE#881) can be queued while the hold is up and run just after
+    /// the roll released it. An item cannot roll short of its mount, so the first reading after the
+    /// release that lies before the mount is that one. Only the first is judged: a reading the player
+    /// really moved back to is published by the next tick.
+    nonisolated static func tickWasReadBeforeTheRoll(_ clock: Double, mountedAt start: Double) -> Bool {
+        clock < start - 0.05
     }
 
     /// AE#1356: an AirPlay receiver that loads slowly reports 0 after the mount seek has completed here, and
@@ -3071,6 +3118,7 @@ final class NativeAVPlayerHost {
         publishedClockPeak = nil
         // AE#629: this seek's own landing publishes the clock from here on.
         mountSeekPending = false
+        mountRollFloor = nil
         receiverStart = nil
         latestSeekRenderedTimePublished = false
         latestSeekCompletionSeconds = nil

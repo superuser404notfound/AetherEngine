@@ -42,6 +42,14 @@ the public-API contract.
   moved the connection back and forth for 4.6 s before the first picture. An MP4's sample table names the time of every
   frame and is in memory once the file is open, so the rate is now measured from it and nothing is read. Matroska is
   measured as before, its index holds keyframes only.
+- **A seek made during an audio switch is no longer carried out twice.** The rebuild already reopens at the
+  seek's target, and the stash was then replayed as a second seek to the same place, which dropped the item
+  that had just started back to `waitingToPlay`. Measured on an Apple TV: mounted at 57.14 s, ready and
+  playing 0.79 s later, then another 0.48 s for the replayed seek. When the rebuilt item is rolling within
+  0.5 s of the target, the stashed seek now ends there with `.landed` under its own id, with the clock on the
+  item's position. A paused rebuild, an exact seek, a target the reopen moved (the end margin, before the
+  head), a newer seek to another place, live, the software route and a forward-only source replay as before.
+  Covered by `RebuildCarriesStashedSeekTests`.
 
 ## [8.1.0] - 2027-01-01
 
