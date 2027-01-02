@@ -90,10 +90,17 @@ struct HLSLocalServerReclaimedListenerTests {
     func descriptorsAreReturned() async throws {
         func open() -> Int { (0..<getdtablesize()).count { fcntl($0, F_GETFD) != -1 } }
         let before = open()
-        for _ in 0..<200 {
-            let server = HLSLocalServer(provider: StubProvider())
-            try server.start()
-            server.stop()
+        for _ in 0..<20 {
+            var ports: [UInt16] = []
+            for _ in 0..<10 {
+                let server = HLSLocalServer(provider: StubProvider())
+                try server.start()
+                ports.append(server.port)
+                server.stop()
+            }
+            // The accept threads close what they own on their way out. Each batch ends before the next begins, so the
+            // test never holds more than a few descriptors of the process all suites share.
+            for port in ports { try await waitFor { HLSLocalServer.refusesConnections(port: port) } }
         }
         // Other suites open sockets of their own meanwhile, so only a leak of one per start counts.
         try await waitFor { open() < before + 150 }

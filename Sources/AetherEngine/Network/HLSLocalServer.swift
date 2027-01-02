@@ -737,8 +737,8 @@ final class HLSLocalServer: @unchecked Sendable {
     /// Audit NET-13: one line per failed accept, when the process is out of descriptors, is a busy
     /// loop that floods the host's log ring. Failures back off and their line is rate limited.
     private static let acceptFailureBackoffMicroseconds: useconds_t = 100_000
-    /// How long the accept loop waits for a connection before it checks for a stop again. Also the
-    /// longest a stopped server keeps its port.
+    /// How long the accept loop waits before it checks for a stop again when it has no wake pipe (out of
+    /// descriptors). Also the longest a stopped server keeps its port then.
     static let acceptPollMilliseconds: Int32 = 100
     /// The same wait while the wake pipe ends it at once for a stop. Only a backstop then.
     static let wokenPollMilliseconds: Int32 = 5000
