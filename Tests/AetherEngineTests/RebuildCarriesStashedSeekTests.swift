@@ -460,7 +460,7 @@ struct RebuildCarriesStashedSeekTests {
         #expect(engine.stashedSeekAwaitingRoll == nil)
         edges.send(.playing)
         await Task.yield()
-        for _ in 0..<50 where engine.pendingPreReadySeek == nil { await Task.yield() }
+        try await waitFor { engine.pendingPreReadySeek != nil }
 
         #expect(engine.pendingPreReadySeek == stash)
         #expect(engine.hostSeekStashedDuringLoad)
@@ -475,6 +475,18 @@ struct RebuildCarriesStashedSeekTests {
         #expect(!NativeAVPlayerHost.tickWasReadBeforeTheRoll(57.14, mountedAt: 57.14))
         #expect(!NativeAVPlayerHost.tickWasReadBeforeTheRoll(57.12, mountedAt: 57.14))
         #expect(!NativeAVPlayerHost.tickWasReadBeforeTheRoll(57.31, mountedAt: 57.14))
+    }
+
+    @Test("an item swapped in place is judged like a fresh mount, a live item and a mount without a place are not")
+    func everyHeldMountHasAFloor() {
+        for inPlaceSwap in [true, false] {
+            let holds = NativeAVPlayerHost.mountHoldsClock(
+                inPlaceSwap: inPlaceSwap, skipInitialSeek: false, startPosition: 57.14, isLive: false)
+            #expect(NativeAVPlayerHost.rollFloor(holdsClock: holds, startPosition: 57.14, isLive: false) == 57.14)
+        }
+        #expect(NativeAVPlayerHost.rollFloor(holdsClock: true, startPosition: 57.14, isLive: true) == nil)
+        #expect(NativeAVPlayerHost.rollFloor(holdsClock: true, startPosition: nil, isLive: false) == nil)
+        #expect(NativeAVPlayerHost.rollFloor(holdsClock: false, startPosition: 57.14, isLive: false) == nil)
     }
 
     @MainActor

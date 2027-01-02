@@ -463,7 +463,7 @@ final class NativeAVPlayerHost {
     /// same window, and there the rebuild resumed at 12.00 s once that load had returned. See
     /// `mountHoldsClock`.
     private var mountSeekPending = false
-    /// Where a fresh mount was placed, until the first periodic reading after the hold above is
+    /// Where a mount was placed, a swap in place included, until the first periodic reading after the hold above is
     /// released. See `tickWasReadBeforeTheRoll`.
     private var mountRollFloor: Double?
     /// AE#1356: where this item was mounted, until it plays or somebody seeks. See `receiverClockIsAStart`.
@@ -858,7 +858,7 @@ final class NativeAVPlayerHost {
         receiverStart = skipInitialSeek || contract.isLive ? nil : startPosition
         playedSeconds = 0
         lastPlayedTick = nil
-        mountRollFloor = mountSeekPending && !inPlaceSwap ? startPosition : nil
+        mountRollFloor = Self.rollFloor(holdsClock: mountSeekPending, startPosition: startPosition, isLive: contract.isLive)
         // A swap keeps the outgoing item's clock, which already reads the place it holds. A fresh
         // mount has nothing there yet, so it states the place it is mounted at until the landing.
         if mountSeekPending, !inPlaceSwap, let startPosition {
@@ -2449,6 +2449,12 @@ final class NativeAVPlayerHost {
     /// the start of the stretch it decodes up from. The item's first roll releases the hold instead.
     nonisolated static func mountSeekCompletionLands(itemIsReadyToPlay: Bool) -> Bool {
         itemIsReadyToPlay
+    }
+
+    /// The place the first reading after the mount hold is judged against. An audio switch that swaps the
+    /// item in place holds the clock too, so it has one as well. A live item has no fixed place.
+    nonisolated static func rollFloor(holdsClock: Bool, startPosition: Double?, isLive: Bool) -> Double? {
+        holdsClock && !isLive ? startPosition : nil
     }
 
     /// Whether a periodic reading was taken before the mounted item rolled. The observer reads the
