@@ -1467,7 +1467,11 @@ A remote HLS film plays on AVPlayer by default, and the engine demuxes nothing o
 
 This fits a media server that copies one audio track out of a large file into HLS. Ask the server for MPEG-TS segments and load the playlist URL with `nativeRemoteHLS` left at false.
 
-**Resuming on a media server.** Set `hlsIngestTimestampOrigin` too. It is the timestamp the server's segments give the start of the film: 10 on Jellyfin and Emby, 1.4 for a plain ffmpeg (twice its `-max_delay`). Without it the engine reads the first segment to measure it, so the server starts its ffmpeg for the first segment and again for the resume point. Measured on a Jellyfin film resumed at 11 minutes: 10.4 s to the picture without it, about 6 s with it, 4.5 s on AVPlayer. A value off by more than one segment is ignored. One off by less moves the whole film against its clock by that much, and with it subtitles, chapters and the resume point, so leave it nil for a server you have not measured.
+**Resuming on a media server.** Set `hlsIngestTimestampOrigin` too. It is the timestamp the server's segments give the start of the film: 10 on Jellyfin, Emby and Plex, 1.4 for a plain ffmpeg (twice its `-max_delay`). Without it the engine reads the first segment to measure it, so the server starts its ffmpeg for the first segment and again for the resume point. Measured on a Jellyfin film resumed at 11 minutes: 10.4 s to the picture without it, about 6 s with it, 4.5 s on AVPlayer. A value off by more than one segment is ignored. One off by less moves the whole film against its clock by that much, and with it subtitles, chapters and the resume point, so leave it nil for a server you have not measured.
+
+**Plex.** Ask its transcoder for `offset=0` and give the resume point to `startPosition`. Started at another offset, Plex answers requests for earlier segments with an empty one until the first real one has gone out, and the engine begins reading two segments before the resume point.
+
+A server may list even segment lengths although the keyframes lie elsewhere, as Plex and Emby do. A resume or seek then starts at the keyframe before the segment, at most one picture group early.
 
 Of a master playlist only the variant with the highest bandwidth plays. Its subtitle renditions and the other variants are not offered, so load external subtitles as sidecars.
 

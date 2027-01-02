@@ -1144,9 +1144,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// AE#408: true only while `segmentPlan` is the keyframe-aligned plan, whose boundaries are
     /// container index entries and therefore CLAIM to be random-access points. The producer re-aims
-    /// below a boundary that breaks that claim; it must not do so for the uniform grid (which never
-    /// claimed it) or a source-declared plan (which aims below its IRAP by design, AE#268).
+    /// below a boundary that breaks that claim, never for the uniform grid, which made none. A plan
+    /// built on a playlist has a rule of its own, `planBoundariesFollowPlaylist`.
     var planBoundariesClaimRandomAccess = false
+    /// The plan follows the segment lengths of a playlist the engine reads itself.
+    var planBoundariesFollowPlaylist = false
 
     /// AE#561: the axis `segmentPlan`'s boundaries are stamped on, handed to every producer this
     /// session builds so its cutter gate compares a packet on the plan's own axis. Set together with
@@ -2458,6 +2460,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             )
             if !segmentedPlan.isEmpty, transcoder == nil {
                 plan = segmentedPlan
+                planBoundariesFollowPlaylist = dem.timeSeekableReader != nil
                 self.firstKeyframePts = segmentedAnchorPts
                 self.firstKeyframeSeconds = Double(segmentedAnchorPts)
                     * Double(videoTimeBase.num) / Double(videoTimeBase.den)
@@ -4990,6 +4993,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             audioFallbackDurationPts: audioFallbackDurationPts,
             restartTargetVideoPts: videoTarget,
             boundaryClaimsRandomAccess: planBoundariesClaimRandomAccess,
+            boundaryFollowsPlaylist: planBoundariesFollowPlaylist,
             planBoundaryAxis: planBoundaryAxis,
             keyframeReachTicks: Array(planKeyframeReachTicks.dropFirst(min(baseIndex, planKeyframeReachTicks.count))),
             closedCaptionStreamIndex: closedCaptionStreamIndexForSession,

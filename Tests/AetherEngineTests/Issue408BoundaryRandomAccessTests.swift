@@ -104,6 +104,41 @@ struct Issue408BoundaryRandomAccessTests {
             maxAttempts: HLSSegmentProducer.gateBackoffStepsSeconds.count))
     }
 
+    /// Plex lists even 10 s segments whatever the keyframes do. Measured: the boundary at 39.5 s, the
+    /// keyframes at 38.83 and 49.25.
+    @Test("a playlist boundary far from its keyframe goes back to the one the scan passed")
+    func playlistBoundaryGoesBackToThePassedKeyframe() {
+        let playlist = Int64(HLSSegmentProducer.boundaryOpenToleranceSeconds(followsPlaylist: true) * 90_000)
+        let index = Int64(HLSSegmentProducer.boundaryOpenToleranceSeconds(followsPlaylist: false) * 90_000)
+        func reaims(_ seconds: Double, _ tolerance: Int64) -> Bool {
+            HLSSegmentProducer.shouldReanchorBeforeOpening(
+                keyframePts: Int64(seconds * 90_000), boundaryPts: 3_555_000, toleranceTicks: tolerance,
+                attemptsUsed: 0, maxAttempts: 8)
+        }
+        #expect(reaims(49.25, playlist))
+        #expect(!reaims(40.1, playlist), "a true start, 0.5 s above its backed-off boundary, opens at once")
+        #expect(reaims(40.1, index))
+
+        // Without waiting for the next keyframe ten seconds on. A frame on the boundary itself is normal.
+        func proven(_ seconds: Double) -> Bool {
+            HLSSegmentProducer.boundaryProvenNotRandomAccess(
+                droppedPts: Int64(seconds * 90_000), targetPts: 3_555_000, sawKeyframeBeforeTarget: true,
+                graceTicks: 90_000, followsPlaylist: true)
+        }
+        #expect(!proven(39.5))
+        #expect(!proven(40.4))
+        #expect(proven(40.5))
+
+        func aim(passed: Int64) -> Int64 {
+            HLSSegmentProducer.reanchorAim(boundaryPts: 3_555_000, headPts: 0, stepTicks: 360_000,
+                                           passedKeyframePts: passed)
+        }
+        #expect(aim(passed: 3_494_970) == 3_494_970)
+        #expect(aim(passed: Int64.min) == 3_195_000, "none passed: one step below")
+        #expect(HLSSegmentProducer.reanchorAim(boundaryPts: 180_000, headPts: 0, stepTicks: 360_000,
+                                               passedKeyframePts: Int64.min) == 0)
+    }
+
     @Test("the backoff budget is finite: a source with no random access anywhere still opens")
     func exhaustedBudgetOpens() {
         // Otherwise a genuinely broken source would re-seek forever instead of playing what it has.

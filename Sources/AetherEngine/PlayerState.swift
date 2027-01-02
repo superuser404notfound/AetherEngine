@@ -1326,8 +1326,8 @@ public struct LoadOptions: Sendable, Equatable {
     /// the host knows it. The engine then opens a resumed film at `startPosition` instead of reading the
     /// first segment first, which makes a media server start its ffmpeg twice.
     ///
-    /// It is twice the `-max_delay` of the server's ffmpeg: 10 on Jellyfin and Emby (measured on Jellyfin
-    /// 12 and Emby 4.10), 1.4 for a plain ffmpeg. A value off by more than one segment is ignored. One off
+    /// It is twice the `-max_delay` of the server's ffmpeg: 10 on Jellyfin, Emby and Plex (measured on
+    /// Jellyfin 12, Emby 4.10 and Plex 1.43), 1.4 for a plain ffmpeg. A value off by more than one segment is ignored. One off
     /// by less moves the whole film against its clock by that much, so subtitles, chapters and the resume
     /// point with it. nil, the default, measures it on the first segment.
     public var hlsIngestTimestampOrigin: Double? = nil

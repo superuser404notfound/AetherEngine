@@ -57,6 +57,9 @@ the public-API contract.
 - **An H.264 film in MPEG-TS HLS with DTS or TrueHD as its only audio has sound.** AVPlayer played such a playlist silent. The
   engine now finds the audio in the stream table of the first segment and plays the film itself, as it already did for
   HEVC in MPEG-TS. Needs `nativeRemoteHLS` at false, its default.
+- **A resume or seek on an HLS playlist the engine reads itself no longer starts up to 10 seconds late.** Some servers list
+  even segment lengths although the keyframes lie elsewhere. The engine now goes back to the keyframe before the
+  segment, so playback starts at most one picture group early. A playlist with true lengths plays as before.
 - **External subtitles fit the film on an HLS stream the engine reads itself.** The timestamps of a Jellyfin or Emby copy
   start at 10 seconds, and `clock.sourceTime` ran ahead by that much, so every external subtitle came 10 seconds early.
   `sourceTime` now starts at zero with the playlist. This also applies to HEVC in MPEG-TS.

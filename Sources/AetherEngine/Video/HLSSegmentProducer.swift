@@ -771,9 +771,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     /// AE#408: whether the plan promised that `restartTargetVideoPts` is a random-access point.
     /// True only for the keyframe-aligned plan, whose boundaries ARE container index entries. The
-    /// uniform grid never claimed it, and a source-declared plan deliberately aims BELOW the segment's
-    /// IRAP (AE#268), so neither may be re-anchored for opening past its target.
+    /// uniform grid never claimed it and is never re-anchored. A playlist plan has its own rule below.
     private let boundaryClaimsRandomAccess: Bool
+    /// The plan follows a playlist's segment durations. Plex and Emby list even lengths whatever the
+    /// keyframes do, so a boundary can lie up to a whole GOP before the next keyframe.
+    private let boundaryFollowsPlaylist: Bool
 
     /// AE#561: the axis `segmentBoundaries` are stamped on, so the cutter gate compares like with
     /// like. Decode for a mov/mp4 index, presentation for Matroska Cues; see `PlanBoundaryAxis`.
@@ -1404,6 +1406,20 @@ final class HLSSegmentProducer: @unchecked Sendable {
         return Swift.max(floorTicks, reorder &+ frame)
     }
 
+    /// A playlist plan backs every boundary off by up to half a second (AE#268), so its keyframe sits that
+    /// much further past it on a playlist that lists the true starts.
+    static func boundaryOpenToleranceSeconds(followsPlaylist: Bool) -> Double {
+        boundaryOpenToleranceSeconds + (followsPlaylist ? 0.5 : 0)
+    }
+
+    /// Where the gate aims once its boundary cannot be opened on: `stepTicks` below it, or the keyframe
+    /// the scan already passed. A playlist source is read from a segment early, so it has usually passed
+    /// the one that covers the boundary, and every step not taken is a segment not fetched again.
+    static func reanchorAim(boundaryPts: Int64, headPts: Int64, stepTicks: Int64,
+                            passedKeyframePts: Int64) -> Int64 {
+        max(headPts, passedKeyframePts != Int64.min ? passedKeyframePts : boundaryPts &- stepTicks)
+    }
+
     /// How far past the target the scan reads before calling the boundary unopenable. A seek can land
     /// a reorder window early, and those frames present past the target while their own keyframe is
     /// still to come, so a single non-key packet is not evidence on its own.
@@ -1416,14 +1432,18 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// (`matroska_add_index_entries`). A plan built from that index therefore advertises boundaries
     /// the producer cannot open on, and the reporting asset in AE#408 carried 11 s of them.
     ///
+    /// A playlist plan sits up to half a second below the true start, so a non-key packet on its boundary
+    /// is normal and a keyframe passed before it is the one to go back to. Only the grace decides there.
+    ///
     /// `sawKeyframeBeforeTarget` is the veto: when the seek landed on a keyframe of its own BELOW the
     /// target, the packets presenting past it are that keyframe's reorder window and say nothing about
     /// the boundary.
     static func boundaryProvenNotRandomAccess(
         droppedPts: Int64, targetPts: Int64,
-        sawKeyframeBeforeTarget: Bool, graceTicks: Int64
+        sawKeyframeBeforeTarget: Bool, graceTicks: Int64, followsPlaylist: Bool = false
     ) -> Bool {
         guard targetPts != Int64.min, droppedPts != Int64.min else { return false }
+        if followsPlaylist { return droppedPts >= targetPts &+ graceTicks }
         guard !sawKeyframeBeforeTarget else { return false }
         // The packet the plan named IS the answer when it lands exactly: no random access here.
         if droppedPts == targetPts { return true }
@@ -1516,12 +1536,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// advertised start. Returns false when there is nothing left to try, in which case the caller
     /// keeps the old behaviour (open at the next random-access point and carry the shift).
     ///
-    /// Only for a plan whose boundaries CLAIM random access. The uniform grid never made that claim,
-    /// and a source-declared plan aims below its IRAP on purpose (AE#268); re-aiming either would move
-    /// the producer a segment back for no reason. Live is excluded because its target is a join point,
+    /// Only for a plan whose boundaries CLAIM random access, or one built on a playlist. The uniform grid
+    /// never made that claim. A playlist plan aims up to 0.5 s below its IRAP on purpose (AE#268), which
+    /// the tolerance covers, so a playlist with true starts opens at once. Live is excluded because its target is a join point,
     /// not a plan boundary, and there is nothing behind it to seek to.
     private func reanchorGateBelowBoundary(reason: String) -> Bool {
-        guard boundaryClaimsRandomAccess, !isLive,
+        guard boundaryClaimsRandomAccess || boundaryFollowsPlaylist, !isLive,
               restartTargetVideoPts > Int64.min,
               sourceVideoTbSeconds > 0,
               gateBackoffAttempts < Self.gateBackoffStepsSeconds.count else { return false }
@@ -1530,7 +1550,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
         guard sideAudioDemuxer == nil else { return false }
 
         let step = Self.gateBackoffStepsSeconds[gateBackoffAttempts]
-        let aim = Swift.max(planAnchorVideoPts, restartTargetVideoPts &- Int64(step / sourceVideoTbSeconds))
+        let passed = boundaryFollowsPlaylist ? lastPregateDroppedKeyframePts : Int64.min
+        let aim = Self.reanchorAim(
+            boundaryPts: restartTargetVideoPts, headPts: planAnchorVideoPts,
+            stepTicks: Int64(step / sourceVideoTbSeconds), passedKeyframePts: passed)
         guard aim < effectiveGateTargetPts else { return false }
         gateBackoffAttempts += 1
         // Everything from the abandoned aim up to the boundary has now been read without a sync
@@ -1538,10 +1561,13 @@ final class HLSSegmentProducer: @unchecked Sendable {
         gateProvenEmptyFromPts = effectiveGateTargetPts
 
         // A disc plan carries folded multi-clip timestamps that are not valid stream-pts seek targets,
-        // so it seeks by time like the other callers (audit cross-slice note).
+        // so it seeks by time like the other callers (audit cross-slice note). A passed keyframe is read
+        // again from where this scan began: the playlist reader starts a segment before its target, and
+        // one segment further back can make the server start its transcoder anew.
+        let seekPts = passed != Int64.min ? effectiveGateTargetPts : aim
         let seeked = demuxer.isDiscSource
             ? demuxer.seek(to: Double(aim) * sourceVideoTbSeconds)
-            : demuxer.seek(to: aim, streamIndex: videoStreamIndex)
+            : demuxer.seek(to: seekPts, streamIndex: videoStreamIndex)
         guard seeked else {
             EngineLog.emit(
                 "[HLSSegmentProducer] boundary re-aim to \(aim) failed to seek; "
@@ -1560,7 +1586,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         effectiveGateTargetPts = aim
         EngineLog.emit(
             "[HLSSegmentProducer] boundary \(restartTargetVideoPts) is not a random-access point "
-            + "(\(reason)); re-aimed the gate \(String(format: "%.0f", step))s below it at \(aim) "
+            + "(\(reason)); re-aimed the gate "
+            + "\(String(format: "%.1f", Double(restartTargetVideoPts &- aim) * sourceVideoTbSeconds))s below it at \(aim) "
             + "so the segment covers its own start "
             + "(attempt \(gateBackoffAttempts)/\(Self.gateBackoffStepsSeconds.count))",
             category: .session
@@ -1938,6 +1965,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         audioFallbackDurationPts: Int64 = 0,
         restartTargetVideoPts: Int64 = Int64.min,
         boundaryClaimsRandomAccess: Bool = false,
+        boundaryFollowsPlaylist: Bool = false,
         planBoundaryAxis: PlanBoundaryAxis = .decode,
         keyframeReachTicks: [Int64] = [],
         closedCaptionStreamIndex: Int32 = -1,
@@ -2049,6 +2077,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         self.audioFallbackDurationPts = audioFallbackDurationPts
         self.restartTargetVideoPts = restartTargetVideoPts
         self.boundaryClaimsRandomAccess = boundaryClaimsRandomAccess
+        self.boundaryFollowsPlaylist = boundaryFollowsPlaylist
         self.planBoundaryAxis = planBoundaryAxis
         self.effectiveGateTargetPts = restartTargetVideoPts
         self.gateProvenEmptyFromPts = restartTargetVideoPts
@@ -4548,6 +4577,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     pregateAudioBufferBytes -= Int(packet.pointee.size)
                 } else {
                     guard let read = try readNextSourcePacket() else {
+                        // The last stretch of a playlist can hold no keyframe of its own.
+                        if boundaryFollowsPlaylist, audioWaitForVideo, !checkShouldStop(),
+                           lastPregateDroppedKeyframePts != Int64.min,
+                           reanchorGateBelowBoundary(reason: "no keyframe follows it") {
+                            continue
+                        }
                         break readLoop
                     }
                     // Audit SEG-104: a stop that landed while this read was parked means the session
@@ -5284,7 +5319,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                        ? packet.pointee.pts : packet.pointee.dts,
                                    targetPts: gateProvenEmptyFromPts,
                                    sawKeyframeBeforeTarget: lastPregateDroppedKeyframePts != Int64.min,
-                                   graceTicks: Int64(Self.boundaryProbeGraceSeconds / sourceVideoTbSeconds)),
+                                   graceTicks: Int64(Self.boundaryProbeGraceSeconds / sourceVideoTbSeconds),
+                                   followsPlaylist: boundaryFollowsPlaylist),
                                reanchorGateBelowBoundary(reason: "no sync sample covers it") {
                                 continue
                             }
@@ -5338,7 +5374,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                toleranceTicks: Self.boundaryOpenToleranceTicks(
                                    reorderFrames: videoConfig.codecpar.pointee.video_delay,
                                    frameDurationPts: videoFallbackDurationPts,
-                                   floorTicks: Int64(Self.boundaryOpenToleranceSeconds / sourceVideoTbSeconds),
+                                   floorTicks: Int64(Self.boundaryOpenToleranceSeconds(
+                                       followsPlaylist: boundaryFollowsPlaylist) / sourceVideoTbSeconds),
                                    planAxis: planBoundaryAxis),
                                attemptsUsed: gateBackoffAttempts,
                                maxAttempts: Self.gateBackoffStepsSeconds.count),

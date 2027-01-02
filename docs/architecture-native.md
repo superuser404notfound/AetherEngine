@@ -175,6 +175,8 @@ Two things are sized in segments and have to follow the cut:
 
 Every segment starts on its own random-access point and never depends on the segment before it. So a fresh decode at a boundary (rebuffer recovery) shows no corruption (#92).
 
+A remote playlist can break this. Plex and Emby may list even segment lengths whatever the keyframes do. A restart there goes back to the keyframe before the boundary, so the segment covers its listed start and begins up to one picture group early.
+
 The producer follows the plan with `VODSegmentCutter`, a cut in decode order that waits for a keyframe:
 
 - A segment opens only at the IRAP that reaches the next boundary. That IRAP is the segment's first sample.
