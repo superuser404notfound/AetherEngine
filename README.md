@@ -167,6 +167,7 @@ AetherEngine follows [Semantic Versioning](https://semver.org). Every `public` d
 - [Canopy+](https://github.com/narenh/CanopyPlus-Setup): Native SwiftUI Plex client for tvOS designed for use with CoreELEC/Nvidia Shield.
 - [VibeyFin](https://github.com/VibeyFin/VibeyFin): VibeyFin is a next-generation Jellyfin client with a Netflix-like feel, built for speed on every platform: native SwiftUI on iOS and iPadOS, Jetpack Compose with Material 3 on Android, over a Kotlin Multiplatform core.
 - [TUNOVI](https://apps.apple.com/gb/app/tunovi-media-player/id6818166113): IPTV, Plex, Jellyfin, Emby and WebDAV media player for Apple TV.
+- [TVium](https://apps.apple.com/ch/app/tvium-iptv-m3u-xtream/id6773268028): Native live TV, sports and VOD player for iPhone, iPad and Apple TV.
 <!-- used-by:end -->
 
 Shipping something on AetherEngine? [Submit it](https://github.com/superuser404notfound/AetherEngine/issues/new?template=used-by-submission.yml) to get listed here and on [aetherengine.superuser404.de](https://aetherengine.superuser404.de).
