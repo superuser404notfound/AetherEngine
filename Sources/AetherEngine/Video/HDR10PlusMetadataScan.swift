@@ -45,7 +45,7 @@ enum HDR10PlusMetadataScan {
     static func bytesCarryHDR10Plus(
         _ data: UnsafePointer<UInt8>?, size: Int, codecID: AVCodecID, framing: VideoNALFraming = .annexB
     ) -> Bool {
-        guard let data, size > 0, mayContainT35Header(data, size: size) else { return false }
+        guard let data, size > 0, mayContainT35Header(data, size: size, codecID: codecID, framing: framing) else { return false }
         let bytes = UnsafeBufferPointer(start: data, count: size)
         switch codecID {
         case AV_CODEC_ID_H264, AV_CODEC_ID_HEVC:
@@ -76,7 +76,7 @@ enum HDR10PlusMetadataScan {
         }
         guard codecID == AV_CODEC_ID_H264 || codecID == AV_CODEC_ID_HEVC,
               let data = packet.pointee.data, packet.pointee.size > 0,
-              mayContainT35Header(data, size: Int(packet.pointee.size)) else { return nil }
+              mayContainT35Header(data, size: Int(packet.pointee.size), codecID: codecID, framing: framing) else { return nil }
         var payload: Data?
         _ = scanNALs(
             UnsafeBufferPointer(start: data, count: Int(packet.pointee.size)),
@@ -110,6 +110,12 @@ enum HDR10PlusMetadataScan {
     static func mayContainT35Header(_ data: UnsafePointer<UInt8>, size: Int) -> Bool {
         guard size >= t35Header.count else { return false }
         return t35Header.withUnsafeBufferPointer { memmem(data, size, $0.baseAddress, $0.count) != nil }
+    }
+
+    /// The prefilter for a packet of known framing: H.264 / HEVC look in the SEI units only (`SEIByteSearch`).
+    static func mayContainT35Header(_ data: UnsafePointer<UInt8>, size: Int, codecID: AVCodecID, framing: VideoNALFraming) -> Bool {
+        guard codecID == AV_CODEC_ID_HEVC || codecID == AV_CODEC_ID_H264 else { return mayContainT35Header(data, size: size) }
+        return SEIByteSearch.finds(t35Header, in: data, size: size, isHEVC: codecID == AV_CODEC_ID_HEVC, framing: framing)
     }
 
     // MARK: - H.264 / HEVC
@@ -306,7 +312,7 @@ enum HDR10PlusMetadataScan {
     ) -> HDR10PlusDolbyVisionMapping.FrameStats? {
         if let data = packet.pointee.data, packet.pointee.size > 0,
            codecID == AV_CODEC_ID_HEVC || codecID == AV_CODEC_ID_H264,
-           mayContainT35Header(data, size: Int(packet.pointee.size)) {
+           mayContainT35Header(data, size: Int(packet.pointee.size), codecID: codecID, framing: framing) {
             var stats: HDR10PlusDolbyVisionMapping.FrameStats?
             _ = scanNALs(UnsafeBufferPointer(start: data, count: Int(packet.pointee.size)),
                          codecID: codecID, framing: framing) { bytes, count in
