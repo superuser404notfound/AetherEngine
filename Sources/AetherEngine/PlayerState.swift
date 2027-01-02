@@ -1312,6 +1312,26 @@ public struct LoadOptions: Sendable, Equatable {
     /// it along with the watchdog.
     public var nativeRemoteHLSIngestFallback: Bool
 
+    /// Play a finished HLS playlist of MPEG-TS segments through the engine instead of AVPlayer, also
+    /// where AVPlayer could play it. The engine's own subtitles, audio handling and statistics then work
+    /// as on a file, on the same picture and sound. HEVC, and DTS or TrueHD as the only audio, go that
+    /// way without it.
+    ///
+    /// A master's highest variant plays, without its subtitle renditions. fMP4 and live playlists, one
+    /// whose first segment is encrypted, one with separate audio or an `EXT-X-DISCONTINUITY`, and a load
+    /// with `timelineOrigin` keep AVPlayer. Names the session, so a reload cannot change it.
+    public var prefersHLSIngest: Bool = false
+
+    /// With `prefersHLSIngest`: the timestamp, in seconds, the segments give the start of the film, where
+    /// the host knows it. The engine then opens a resumed film at `startPosition` instead of reading the
+    /// first segment first, which makes a media server start its ffmpeg twice.
+    ///
+    /// It is twice the `-max_delay` of the server's ffmpeg: 10 on Jellyfin and Emby (measured on Jellyfin
+    /// 12 and Emby 4.10), 1.4 for a plain ffmpeg. A value off by more than one segment is ignored. One off
+    /// by less moves the whole film against its clock by that much, so subtitles, chapters and the resume
+    /// point with it. nil, the default, measures it on the first segment.
+    public var hlsIngestTimestampOrigin: Double? = nil
+
     /// How long a `nativeRemoteHLS` session may sit with no readiness, no failure and no reroute before
     /// the engine ends it with `.noPlayableTrackWithinBudget` (#334). nil keeps the default of 45 s.
     ///

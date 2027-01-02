@@ -138,11 +138,11 @@ struct SWClockAnchorPolicyTests {
         let armed = SWClockAnchorPolicy.resolve(initialSeconds: 1.44, firstSampleSeconds: 9.44)
         #expect(armed.anchorSeconds == 9.44)
         #expect(SWClockAnchorPolicy.zeroAfterAnchoring(
-            loadZero: 1.44, resolvedZero: armed.sessionZeroSeconds, isReadByPlaylistTime: true) == 1.44)
+            loadZero: 0, resolvedZero: armed.sessionZeroSeconds, isReadByPlaylistTime: true, originIsKnown: true) == 0)
         #expect(SWClockAnchorPolicy.zeroAfterAnchoring(
-            loadZero: 0, resolvedZero: 600, isReadByPlaylistTime: true) == 600, "no origin was known at the load")
+            loadZero: 0, resolvedZero: 600, isReadByPlaylistTime: true, originIsKnown: false) == 600, "no origin was known at the load")
         #expect(SWClockAnchorPolicy.zeroAfterAnchoring(
-            loadZero: 600, resolvedZero: 603, isReadByPlaylistTime: false) == 603)
+            loadZero: 600, resolvedZero: 603, isReadByPlaylistTime: false, originIsKnown: false) == 603)
     }
 
     @Test("an unknown or negative origin is no session zero")

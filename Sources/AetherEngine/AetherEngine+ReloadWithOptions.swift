@@ -412,6 +412,8 @@ enum SessionOptionCorrection {
         "isLive",
         "audioOnly",
         "nativeRemoteHLS",
+        "prefersHLSIngest",
+        "hlsIngestTimestampOrigin",
         "sequentialOrigin",
         "heldSourceConnection",
         "sharesSourceBytes",
@@ -466,6 +468,8 @@ enum SessionOptionCorrection {
         if proposed.isLive != current.isLive { refused.append("isLive") }
         if proposed.audioOnly != current.audioOnly { refused.append("audioOnly") }
         if proposed.nativeRemoteHLS != current.nativeRemoteHLS { refused.append("nativeRemoteHLS") }
+        if proposed.prefersHLSIngest != current.prefersHLSIngest { refused.append("prefersHLSIngest") }
+        if proposed.hlsIngestTimestampOrigin != current.hlsIngestTimestampOrigin { refused.append("hlsIngestTimestampOrigin") }
         if proposed.sequentialOrigin != current.sequentialOrigin { refused.append("sequentialOrigin") }
         // #377: the transport is chosen when the source is opened, so a correction here would be
         // accepted and then not happen until something else reopened the source.
@@ -689,7 +693,7 @@ enum SessionOptionCorrection {
         "dvrWindowSeconds",
         "softwareDVRRetention", "liveDVRByteBudget",
         "liveBlockingReload", "liveJoinProfile", "sourceOpenPolicy", "detourBlockBudgetSeconds", "sourceTailPrefetchBytes", "boundsResumedHeadFetch", "liveStartupGraceSeconds", "liveStartupSingleSegmentMinimumSeconds", "liveEdgeCushionSeconds", "recordingLookbackSeconds", "liveJoinStartsImmediately", "liveRebufferResumeSeconds", "rejoinsLiveEdgeAfterStall", "liveJoinsAtPlaylistStart", "liveStartAudioLeadSeconds",
-        "clampsLiveResumeToWindow", "nativeRemoteHLS", "nativeRemoteHLSIngestFallback", "nativeRemoteHLSReadinessBudgetSeconds", "timelineOrigin",
+        "clampsLiveResumeToWindow", "nativeRemoteHLS", "nativeRemoteHLSIngestFallback", "prefersHLSIngest", "hlsIngestTimestampOrigin", "nativeRemoteHLSReadinessBudgetSeconds", "timelineOrigin",
         "preserveASSMarkup", "prepareNativeSubtitles", "recognizesBitmapSubtitleText", "eagerNativeSubtitleReaders", "nativeAudioTrackMenu", "serveIFramePlaylist", "generatesBackgroundScrubPreviews", "confirmAtmos",
         "nativeSubtitlePreferredLanguages", "sequentialOrigin", "maxConcurrentSourceRequests", "heldSourceConnection",
         "sharesSourceBytes", "sourceByteStoreMemoryBytes",

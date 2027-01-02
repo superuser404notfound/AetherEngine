@@ -170,7 +170,7 @@ extension VideoConfigRecord {
         var videoPackets = 0
         var packetsRead = 0
         var bytesRead = 0
-        demuxer.seek(to: 0)
+        demuxer.rewindToOpening()
         // The ceiling is also armed on the input, so one oversized read cannot spend more than the
         // budget between two checks of the loop.
         demuxer.beginInputByteBudget(Int64(byteBudget))
@@ -192,7 +192,7 @@ extension VideoConfigRecord {
                 }
             }
         }
-        demuxer.seek(to: 0)
+        demuxer.rewindToOpening()
 
         guard let vps = sets.vps, let sps = sets.sps, let pps = sets.pps else {
             EngineLog.emit(

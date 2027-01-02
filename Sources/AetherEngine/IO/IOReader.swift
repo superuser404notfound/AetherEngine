@@ -59,6 +59,14 @@ protocol TimeSeekableIOReader: IOReader {
     /// `segmentStartTimesSeconds` grow until it ends.
     var sourceIsGrowing: Bool { get }
 
+    /// Stands the reader at the start of the segment an open is to read from and returns that segment's
+    /// elapsed media time. A reader the session opens again is mid-segment from its last use.
+    func prepareForOpen() -> Double
+
+    /// The container timestamp of elapsed time zero, where the host knows it. Only then can an open away
+    /// from the head place its packets.
+    var timestampOriginSeconds: Double? { get }
+
     /// Called before the demuxer takes its lock for a reposition. A reader whose read can park
     /// indefinitely (a recording's edge) lets that read return, so the seek is not held behind it.
     func wakeForReposition()
@@ -67,6 +75,8 @@ protocol TimeSeekableIOReader: IOReader {
 extension TimeSeekableIOReader {
     var segmentStartTimesSeconds: [Double] { [] }
     var sourceIsGrowing: Bool { false }
+    func prepareForOpen() -> Double { 0 }
+    var timestampOriginSeconds: Double? { nil }
     func wakeForReposition() {}
 }
 

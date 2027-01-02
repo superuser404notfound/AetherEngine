@@ -22,6 +22,12 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         let targetDuration: Double
         /// AE#1249: an EVENT playlist without ENDLIST yet, re-read until it has one.
         let isGrowing: Bool
+        /// The master offers further variants or subtitle renditions, which the ingest does not carry.
+        var masterOffersMore = false
+
+        /// The timestamps may jump where the tag says so, and the engine follows a jump only on live
+        /// sources: past it, packets drop and a seek waits for a time that never comes.
+        var hasTimestampJump: Bool { segments.dropFirst().contains { $0.discontinuityBefore } }
     }
 
     /// FIFO ceiling, matched to `HLSLiveIngestReader`: the producer parks here until the demuxer drains.
@@ -70,6 +76,9 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
     /// Playlist index the running producer opened at; lets a reposition onto that same segment, before
     /// any byte was consumed, resolve without refetching it.
     private var producerStartIndex: Int?
+    /// The segment the first read starts at. Past the head only with `timestampOriginSeconds`.
+    private var openingIndex = 0
+    private(set) var timestampOriginSeconds: Double?
     /// AE#1249: re-reads a growing EVENT playlist until ENDLIST. Lives across seeks; only `close` ends it.
     private var refresher: Task<Void, Never>?
     /// Tests shorten the refresh delay with this; read on every round.
@@ -120,22 +129,31 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
 
     /// Which carriage a caller takes the ingest for.
     enum Acceptance: Equatable, Sendable {
-        /// AE#268: only the carriage AVFoundation builds no video track for.
-        case hevcInMPEGTS
+        /// Only what AVPlayer shows no picture (AE#268) or plays no sound for.
+        case avPlayerCannotPlay
+        /// Any finished MPEG-TS, for a host that prefers the ingest (`LoadOptions.prefersHLSIngest`).
+        case anyFiniteMPEGTS
         /// AE#990: any MPEG-TS, for a session that decodes in software and so never wants AVPlayer.
+        /// Also a recording still being written (AE#1249).
         case anyMPEGTS
 
-        func accepts(_ verdict: MPEGTransportStreamCodecProbe.Verdict) -> Bool {
-            switch verdict {
-            case .hevcInMPEGTS: return true
-            case .transportStreamWithoutHEVC: return self == .anyMPEGTS
-            case .otherCarriage, .inconclusive: return false
+        /// A timestamp jump keeps everything but HEVC on AVPlayer, which plays across it. HEVC has no
+        /// picture there, so the ingest is never the worse choice. A master that offers more keeps
+        /// AVPlayer where only the silent audio speaks for the ingest: another variant may carry AAC.
+        func accepts(_ verdict: MPEGTransportStreamCodecProbe.Verdict, hasTimestampJump: Bool = false,
+                     masterOffersMore: Bool = false) -> Bool {
+            switch (self, verdict) {
+            case (_, .otherCarriage), (_, .inconclusive): return false
+            case (_, .hevcInMPEGTS), (.anyMPEGTS, _): return true
+            case (.anyFiniteMPEGTS, _): return !hasTimestampJump
+            case (.avPlayerCannotPlay, .silentAudioInMPEGTS): return !hasTimestampJump && !masterOffersMore
+            case (.avPlayerCannotPlay, .transportStreamWithoutHEVC): return false
             }
         }
     }
 
-    /// Returns a pre-resolved reader only when the finite playlist has positive
-    /// content evidence for HEVC in MPEG-TS. Unknown, live, fMP4, H.264 and
+    /// Returns a pre-resolved reader only when the finite playlist has positive content evidence for
+    /// HEVC, or for DTS or TrueHD as the only audio, in MPEG-TS. Unknown, live, fMP4, other H.264 and
     /// demuxed-audio shapes stay on the existing native remote-HLS route.
     static func makeIfHEVCMPEGTS(
         playlistURL: URL,
@@ -145,18 +163,24 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context
     ) async throws -> HLSVODIngestReader? {
         try await makeIfMPEGTS(playlistURL: playlistURL, httpHeaders: httpHeaders, session: session,
-                               persistentHTTP1: persistentHTTP1, accepting: .hevcInMPEGTS,
+                               persistentHTTP1: persistentHTTP1, accepting: .avPlayerCannotPlay,
                                diagnosticContext: diagnosticContext)
     }
 
     /// Returns a pre-resolved reader when the finite, unencrypted playlist's first segment carries a
     /// PMT that `acceptance` takes. Unknown, live, fMP4 and demuxed-audio shapes return nil.
+    ///
+    /// With `timestampOrigin` the probe and the first read go to `startPosition`. A media server starts
+    /// its ffmpeg for the first segment asked for and again for the one playback resumes at, which cost
+    /// about 5 s on a Jellyfin film.
     static func makeIfMPEGTS(
         playlistURL: URL,
         httpHeaders: [String: String],
         session: URLSession? = nil,
         persistentHTTP1: Bool = false,
         accepting acceptance: Acceptance,
+        startPosition: Double? = nil,
+        timestampOrigin: Double? = nil,
         diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context
     ) async throws -> HLSVODIngestReader? {
         let reader = HLSVODIngestReader(
@@ -172,7 +196,14 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         }
         do {
             let media = try await reader.resolveMedia(allowsGrowth: acceptance == .anyMPEGTS)
-            guard let first = media.segments.first,
+            var opening = 0
+            if acceptance == .anyFiniteMPEGTS, !media.hasTimestampJump, let timestampOrigin, timestampOrigin.isFinite,
+               let startPosition, startPosition.isFinite, startPosition > 0 {
+                // The resume snaps to just under its segment's start and the seek there restarts one or two
+                // segments ahead. Opening at the earlier one keeps that seek from going back.
+                opening = max(0, (media.starts.lastIndex { $0 <= startPosition } ?? 0) - 2)
+            }
+            guard media.segments.indices.contains(opening), case let first = media.segments[opening],
                   first.crypt == nil,
                   let segmentURL = HLSPlaylistParser.resolve(
                     uri: first.uri,
@@ -181,11 +212,16 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                 return nil
             }
             guard try await reader.probeCarriage(segmentURL, duration: first.duration,
-                                                 byteRange: first.byteRange, acceptance: acceptance) else {
+                                                 byteRange: first.byteRange, accepts: {
+                acceptance.accepts($0, hasTimestampJump: media.hasTimestampJump,
+                                   masterOffersMore: media.masterOffersMore)
+            }) else {
                 return nil
             }
             reader.condition.withLock {
                 reader.resolved = media
+                reader.openingIndex = opening
+                if opening > 0 { reader.timestampOriginSeconds = timestampOrigin }
             }
             accepted = true
             return reader
@@ -289,6 +325,34 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             condition.unlock()
             return true
         }
+        restartLocked(at: startIndex, of: resolved)
+        condition.unlock()
+
+        let targetText = String(format: "%.2f", seconds)
+        let startText = String(format: "%.2f", resolved.starts[startIndex])
+        EngineLog.emit(
+            "[HLSVODIngest] seek elapsed=\(targetText)s "
+                + "segment=\(startIndex) segmentStart=\(startText)s",
+            category: .engine
+        )
+        return true
+    }
+
+    func prepareForOpen() -> Double {
+        condition.withLock {
+            guard let resolved, !closed else { return 0 }
+            let index = min(timestampOriginSeconds == nil ? 0 : producerStartIndex ?? openingIndex,
+                            resolved.starts.count - 1)
+            guard index >= 0 else { return 0 }
+            if failed || (started && (finished || bytePosition > 0 || producerStartIndex != index)) {
+                restartLocked(at: index, of: resolved)
+            }
+            return resolved.starts[index]
+        }
+    }
+
+    /// condition must be held.
+    private func restartLocked(at startIndex: Int, of resolved: ResolvedMedia) {
         let previous = producer
         generation &+= 1
         let currentGeneration = generation
@@ -296,6 +360,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         headOffset = 0
         bufferedBytes = 0
         bytePosition = 0
+        started = true
         finished = false
         failed = false
         producerStartIndex = startIndex
@@ -307,17 +372,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             )
         }
         condition.broadcast()
-        condition.unlock()
         previous?.cancel()
-
-        let targetText = String(format: "%.2f", seconds)
-        let startText = String(format: "%.2f", resolved.starts[startIndex])
-        EngineLog.emit(
-            "[HLSVODIngest] seek elapsed=\(targetText)s "
-                + "segment=\(startIndex) segmentStart=\(startText)s",
-            category: .engine
-        )
-        return true
     }
 
     /// RFC 8216 6.3.4: the target duration after a read that changed the playlist, half of it otherwise.
@@ -431,7 +486,8 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         generation &+= 1
         let currentGeneration = generation
         let preResolved = resolved
-        producerStartIndex = 0
+        let opening = openingIndex
+        producerStartIndex = opening
         producer = BlockingWork.detached(priority: .userInitiated) { [self] in
             do {
                 let media: ResolvedMedia
@@ -459,7 +515,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                 )
                 await produce(
                     resolved: media,
-                    startIndex: 0,
+                    startIndex: opening,
                     generation: currentGeneration
                 )
             } catch is CancellationError {
@@ -975,6 +1031,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         let media: HLSMediaPlaylist
         let mediaURL: URL
         let refreshURL: URL
+        var masterOffersMore = false
         switch root {
         case .media(let value):
             media = value
@@ -993,6 +1050,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             media = value
             mediaURL = selectedURL
             refreshURL = url
+            masterOffersMore = master.variants.count > 1 || !master.subtitleRenditions.isEmpty
         }
 
         let isGrowing = !media.hasEndList
@@ -1012,7 +1070,8 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             duration: timeline.duration,
             mediaSequence: media.mediaSequence,
             targetDuration: media.targetDuration,
-            isGrowing: isGrowing
+            isGrowing: isGrowing,
+            masterOffersMore: masterOffersMore
         )
     }
 
@@ -1114,7 +1173,8 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
     /// range: its resource is the whole file, which overruns the segment limit on the persistent path.
     /// That response goes after the verdict, since the segment is fetched again on its own request.
     private func probeCarriage(
-        _ url: URL, duration: Double, byteRange: HLSByteRange? = nil, acceptance: Acceptance
+        _ url: URL, duration: Double, byteRange: HLSByteRange? = nil,
+        accepts: (MPEGTransportStreamCodecProbe.Verdict) -> Bool
     ) async throws -> Bool {
         if transport != nil {
             // The probe reads the head and leaves the response open: stopping the body here would
@@ -1134,7 +1194,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                 throw error
             }
             guard !head.isEmpty else { throw HLSIngestError.unsupportedSegmentFormat }
-            let accepted = acceptance.accepts(verdict)
+            let accepted = accepts(verdict)
             if accepted, byteRange == nil {
                 let displaced = condition.withLock { () -> PrimedSegment? in
                     defer { primedSegment = PrimedSegment(url: url, head: head, body: body) }
@@ -1146,7 +1206,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             }
             return accepted
         }
-        return acceptance.accepts(try await HLSCarriageProbe.classifySegmentHead(
+        return accepts(try await HLSCarriageProbe.classifySegmentHead(
             url: url,
             httpHeaders: RedirectHeaderPolicy.scoped(httpHeaders, grantedFor: playlistURL, sentTo: url),
             session: session,
@@ -1191,6 +1251,13 @@ enum MPEGTransportStreamCodecProbe {
     private static let packetSize = 188
     private static let hevcStreamType: UInt8 = 0x24
     private static let privatePESStreamType: UInt8 = 0x06
+    /// DTS (0x82, and 0x8A as some muxers write it), TrueHD (0x83) and DTS-HD High Resolution (0x85).
+    /// ffmpeg writes every DTS flavour as 0x82. DTS-HD Master Audio's Blu-ray type 0x86 is left out, a
+    /// broadcast stream uses it for SCTE-35.
+    private static let silentAudioStreamTypes: Set<UInt8> = [0x82, 0x83, 0x85, 0x8A]
+    /// What AVPlayer may play beside them: MPEG audio, AAC, AC-3, E-AC-3, and private PES, which can be
+    /// a DVB AC-3 track.
+    private static let otherAudioStreamTypes: Set<UInt8> = [0x03, 0x04, 0x06, 0x0F, 0x11, 0x81, 0x84, 0x87]
     private static let registrationDescriptorTag: UInt8 = 0x05
     private static let hevcFormatIdentifier: [UInt8] = Array("HEVC".utf8)
 
@@ -1198,6 +1265,9 @@ enum MPEGTransportStreamCodecProbe {
         /// PMT declares HEVC: AVFoundation builds no video track for this carriage (HLS Authoring
         /// Spec sanctions HEVC only in fMP4), so the source belongs on the ingest.
         case hevcInMPEGTS
+        /// No HEVC, and DTS or TrueHD is all the audio the PMT declares. AVPlayer shows the picture of
+        /// such a stream and plays no sound.
+        case silentAudioInMPEGTS
         /// AE#990: MPEG-TS whose PMT declares no HEVC (H.264, MPEG-2, audio). AVPlayer builds this
         /// carriage itself, so it only reaches the ingest when the session is asked to decode in software.
         case transportStreamWithoutHEVC
@@ -1216,23 +1286,26 @@ enum MPEGTransportStreamCodecProbe {
         let bytes = [UInt8](data)
         guard bytes.count >= packetSize else { return .inconclusive }
         var packetStart = 0
-        var sawPMT = false
+        var sawPMT = false, sawSilentAudio = false, sawOther = false
         while packetStart + packetSize <= bytes.count {
             guard bytes[packetStart] == 0x47 else { return .otherCarriage } // lost packet alignment
             switch programMapVerdict(bytes, packetStart: packetStart) {
             case .hevcInMPEGTS: return .hevcInMPEGTS
-            case .transportStreamWithoutHEVC, .otherCarriage: sawPMT = true
+            case .silentAudioInMPEGTS: (sawPMT, sawSilentAudio) = (true, true)
+            case .transportStreamWithoutHEVC, .otherCarriage: (sawPMT, sawOther) = (true, true)
             case .inconclusive: break
             }
             packetStart += packetSize
         }
+        // Another program without that audio would be one AVPlayer can play.
+        if sawSilentAudio, !sawOther { return .silentAudioInMPEGTS }
         return sawPMT ? .transportStreamWithoutHEVC : .inconclusive
     }
 
     /// One packet's contribution: `inconclusive` unless it opens a PMT section, which is then read for
     /// an HEVC elementary stream. A PMT split across packets is only judged on its first packet; a
     /// declaration hiding past that boundary reads as `transportStreamWithoutHEVC` and keeps the
-    /// native route.
+    /// native route. Silent audio needs the whole section, since it claims that no other audio follows.
     private static func programMapVerdict(
         _ bytes: [UInt8],
         packetStart: Int
@@ -1252,11 +1325,13 @@ enum MPEGTransportStreamCodecProbe {
         let sectionLength =
             (Int(bytes[payload + 1] & 0x0F) << 8)
                 | Int(bytes[payload + 2])
-        let sectionEnd = min(packetEnd, payload + 3 + sectionLength - 4)
+        let declaredEnd = payload + 3 + sectionLength - 4
+        let sectionEnd = min(packetEnd, declaredEnd)
         let programInfoLength =
             (Int(bytes[payload + 10] & 0x0F) << 8)
                 | Int(bytes[payload + 11])
         var stream = payload + 12 + programInfoLength
+        var sawSilentAudio = false, sawOtherAudio = false
         while stream + 5 <= sectionEnd {
             if bytes[stream] == hevcStreamType { return .hevcInMPEGTS }
             let infoLength =
@@ -1268,9 +1343,11 @@ enum MPEGTransportStreamCodecProbe {
                registersHEVC(bytes, descriptors: (stream + 5)..<descriptorsEnd) {
                 return .hevcInMPEGTS
             }
+            sawSilentAudio = sawSilentAudio || silentAudioStreamTypes.contains(bytes[stream])
+            sawOtherAudio = sawOtherAudio || otherAudioStreamTypes.contains(bytes[stream])
             stream = descriptorsEnd
         }
-        return .transportStreamWithoutHEVC
+        return sawSilentAudio && !sawOtherAudio && declaredEnd <= packetEnd ? .silentAudioInMPEGTS : .transportStreamWithoutHEVC
     }
 
     /// AE#718: a descriptor loop that runs past its own bounds is not evidence, so a truncated

@@ -1392,6 +1392,7 @@ public final class Demuxer: @unchecked Sendable {
             abandonProvider(provider)
             throw DemuxerError.openFailed(code: -1)
         }
+        openedAtSeconds = timeSeekableReader?.prepareForOpen() ?? 0
         reportOpenStage(.sourceOpened)   // #361
 
         // AE#460 follow-up: a live source rebuilt on a RETAINED reader resumes where that reader
@@ -1547,6 +1548,11 @@ public final class Demuxer: @unchecked Sendable {
             reader.noteSourceRate(bytesPerSecond: sourceBytesPerSecond)
         }
         promoteAlternativeTransferHLG()
+        // After the promotion, which decides between Profile 8.1 and 8.4; before the untagged colour is filled
+        // in, because unspecified is what Profile 5 looks like.
+        if openProfile.auditsRecordlessDolbyVision, timeSeekableReader != nil {
+            DolbyVisionRecordAudit.addRecordLostInTransportStream(demuxer: self, streamIndex: videoStreamIndex)
+        }
         applyUntaggedVideoColor()
         applyStandardDefinitionColor()
         applyStandardGamutTransfer()
@@ -1751,6 +1757,7 @@ public final class Demuxer: @unchecked Sendable {
             throw DemuxerError.streamInfoFailed(code: findRet)
         }
         logStreams(ctx)
+        movePlaylistOriginToZero(ctx)
         armBluRayDolbyVisionLayers(ctx)
         // A cell-folded DVD title is anchored on cell 0's base, which is where the stream starts (the
         // engine's source axis starts there too), so a resume that lands in a later cell can fold at once.
@@ -1766,6 +1773,96 @@ public final class Demuxer: @unchecked Sendable {
                     decryption: openProfile.decryption)
             }
         }
+    }
+
+    /// Where the timestamps of a segmented source started, in AV_TIME_BASE units, before every packet was
+    /// moved back by it. nil for any other source, and when the analysis found no start.
+    private(set) var removedPlaylistOrigin: Int64?
+
+    /// A playlist's time starts at zero, its MPEG-TS timestamps do not (a Jellyfin or Emby copy starts at
+    /// 10 s, broadcast hours in). Left in, `sourceTime` ran that much ahead of the film, so an external
+    /// subtitle or a chapter mark timed on the film came early by the same amount.
+    ///
+    /// At the head the first timestamp is that start. An open further in (`openedAtSeconds`) takes the
+    /// origin the host named, or the distance to the playlist's own time where that is far from it.
+    private func movePlaylistOriginToZero(_ ctx: UnsafeMutablePointer<AVFormatContext>) {
+        removedPlaylistOrigin = nil
+        guard let reader = timeSeekableReader, ctx.pointee.start_time != Int64.min else { return }
+        let first = ctx.pointee.start_time
+        var origin = first
+        if openedAtSeconds > 0 {
+            let measured = Double(first) / Double(AV_TIME_BASE) - openedAtSeconds
+            let named = reader.timestampOriginSeconds ?? measured
+            let trusted = abs(measured - named) <= Self.namedOriginTolerance(
+                segmentStarts: reader.segmentStartTimesSeconds, duration: reader.mediaDuration)
+            origin = Self.ticks(forSeconds: trusted ? named : measured, timeBase: Self.avTimeBase) ?? first
+            EngineLog.emit(
+                "[Demuxer] opened at \(String(format: "%.2f", openedAtSeconds))s of the playlist, timestamps start at "
+                + "\(String(format: "%.3f", trusted ? named : measured))s "
+                + "(named \(String(format: "%.3f", named)), measured \(String(format: "%.3f", measured)))", category: .demux)
+        }
+        for index in 0..<Int(ctx.pointee.nb_streams) {
+            guard let stream = ctx.pointee.streams[index], stream.pointee.start_time != Int64.min else { continue }
+            // Further in, the gap between picture and sound is that segment's, not the film's lead-in.
+            stream.pointee.start_time = openedAtSeconds > 0 ? 0
+                : stream.pointee.start_time &- Self.playlistOriginTicks(first, timeBase: stream.pointee.time_base)
+        }
+        ctx.pointee.start_time = 0
+        removedPlaylistOrigin = origin
+    }
+
+    /// Elapsed media time of a segmented source's first byte of this open. 0 is the head.
+    private(set) var openedAtSeconds: Double = 0
+
+    /// A server's first segment after a restart can begin up to one segment later than its playlist says
+    /// (4 s on a Jellyfin film with 6 s segments), so a difference up to the longest one proves nothing.
+    static func namedOriginTolerance(segmentStarts: [Double], duration: Double) -> Double {
+        let ends = segmentStarts.dropFirst() + [duration]
+        return 1 + max(0, zip(segmentStarts, ends).map { $1 - $0 }.max() ?? 0)
+    }
+
+    /// Back to where this open started reading, for a scan of the first packets. That is the head for
+    /// every source but a segmented one opened at its resume point, where the head would cost a media
+    /// server another start of its ffmpeg.
+    /// `timeout` bounds the seek of a source that goes back to its head.
+    @discardableResult
+    func rewindToOpening(timeout: TimeInterval? = nil) -> Bool {
+        guard openedAtSeconds > 0, let reader = timeSeekableReader else {
+            guard let timeout else { return seek(to: 0) }
+            return seekBounded(to: 0, timeout: timeout)
+        }
+        reader.wakeForReposition()
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard let ctx = formatContext, probeControl?.isStopped != true, !isCloseRequested else { return false }
+        noteCompositionRepairSeekLocked()
+        dropPeekedPacketsLocked()
+        _ = reader.prepareForOpen()
+        resetAfterTimeSeek(ctx)
+        return true
+    }
+
+    private static func playlistOriginTicks(_ origin: Int64, timeBase: AVRational) -> Int64 {
+        guard timeBase.num > 0, timeBase.den > 0 else { return 0 }
+        return av_rescale_q(origin, avTimeBase, timeBase)
+    }
+
+    /// Caller holds `accessLock`.
+    private func removePlaylistOriginLocked(_ packet: UnsafeMutablePointer<AVPacket>,
+                                            _ ctx: UnsafeMutablePointer<AVFormatContext>) {
+        let index = Int(packet.pointee.stream_index)
+        guard let origin = removedPlaylistOrigin, index >= 0, index < Int(ctx.pointee.nb_streams),
+              let stream = ctx.pointee.streams[index] else { return }
+        let ticks = Self.playlistOriginTicks(origin, timeBase: stream.pointee.time_base)
+        // libavformat takes a timestamp more than 60 s below the first one of the open for a wrapped clock
+        // and adds 2^33. After an open further in, that is every seek back towards the head.
+        let wrap: Int64 = openedAtSeconds > 0 ? 1 << 33 : 0
+        func onFilmTime(_ timestamp: Int64) -> Int64 {
+            let moved = timestamp &- ticks
+            return wrap > 0 && moved > wrap / 2 ? moved &- wrap : moved
+        }
+        if packet.pointee.pts != Int64.min { packet.pointee.pts = onFilmTime(packet.pointee.pts) }
+        if packet.pointee.dts != Int64.min { packet.pointee.dts = onFilmTime(packet.pointee.dts) }
     }
 
     /// What the stream analysis of the current open did, for the `open timings` line and for the still
@@ -4315,6 +4412,7 @@ public final class Demuxer: @unchecked Sendable {
         }
         if let pkt = packet {
             boundTimestampsLocked(pkt)
+            removePlaylistOriginLocked(pkt, ctx)
             dropStrayIDRUnitsLocked(pkt)
         }
         // #407: before anything reads a timestamp off this packet. The PTS on these streams was
@@ -4693,9 +4791,10 @@ public final class Demuxer: @unchecked Sendable {
         (avioProvider as? CustomIOReaderBridge)?.dashVideoSubsegmentSeconds ?? 0
     }
 
-    /// Every engine seek target is an ABSOLUTE source PTS, while a `TimeSeekableIOReader` addresses
-    /// elapsed media time (for HLS: the EXTINF sum in front of a segment). MPEG-TS carries an
-    /// arbitrary PTS origin, so the two axes differ by that origin: ffmpeg writes 1.4 s by default and
+    /// Every engine seek target is a source PTS, while a `TimeSeekableIOReader` addresses elapsed media
+    /// time (for HLS: the EXTINF sum in front of a segment). `movePlaylistOriginToZero` takes the
+    /// container's origin out at the open, which leaves the anchoring stream's own start, a few frames.
+    /// It matters most where that did not run or the origin is large: ffmpeg writes 1.4 s by default and
     /// broadcast-derived VOD routinely starts hours in. Handing the raw target to the reader sent a
     /// seek to item second 5 of a 1000 s-origin source to the LAST segment of its playlist, and the
     /// session clock left the item's own duration (measured on `hls-hevc-vod-long-offset`).

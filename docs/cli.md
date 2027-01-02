@@ -695,6 +695,8 @@ Other lines `play` prints:
 | `--sequential-origin` | `LoadOptions.sequentialOrigin` (#346, AE#958). | off |
 | `--declared-duration S` | `LoadOptions.declaredDurationSeconds`. Needed with `--sequential-origin` on VOD. | none |
 | `--held-connection` | `LoadOptions.heldSourceConnection` (#377). | off |
+| `--hls-ingest` | `LoadOptions.prefersHLSIngest`: a finished MPEG-TS playlist plays through the engine, not AVPlayer. | off |
+| `--hls-ingest-origin S` | `LoadOptions.hlsIngestTimestampOrigin`: the timestamp the segments start at (10 on Jellyfin and Emby), so a resume opens at its own segment. | none |
 | `--no-progressive-segments` | Sets `LoadOptions.progressiveSegmentDelivery` to false. `--progressive-segments` is still accepted, changes nothing and prints a note saying so. | on |
 | `--forward-buffer-segments N` | `LoadOptions.forwardBufferSegments`. `2700` is the opt-in whole-source prefetch. | engine default |
 | `--session-cache-mb N` | `LoadOptions.sessionCacheByteBudget`, in MiB. | engine default |

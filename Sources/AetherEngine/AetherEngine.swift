@@ -6184,6 +6184,9 @@ public final class AetherEngine: ObservableObject {
     /// and only positive evidence reroutes: unknown, fMP4, live, encrypted, demuxed-audio and
     /// H.264 shapes stay on the native path.
     ///
+    /// H.264 whose only audio is DTS or TrueHD goes too, since AVPlayer plays that without sound, and
+    /// `LoadOptions.prefersHLSIngest` takes every finite MPEG-TS.
+    ///
     /// AE#990: a session that decodes in software takes the ingest for any finite MPEG-TS. AVPlayer
     /// decodes nothing the engine owns, so on the bypass `preferredDecodePath = .software` had nothing
     /// to act on, and the AE#561 escalation of a refused native mount had nowhere to go.
@@ -6200,12 +6203,15 @@ public final class AetherEngine: ObservableObject {
         // The gap a timeline origin needs lives in the relay's playlists, which only the bypass has.
         guard options.effectiveTimelineOrigin == nil else { return .notTaken }
         let acceptance: HLSVODIngestReader.Acceptance =
-            options.preferredDecodePath == .software ? .anyMPEGTS : .hevcInMPEGTS
+            options.preferredDecodePath == .software ? .anyMPEGTS
+            : options.prefersHLSIngest ? .anyFiniteMPEGTS : .avPlayerCannotPlay
         let reader = try await HLSVODIngestReader.makeIfMPEGTS(
             playlistURL: playlistURL,
             httpHeaders: options.httpHeaders,
             persistentHTTP1: options.heldSourceConnection,
             accepting: acceptance,
+            startPosition: startPosition,
+            timestampOrigin: options.hlsIngestTimestampOrigin,
             diagnosticContext: options.sourceDiagnosticsContext
         )
         do {
@@ -6215,16 +6221,20 @@ public final class AetherEngine: ObservableObject {
             throw error
         }
         guard let reader else { return .notTaken }
-        EngineLog.emit(
-            acceptance == .hevcInMPEGTS
-                ? "[AetherEngine] AE#268: \(evidence); routing through the seekable TS -> fMP4 ingest"
-                : reader.sourceIsGrowing
-                    ? "[AetherEngine] AE#1249: growing EVENT MPEG-TS HLS (a running recording) with "
-                        + "preferredDecodePath=.software; routing through the seekable TS ingest so the engine decodes it"
-                    : "[AetherEngine] AE#990: finite MPEG-TS HLS with preferredDecodePath=.software; routing "
-                        + "through the seekable TS ingest so the engine decodes it",
-            category: .engine
-        )
+        let routing: String
+        switch acceptance {
+        case .avPlayerCannotPlay:
+            routing = "AE#268: \(evidence); routing through the seekable TS -> fMP4 ingest"
+        case .anyFiniteMPEGTS:
+            routing = "finite MPEG-TS HLS with prefersHLSIngest; routing through the seekable TS -> fMP4 ingest"
+        case .anyMPEGTS where reader.sourceIsGrowing:
+            routing = "AE#1249: growing EVENT MPEG-TS HLS (a running recording) with "
+                + "preferredDecodePath=.software; routing through the seekable TS ingest so the engine decodes it"
+        case .anyMPEGTS:
+            routing = "AE#990: finite MPEG-TS HLS with preferredDecodePath=.software; routing "
+                + "through the seekable TS ingest so the engine decodes it"
+        }
+        EngineLog.emit("[AetherEngine] \(routing)", category: .engine)
         var remuxOptions = options
         remuxOptions.nativeRemoteHLS = false
         // #361: the user asked for one thing and is still waiting for it; this reroute is the engine
@@ -6656,7 +6666,8 @@ public final class AetherEngine: ObservableObject {
             try checkLoadCurrent(gen)
             // AE#990: a finite MPEG-TS playlist the session is to decode in software moves onto the
             // seekable ingest, which is also where the AE#561 escalation of a refused mount lands.
-            if options.preferredDecodePath == .software, case .url(let playlistURL) = source,
+            if options.preferredDecodePath == .software || options.prefersHLSIngest,
+               case .url(let playlistURL) = source,
                case .taken(let probe) = try await rerouteOntoMPEGTSIngest(
                    playlistURL: playlistURL,
                    options: options,
@@ -7116,7 +7127,7 @@ public final class AetherEngine: ObservableObject {
                 audioSourceStreamIndex: audioSourceStreamIndex,
                 discTitleID: discTitleID,
                 generation: gen,
-                evidence: "finite HEVC-in-MPEG-TS HLS"
+                evidence: "finite MPEG-TS HLS with HEVC, or only DTS or TrueHD audio"
             ) {
                 return probe
             }
@@ -7790,7 +7801,7 @@ public final class AetherEngine: ObservableObject {
                 // The session reuses this demuxer, so a type read from a position that cannot be
                 // restored is worth nothing: a seek that stalls leaves the type unknown, and the
                 // route is not taken.
-                guard probe.seekBounded(to: 0, timeout: Self.probeRewindSeekTimeout) else {
+                guard probe.rewindToOpening(timeout: Self.probeRewindSeekTimeout) else {
                     EngineLog.emit(
                         "[AetherEngine] el_type probe could not rewind the source within "
                         + "\(Int(Self.probeRewindSeekTimeout)) s; enhancement layer type unknown",
@@ -7906,7 +7917,7 @@ public final class AetherEngine: ObservableObject {
                 let verdict = InterlaceProbe.run(demuxer: probe, streamIndex: videoIdx)
                 // The sample consumed packets and the session reuses this demuxer. A rewind that
                 // stalls leaves the declaration standing: the sample says nothing about the title.
-                guard probe.seekBounded(to: 0, timeout: Self.probeRewindSeekTimeout) else {
+                guard probe.rewindToOpening(timeout: Self.probeRewindSeekTimeout) else {
                     return InterlaceProbe.Verdict.inconclusive(reason: "source did not rewind")
                 }
                 return verdict
@@ -8050,7 +8061,7 @@ public final class AetherEngine: ObservableObject {
             let videoIdx = probe.videoStreamIndex
             let (verdict, rewound) = await BlockingWork.detached(priority: .userInitiated) { [probe] in
                 let verdict = H264EntryPointProbe.run(demuxer: probe, streamIndex: videoIdx)
-                return (verdict, probe.seekBounded(to: 0, timeout: Self.probeRewindSeekTimeout))
+                return (verdict, probe.rewindToOpening(timeout: Self.probeRewindSeekTimeout))
             }.value
             // The software host reads on from where the demuxer stands when it starts at the head, so after a
             // rewind that stalled it would open on the second keyframe. The native path seeks by itself.
@@ -8542,7 +8553,7 @@ public final class AetherEngine: ObservableObject {
                     let found = await BlockingWork.detached(priority: .userInitiated) { [probe] in
                         let found = ForcedDolbyVisionHDR10Plus.headCarriesHDR10Plus(
                             demuxer: probe, streamIndex: videoIdx)
-                        guard probe.seekBounded(to: 0, timeout: Self.probeRewindSeekTimeout) else {
+                        guard probe.rewindToOpening(timeout: Self.probeRewindSeekTimeout) else {
                             EngineLog.emit(
                                 "[AetherEngine] Sodalite#245 HDR10+ head scan could not rewind the source "
                                 + "within \(Int(Self.probeRewindSeekTimeout)) s; keeping the forced route",
@@ -8734,7 +8745,7 @@ public final class AetherEngine: ObservableObject {
                     audioSourceStreamIndex: audioSourceStreamIndex,
                     discTitleID: discTitleID,
                     generation: gen,
-                    evidence: "second open confirmed finite HEVC-in-MPEG-TS HLS"
+                    evidence: "second open confirmed finite MPEG-TS HLS with HEVC, or only DTS or TrueHD audio"
                 ) {
                     return probe
                 }

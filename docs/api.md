@@ -1456,6 +1456,32 @@ Failures:
 - A failed software seek reports `.stalled` and `.softwarePipelineFailed` and clears the in-flight state. It does not resume decoding or mark the target as landed. An AVPlayer seek stays pending for a late landing; this software failure is final for the host.
 - Stop, cancellation and newer seeks still prevent stale completions from changing the active session.
 
+### Remote HLS through the engine
+
+A remote HLS film plays on AVPlayer by default, and the engine demuxes nothing of it. `LoadOptions.prefersHLSIngest = true` changes that for a finished playlist of MPEG-TS segments. The engine then reads the segments itself and plays them like a file:
+
+- its own subtitles, audio handling and statistics work as on a file,
+- DTS and TrueHD get sound (with `nativeRemoteHLS` at false they do without the option too, when they are the only audio),
+- a Dolby Vision film stays Dolby Vision. A server's MPEG-TS copy names no profile, so the engine reads it from the picture data (Profile 5 and 8, not 7),
+- seeks, `startPosition` and `clock.sourceTime` go by playlist time, whatever timestamps the segments carry. External subtitles fit as they do on the file.
+
+This fits a media server that copies one audio track out of a large file into HLS. Ask the server for MPEG-TS segments and load the playlist URL with `nativeRemoteHLS` left at false.
+
+**Resuming on a media server.** Set `hlsIngestTimestampOrigin` too. It is the timestamp the server's segments give the start of the film: 10 on Jellyfin and Emby, 1.4 for a plain ffmpeg (twice its `-max_delay`). Without it the engine reads the first segment to measure it, so the server starts its ffmpeg for the first segment and again for the resume point. Measured on a Jellyfin film resumed at 11 minutes: 10.4 s to the picture without it, about 6 s with it, 4.5 s on AVPlayer. A value off by more than one segment is ignored. One off by less moves the whole film against its clock by that much, and with it subtitles, chapters and the resume point, so leave it nil for a server you have not measured.
+
+Of a master playlist only the variant with the highest bandwidth plays. Its subtitle renditions and the other variants are not offered, so load external subtitles as sidecars.
+
+AVPlayer keeps every other shape, and the option is ignored there:
+
+- fMP4 segments,
+- live playlists,
+- a playlist whose first segment is encrypted,
+- a playlist with separate audio,
+- a playlist with an `EXT-X-DISCONTINUITY` (joined recordings, inserted ads), unless it carries HEVC,
+- a load with `timelineOrigin`.
+
+A reload cannot change either option.
+
 ### `sourceTime` on `nativeRemoteHLS`
 
 (AE#616.) The engine sees no segment on this route, so the clock is AVPlayer's item time.
@@ -3477,9 +3503,9 @@ The session log says so once per session. Playback itself is unaffected.
 
 All fields default to safe values; the tables below are the full set. Options with a longer contract have a details section after the tables. More depth on the media-related ones is in [formats.md](formats.md).
 
-Every field is a `var`. All but three are also `init` parameters. The three exceptions are `sourceDiagnosticsContext`, `softwareDVRRetention` and `liveDVRByteBudget`: set them as properties after `LoadOptions(...)`.
+Every field is a `var`. All but five are also `init` parameters. The five exceptions are `sourceDiagnosticsContext`, `softwareDVRRetention`, `liveDVRByteBudget`, `prefersHLSIngest` and `hlsIngestTimestampOrigin`: set them as properties after `LoadOptions(...)`.
 
-A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on a running session. `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `sourceDiagnosticsContext`, `heldSourceConnection`, `sharesSourceBytes`, `sourceByteStoreMemoryBytes`, `sharedOutputRole` and `decryption` identify the session and cannot be corrected (see [Correcting a `LoadOption`](#correcting-a-loadoption-without-restarting-the-item)).
+A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on a running session. `isLive`, `audioOnly`, `nativeRemoteHLS`, `prefersHLSIngest`, `hlsIngestTimestampOrigin`, `sequentialOrigin`, `sourceDiagnosticsContext`, `heldSourceConnection`, `sharesSourceBytes`, `sourceByteStoreMemoryBytes`, `sharedOutputRole` and `decryption` identify the session and cannot be corrected (see [Correcting a `LoadOption`](#correcting-a-loadoption-without-restarting-the-item)).
 
 ### Source and network
 
@@ -3576,6 +3602,8 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `liveBlockingReload` | nil (auto) | LL-HLS blocking-reload override for loopback live sessions. Auto decides from the observed upstream cadence, which is what keeps a bursty relay out of a `-15410` loop. |
 | `nativeRemoteHLS` | false | Hand a remote `master.m3u8` straight to AVPlayer: no demuxer probe, no loopback. Built for `isLive: true`; a remote HLS VOD URL reaches this route anyway (AE#154). The clock here is item time; see `clock.$sourceTime` (AE#616). |
 | `nativeRemoteHLSIngestFallback` | true | The #168 / #293 carriage recovery and the #363 recovery after a 401/403 refusal on the bypass. Setting it false turns both off. |
+| `prefersHLSIngest` | false | Play a finished MPEG-TS playlist through the engine also where AVPlayer could play it. See [Remote HLS through the engine](#remote-hls-through-the-engine). |
+| `hlsIngestTimestampOrigin` | nil | With `prefersHLSIngest`: the timestamp the segments give the start of the film, so a resume opens at its own segment. See [Remote HLS through the engine](#remote-hls-through-the-engine). |
 | `nativeRemoteHLSReadinessBudgetSeconds` | nil (45 s) | How long a `nativeRemoteHLS` session may show no readiness, no failure and no reroute before it ends with `.noPlayableTrackWithinBudget` (#334). Raise it for a server transcode that is slow to start (AE#1123). Kept between 45 s and an hour. A tuning field. |
 | `hostRetriesExhaustedLiveReplay` | `false` | The host owns the retry after a verified live replay exhausts the in-engine reopen: the engine publishes `liveSourceReplayExhausted` and holds production until `retryLiveSourceRecovery()`. `false` publishes `liveSourceReset` for the same exhaustion. |
 

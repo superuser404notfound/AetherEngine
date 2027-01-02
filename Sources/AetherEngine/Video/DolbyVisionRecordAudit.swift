@@ -225,6 +225,17 @@ public enum DolbyVisionRecordAudit {
     /// present, signal compatibility 0. Returns false if the allocation failed.
     @discardableResult
     static func synthesizeProfile5Record(_ codecpar: UnsafeMutablePointer<AVCodecParameters>) -> Bool {
+        synthesizeRecord(codecpar, RecordShape(profile: 5, compatibility: 0), level: 6)
+    }
+
+    struct RecordShape: Equatable {
+        let profile: UInt8
+        let compatibility: UInt8
+    }
+
+    static func synthesizeRecord(
+        _ codecpar: UnsafeMutablePointer<AVCodecParameters>, _ shape: RecordShape, level: Int
+    ) -> Bool {
         let size = MemoryLayout<AVDOVIDecoderConfigurationRecord>.size
         guard let item = av_packet_side_data_new(
             &codecpar.pointee.coded_side_data, &codecpar.pointee.nb_coded_side_data,
@@ -234,14 +245,58 @@ public enum DolbyVisionRecordAudit {
         raw.withMemoryRebound(to: AVDOVIDecoderConfigurationRecord.self, capacity: 1) { rec in
             rec.pointee.dv_version_major = 1
             rec.pointee.dv_version_minor = 0
-            rec.pointee.dv_profile = 5
-            rec.pointee.dv_level = 6
+            rec.pointee.dv_profile = shape.profile
+            rec.pointee.dv_level = UInt8(level)
             rec.pointee.rpu_present_flag = 1
             rec.pointee.el_present_flag = 0
             rec.pointee.bl_present_flag = 1
-            rec.pointee.dv_bl_signal_compatibility_id = 0
+            rec.pointee.dv_bl_signal_compatibility_id = shape.compatibility
         }
         return true
+    }
+
+    /// The record an MPEG-TS copy of a Dolby Vision film lost. A media server's ffmpeg writes no Dolby
+    /// Vision descriptor into the segments of its HLS copy (Jellyfin and Emby, measured), while every
+    /// picture keeps its RPU. nil when the RPU and the picture's own colour do not name one shape.
+    ///
+    /// Profile 7 is left out: its copy still carries the enhancement layer, and its record would have to
+    /// say which kind.
+    static func recordLostInTransportStream(rpuProfile: Int?, transfer: AVColorTransferCharacteristic) -> RecordShape? {
+        switch (rpuProfile, transfer) {
+        case (5, AVCOL_TRC_UNSPECIFIED): return RecordShape(profile: 5, compatibility: 0)
+        case (8, AVCOL_TRC_SMPTE2084): return RecordShape(profile: 8, compatibility: 1)
+        case (8, AVCOL_TRC_ARIB_STD_B67): return RecordShape(profile: 8, compatibility: 4)
+        default: return nil
+        }
+    }
+
+    /// Writes that record for the finite HLS ingest. Peeks at the packets playback gets next, since the
+    /// reader has no second cursor and a second open would cost the server another start. Every open of
+    /// the reader repeats it, so a rebuilt session sees the same stream.
+    static func addRecordLostInTransportStream(demuxer: Demuxer, streamIndex: Int32) {
+        guard let stream = demuxer.stream(at: streamIndex), let codecpar = stream.pointee.codecpar,
+              codecpar.pointee.codec_id == AV_CODEC_ID_HEVC,
+              codecpar.pointee.format == AV_PIX_FMT_YUV420P10LE.rawValue,
+              !(0..<Int(codecpar.pointee.nb_coded_side_data)).contains(where: {
+                  codecpar.pointee.coded_side_data?[$0].type == AV_PKT_DATA_DOVI_CONF
+              }) else { return }
+        let framing = A53SEIParser.nalFraming(
+            codec: .hevc, extradata: codecpar.pointee.extradata, size: Int(codecpar.pointee.extradata_size))
+        var survey = HeadRPUSurvey(videoStreamIndex: streamIndex, framing: framing)
+        var profile: Int?
+        try? demuxer.peekPackets(maxPackets: rpuAbsencePacketFuse) { packet in
+            if packet.pointee.stream_index == streamIndex { profile = rpuProfile(packet, framing: framing) }
+            return survey.observe(packet)
+        }
+        guard let shape = recordLostInTransportStream(rpuProfile: profile, transfer: codecpar.pointee.color_trc)
+        else { return }
+        let level = HDR10PlusDolbyVisionMapping.dolbyVisionLevel(
+            width: Int(codecpar.pointee.width), height: Int(codecpar.pointee.height),
+            framesPerSecond: AetherEngine.detectFrameRate(stream: stream))
+        guard synthesizeRecord(codecpar, shape, level: level) else { return }
+        EngineLog.emit(
+            "[AetherEngine] MPEG-TS HLS: Dolby Vision profile \(shape.profile).\(shape.compatibility) level \(level) "
+            + "from the first RPU, the segments name none", category: .engine)
     }
 
     /// Run the recordless audit on a freshly probed video stream: when it is a candidate, read the first

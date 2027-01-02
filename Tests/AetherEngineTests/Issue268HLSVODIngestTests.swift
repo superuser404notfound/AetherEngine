@@ -320,14 +320,88 @@ final class Issue268HLSVODIngestTests: XCTestCase {
     }
 
     func testAcceptanceSeparatesTheTwoCallers() {
-        XCTAssertTrue(HLSVODIngestReader.Acceptance.hevcInMPEGTS.accepts(.hevcInMPEGTS))
-        XCTAssertFalse(HLSVODIngestReader.Acceptance.hevcInMPEGTS.accepts(.transportStreamWithoutHEVC),
+        XCTAssertTrue(HLSVODIngestReader.Acceptance.avPlayerCannotPlay.accepts(.hevcInMPEGTS))
+        XCTAssertFalse(HLSVODIngestReader.Acceptance.avPlayerCannotPlay.accepts(.transportStreamWithoutHEVC),
                        "AE#268 keeps H.264 in MPEG-TS on AVPlayer")
         XCTAssertTrue(HLSVODIngestReader.Acceptance.anyMPEGTS.accepts(.hevcInMPEGTS))
         XCTAssertTrue(HLSVODIngestReader.Acceptance.anyMPEGTS.accepts(.transportStreamWithoutHEVC))
-        for acceptance in [HLSVODIngestReader.Acceptance.hevcInMPEGTS, .anyMPEGTS] {
+        XCTAssertTrue(HLSVODIngestReader.Acceptance.avPlayerCannotPlay.accepts(.silentAudioInMPEGTS))
+        XCTAssertTrue(HLSVODIngestReader.Acceptance.anyFiniteMPEGTS.accepts(.transportStreamWithoutHEVC))
+        for acceptance in [HLSVODIngestReader.Acceptance.avPlayerCannotPlay, .anyFiniteMPEGTS, .anyMPEGTS] {
+            XCTAssertTrue(acceptance.accepts(.hevcInMPEGTS, hasTimestampJump: true, masterOffersMore: true),
+                          "AVPlayer has no picture for it")
             XCTAssertFalse(acceptance.accepts(.otherCarriage))
             XCTAssertFalse(acceptance.accepts(.inconclusive), "an absence of evidence never reroutes")
+        }
+    }
+
+    func testTimestampJumpAndRicherMasterStayOnAVPlayer() {
+        typealias Acceptance = HLSVODIngestReader.Acceptance
+        XCTAssertFalse(Acceptance.anyFiniteMPEGTS.accepts(.transportStreamWithoutHEVC, hasTimestampJump: true))
+        XCTAssertFalse(Acceptance.avPlayerCannotPlay.accepts(.silentAudioInMPEGTS, hasTimestampJump: true))
+        XCTAssertFalse(Acceptance.avPlayerCannotPlay.accepts(.silentAudioInMPEGTS, masterOffersMore: true))
+        XCTAssertTrue(Acceptance.anyFiniteMPEGTS.accepts(.silentAudioInMPEGTS, masterOffersMore: true))
+        XCTAssertTrue(Acceptance.anyMPEGTS.accepts(.transportStreamWithoutHEVC, hasTimestampJump: true),
+                      "a software session never wants AVPlayer")
+    }
+
+    func testPlaylistWithADiscontinuityIsLeftToAVPlayer() async throws {
+        Issue268URLProtocol.bodyByURL["https://vod.test/a.ts"] = transportStream(streamType: 0x1B)
+        for (name, tag, taken) in [("plain", "", true), ("joined", "#EXT-X-DISCONTINUITY\n", false)] {
+            let root = try XCTUnwrap(URL(string: "https://vod.test/\(name).m3u8"))
+            Issue268URLProtocol.bodyByURL[root.absoluteString] = Data(
+                ("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n" + tag
+                    + "#EXTINF:4,\nb.ts\n#EXT-X-ENDLIST\n").utf8)
+            let reader = try await HLSVODIngestReader.makeIfMPEGTS(
+                playlistURL: root, httpHeaders: [:], session: makeSession(), accepting: .anyFiniteMPEGTS)
+            XCTAssertEqual(reader != nil, taken, name)
+            reader?.close()
+        }
+    }
+
+    /// A resumed film is probed and read from its own segment, so a media server starts one ffmpeg.
+    func testNamedOriginOpensAtTheStartPosition() async throws {
+        let root = try XCTUnwrap(URL(string: "https://vod.test/resume.m3u8"))
+        var playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n"
+        for index in 0..<10 {
+            playlist += "#EXTINF:6,\nr\(index).ts\n"
+            var body = transportStream(streamType: 0x1B)
+            body[187] = UInt8(index)
+            Issue268URLProtocol.bodyByURL["https://vod.test/r\(index).ts"] = body
+        }
+        Issue268URLProtocol.bodyByURL[root.absoluteString] = Data((playlist + "#EXT-X-ENDLIST\n").utf8)
+        func open(_ origin: Double?, _ acceptance: HLSVODIngestReader.Acceptance) async throws -> HLSVODIngestReader {
+            let reader = try await HLSVODIngestReader.makeIfMPEGTS(
+                playlistURL: root, httpHeaders: [:], session: makeSession(), accepting: acceptance,
+                startPosition: 40, timestampOrigin: origin)
+            return try XCTUnwrap(reader)
+        }
+        func firstSegment(_ reader: HLSVODIngestReader) -> UInt8 {
+            var bytes = [UInt8](repeating: 0, count: 188)
+            _ = bytes.withUnsafeMutableBufferPointer { reader.read($0.baseAddress, size: 188) }
+            return bytes[187]
+        }
+
+        let resumed = try await open(10, .anyFiniteMPEGTS)
+        defer { resumed.close() }
+        XCTAssertNil(Issue268URLProtocol.headersByURL["https://vod.test/r0.ts"], "the head is never asked for")
+        XCTAssertEqual(resumed.prepareForOpen(), 24, "two segments ahead of the one holding 40 s")
+        XCTAssertEqual(firstSegment(resumed), 4)
+        XCTAssertEqual(resumed.prepareForOpen(), 24)
+        XCTAssertEqual(firstSegment(resumed), 4, "a second open starts on the segment again, not inside it")
+        XCTAssertTrue(resumed.seek(to: 55))
+        XCTAssertEqual(firstSegment(resumed), 8)
+        XCTAssertEqual(resumed.prepareForOpen(), 48, "a rebuild opens where the session last read")
+
+        for (origin, acceptance) in [(nil, .anyFiniteMPEGTS), (10, .anyMPEGTS)]
+            as [(Double?, HLSVODIngestReader.Acceptance)] {
+            let head = try await open(origin, acceptance)
+            XCTAssertEqual(head.prepareForOpen(), 0)
+            XCTAssertEqual(firstSegment(head), 0)
+            XCTAssertTrue(head.seek(to: 55))
+            XCTAssertEqual(head.prepareForOpen(), 0, "without a named origin only the head tells it")
+            XCTAssertEqual(firstSegment(head), 0)
+            head.close()
         }
     }
 
@@ -343,6 +417,37 @@ final class Issue268HLSVODIngestTests: XCTestCase {
             .transportStreamWithoutHEVC,
             "H.264 in MPEG-TS is carriage AVPlayer builds itself"
         )
+    }
+
+    func testCarriageProbeFindsAudioAVPlayerPlaysSilent() {
+        func verdict(_ types: [UInt8]) -> MPEGTransportStreamCodecProbe.Verdict {
+            var bytes = [UInt8](transportStream(streamType: types[0]))
+            bytes[7] = UInt8(13 + 5 * types.count)
+            for (index, type) in types.enumerated() {
+                bytes.replaceSubrange((17 + 5 * index)..<(22 + 5 * index),
+                                      with: [type, 0xE1, UInt8(index + 1), 0xF0, 0])
+            }
+            return MPEGTransportStreamCodecProbe.classify(Data(bytes))
+        }
+        for silent: UInt8 in [0x82, 0x83, 0x85, 0x8A] {
+            XCTAssertEqual(verdict([0x1B, silent]), .silentAudioInMPEGTS)
+            XCTAssertEqual(verdict([0x1B, silent, 0x81]), .transportStreamWithoutHEVC, "AVPlayer plays the AC-3")
+        }
+        for played: UInt8 in [0x03, 0x0F, 0x81, 0x87, 0x86] {
+            XCTAssertEqual(verdict([0x1B, played]), .transportStreamWithoutHEVC)
+        }
+        XCTAssertEqual(verdict([0x24, 0x82]), .hevcInMPEGTS)
+
+        var cutOff = [UInt8](transportStream(streamType: 0x82))
+        cutOff[7] = 0xC8
+        XCTAssertEqual(MPEGTransportStreamCodecProbe.classify(Data(cutOff)), .transportStreamWithoutHEVC,
+                       "the next packet may declare audio AVPlayer plays")
+        XCTAssertEqual(
+            MPEGTransportStreamCodecProbe.classify(transportStream(streamType: 0x82) + transportStream(streamType: 0x0F)),
+            .transportStreamWithoutHEVC, "another program has AAC")
+        XCTAssertEqual(
+            MPEGTransportStreamCodecProbe.classify(transportStream(streamType: 0x82) + transportStream(streamType: 0x24)),
+            .hevcInMPEGTS)
     }
 
     func testCarriageProbeAcceptsPrivatePESRegisteredAsHEVC() {

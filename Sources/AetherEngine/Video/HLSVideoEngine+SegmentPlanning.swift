@@ -684,7 +684,7 @@ extension HLSVideoEngine {
             try? demuxer.peekPackets(maxPackets: readBudget, inspect)
             return
         }
-        if rewind { demuxer.seek(to: 0) }
+        if rewind { demuxer.rewindToOpening() }
         var packetsRead = 0
         while packetsRead < readBudget {
             let readResult: UnsafeMutablePointer<AVPacket>?

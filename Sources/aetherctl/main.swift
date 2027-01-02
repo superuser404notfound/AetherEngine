@@ -1211,6 +1211,8 @@ if first == "play" {
     PlayStartOverrides.boundsResumedHeadFetch = takeFlag("--bound-resumed-head", from: &rest)
     // LoadOptions.sharesSourceBytes: every reader shares the session's fetched bytes. The tick's
     // bytes= field and the end summary count what each reader fetched and read from the store.
+    PlayStartOverrides.prefersHLSIngest = takeFlag("--hls-ingest", from: &rest)
+    PlayStartOverrides.hlsIngestTimestampOrigin = takeDoubleFlag("--hls-ingest-origin", from: &rest)
     PlayStartOverrides.sharesSourceBytes = takeFlag("--shares-source-bytes", from: &rest)
     PlayStartOverrides.sourceByteStoreMemoryBytes = takeIntFlag("--source-store-mb", in: 4...4096, from: &rest)
         .map { $0 << 20 }

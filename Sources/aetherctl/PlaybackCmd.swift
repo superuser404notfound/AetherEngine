@@ -2355,6 +2355,8 @@ enum PlayStartOverrides {
     nonisolated(unsafe) static var boundsResumedHeadFetch = false
     nonisolated(unsafe) static var sharesSourceBytes = false
     nonisolated(unsafe) static var sourceByteStoreMemoryBytes: Int?
+    nonisolated(unsafe) static var prefersHLSIngest = false
+    nonisolated(unsafe) static var hlsIngestTimestampOrigin: Double?
 
     static func apply(to options: inout LoadOptions) {
         options.vodSegmentDuration = vodSegmentDuration
@@ -2363,5 +2365,7 @@ enum PlayStartOverrides {
         options.boundsResumedHeadFetch = boundsResumedHeadFetch
         options.sharesSourceBytes = sharesSourceBytes
         options.sourceByteStoreMemoryBytes = sourceByteStoreMemoryBytes
+        options.prefersHLSIngest = prefersHLSIngest
+        options.hlsIngestTimestampOrigin = hlsIngestTimestampOrigin
     }
 }

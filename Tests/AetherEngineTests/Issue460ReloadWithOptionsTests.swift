@@ -68,6 +68,8 @@ struct Issue460SessionOptionCorrectionTests {
         proposed.isLive = true
         proposed.audioOnly = true
         proposed.nativeRemoteHLS = true
+        proposed.prefersHLSIngest = true
+        proposed.hlsIngestTimestampOrigin = 10
         proposed.sequentialOrigin = true
         proposed.heldSourceConnection = true
         proposed.sharesSourceBytes = true

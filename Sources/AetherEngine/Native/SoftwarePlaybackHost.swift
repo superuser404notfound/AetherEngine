@@ -4086,9 +4086,11 @@ final class SoftwarePlaybackHost {
         // the clock at a first-sample PTS far past the anchor (mid-stream-joined source).
         let zeroOfTheLoad = clockSessionZero
         let isReadByPlaylistTime = !isLive && dem.timeSeekableReader != nil
+        let originIsKnown = dem.removedPlaylistOrigin != nil
         let onClockAnchored: @Sendable (Double) -> Void = { [weak self] resolved in
             let zero = SWClockAnchorPolicy.zeroAfterAnchoring(
-                loadZero: zeroOfTheLoad, resolvedZero: resolved, isReadByPlaylistTime: isReadByPlaylistTime)
+                loadZero: zeroOfTheLoad, resolvedZero: resolved, isReadByPlaylistTime: isReadByPlaylistTime,
+                originIsKnown: originIsKnown)
             self?.clockSessionZero = zero
             self?.onClockSessionZero?(zero)
         }

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 import CoreMedia
+import AetherLibavcodec
+import AetherLibavutil
 @testable import AetherEngine
 
 /// Audit DEC-102: the audio-only FFmpeg host anchored its clock at the load position and ignored the
@@ -72,6 +74,110 @@ struct AudioOnlyClockAnchorTests {
         let seeked = try #require(host.clockSecondsForTesting)
         #expect(abs(seeked - 3601) < 2, "a seek to 1.0 s of the published axis is 3601 s of the source: \(seeked)")
         #expect(host.currentTime == 1.0)
+    }
+
+    @Test("a playlist's timestamps start at zero, so a cue timed on the film fits", .timeLimit(.minutes(3)))
+    func playlistTimeStartsAtZero() throws {
+        let reader = PlaylistTimedReader(Self.makeMP2TransportStream(startPTSSeconds: 10, frames: 200))
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(reader: reader, formatHint: "mpegts")
+        #expect(demuxer.removedPlaylistOrigin == 10_000_000)
+        #expect(demuxer.resolvedSourceStartOrigin == 0)
+        #expect(demuxer.formatStartTime == 0)
+
+        func nextPTS() throws -> Int64? {
+            guard let packet = try demuxer.readPacket() else { return nil }
+            defer { av_packet_unref(packet); av_packet_free_safe(packet) }
+            return packet.pointee.pts
+        }
+        #expect(try nextPTS() == 0)
+        #expect(try nextPTS() == 2160)
+        #expect(demuxer.seek(to: 1.5))
+        #expect(reader.lastSeek == 1.5, "the reader is asked in playlist time")
+        #expect(try nextPTS() == 0, "the shift outlives the seek")
+    }
+
+    /// The third open stands for a server whose segment begins well before its playlist time: the named
+    /// origin counts. The fourth names one that cannot be, so the measured one does.
+    @Test("an open further in puts its packets on the film's time", .timeLimit(.minutes(3)),
+          arguments: [(310.0, 10.0, 300.0), (310.5, 10.0, 300.5), (307.8, 10.0, 297.8), (301.4, 10, 300), (1000, 10, 300)])
+    func openAwayFromTheHead(firstPTS: Double, named: Double, expected: Double) throws {
+        let reader = PlaylistTimedReader(
+            Self.makeMP2TransportStream(startPTSSeconds: firstPTS, frames: 200), openedAt: 300, origin: named)
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(reader: reader, formatHint: "mpegts")
+        #expect(demuxer.resolvedSourceStartOrigin == 0, "the film still starts at zero")
+        for _ in 0..<2 {
+            let packet = try #require(try demuxer.readPacket())
+            #expect(abs(Double(packet.pointee.pts) / 90_000 - expected) < 0.001)
+            av_packet_unref(packet); av_packet_free_safe(packet)
+            demuxer.rewindToOpening()
+        }
+        #expect(reader.lastSeek == nil, "a head scan goes back to the opening, not to zero")
+    }
+
+    /// libavformat reads a timestamp far below the first one as a wrapped clock.
+    @Test("a seek back towards the head after an open further in stays on the film's time", .timeLimit(.minutes(3)))
+    func seekBackAfterOpenAwayFromTheHead() throws {
+        let reader = PlaylistTimedReader(
+            Self.makeMP2TransportStream(startPTSSeconds: 910, frames: 200), openedAt: 900, origin: 10,
+            afterSeek: Self.makeMP2TransportStream(startPTSSeconds: 130, frames: 200))
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(reader: reader, formatHint: "mpegts")
+        #expect(demuxer.seek(to: 120))
+        let packet = try #require(try demuxer.readPacket())
+        defer { av_packet_unref(packet); av_packet_free_safe(packet) }
+        #expect(abs(Double(packet.pointee.pts) / 90_000 - 120) < 0.001)
+        #expect(abs(Double(packet.pointee.dts) / 90_000 - 120) < 0.001)
+    }
+
+    /// A transport stream read by playlist time, one segment long.
+    private final class PlaylistTimedReader: TimeSeekableIOReader, @unchecked Sendable {
+        private var data: Data
+        private let afterSeek: Data?
+        private var offset = 0
+        private(set) var lastSeek: Double?
+        let mediaDuration = 4.8
+        let segmentStartTimesSeconds: [Double] = [0]
+
+        let timestampOriginSeconds: Double?
+        private let openedAt: Double
+
+        init(_ data: Data, openedAt: Double = 0, origin: Double? = nil, afterSeek: Data? = nil) {
+            self.data = data
+            self.afterSeek = afterSeek
+            self.openedAt = openedAt
+            timestampOriginSeconds = origin
+        }
+
+        func prepareForOpen() -> Double {
+            offset = 0
+            return openedAt
+        }
+
+        func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
+            let count = min(Int(size), data.count - offset)
+            guard let buffer, count > 0 else { return 0 }
+            data.copyBytes(to: buffer, from: offset..<(offset + count))
+            offset += count
+            return Int32(count)
+        }
+
+        func seek(offset: Int64, whence: Int32) -> Int64 {
+            whence == SEEK_SET && offset == Int64(self.offset) ? offset : -1
+        }
+
+        func seek(to seconds: Double) -> Bool {
+            lastSeek = seconds
+            if let afterSeek { data = afterSeek }
+            offset = 0
+            return true
+        }
+
+        func close() {}
     }
 
     // MARK: - Fixture: MPEG-1 Layer II in MPEG-TS

@@ -80,8 +80,10 @@ enum SWClockAnchorPolicy {
     ///
     /// On playlist time the zero of the load is the playlist's own and stays: a first sample far past the
     /// origin is a hole at the head, and the position says so. Everywhere else the resolved zero counts.
-    static func zeroAfterAnchoring(loadZero: Double, resolvedZero: Double, isReadByPlaylistTime: Bool) -> Double {
-        isReadByPlaylistTime && loadZero > 0 ? loadZero : resolvedZero
+    /// `originIsKnown` tells a playlist whose zero is zero from one whose start the open did not find.
+    static func zeroAfterAnchoring(loadZero: Double, resolvedZero: Double, isReadByPlaylistTime: Bool,
+                                   originIsKnown: Bool) -> Double {
+        isReadByPlaylistTime && originIsKnown ? loadZero : resolvedZero
     }
 
     /// Converts a session-axis position into the source axis.

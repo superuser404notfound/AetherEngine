@@ -32,12 +32,13 @@ struct HLSRecordingStartTests {
         options.autoplay = false
         _ = try await engine.load(url: try #require(URL(string: "\(origin.baseURL)/rec/index.m3u8")), options: options)
         #expect(engine.playbackBackend == .software)
-        let zero = try #require(engine.softwareClockSessionZero)
-        #expect(zero > 1.3 && zero < 1.6, "the fixture starts at 1.4 s: \(zero)")
+        let zero = engine.softwareClockSessionZero ?? 0
+        #expect(zero == 0, "the demuxer took the 1.4 s out: \(zero)")
 
         engine.play()
         try await waitFor { engine.currentTime > 0.3 }
-        #expect(engine.clock.sourceTime > zero, "the clock runs where the samples are: \(engine.clock.sourceTime)")
+        #expect(engine.currentTime < 1.3, "no wait for a sample at 1.4 s: \(engine.currentTime)")
+        #expect(abs(engine.clock.sourceTime - engine.currentTime) < 0.1, "\(engine.clock.sourceTime)")
         engine.pause()
 
         await engine.seek(to: 5)
@@ -45,6 +46,6 @@ struct HLSRecordingStartTests {
         await engine.seek(to: 0)
         try await waitFor { engine.currentTime < 1 }
         #expect(engine.currentTime < 0.2, "\(engine.currentTime)")
-        #expect(engine.softwareClockSessionZero == zero, "arming the clock keeps the playlist's zero")
+        #expect((engine.softwareClockSessionZero ?? 0) == zero, "arming the clock keeps the playlist's zero")
     }
 }

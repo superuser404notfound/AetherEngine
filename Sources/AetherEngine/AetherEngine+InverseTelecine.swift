@@ -121,7 +121,7 @@ extension AetherEngine {
                 demuxer: probe, streamIndex: videoIndex, startSeconds: startPosition, frameRate: rate)
             // The sample consumed packets and the session reuses this demuxer. A rewind that stalls
             // leaves the deinterlacer: the sample says nothing the session can act on.
-            guard probe.seekBounded(to: 0, timeout: Self.probeRewindSeekTimeout) else {
+            guard probe.rewindToOpening(timeout: Self.probeRewindSeekTimeout) else {
                 return TelecineCadenceProbe.Verdict.inconclusive(reason: "source did not rewind", verdict.report)
             }
             return verdict

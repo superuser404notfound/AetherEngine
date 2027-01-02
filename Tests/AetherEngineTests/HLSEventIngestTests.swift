@@ -22,7 +22,8 @@ struct HLSEventIngestTests {
 
     @Test func eventPlaylistWithoutEndListIsRefusedForHEVCAcceptance1249() async throws {
         serve(["a.ts", "b.ts"], streamType: 0x24)
-        #expect(try await makeReader(.hevcInMPEGTS) == nil)
+        #expect(try await makeReader(.avPlayerCannotPlay) == nil)
+        #expect(try await makeReader(.anyFiniteMPEGTS) == nil, "a running recording plays in software only")
     }
 
     @Test func untypedPlaylistWithoutEndListIsRefused1249() async throws {

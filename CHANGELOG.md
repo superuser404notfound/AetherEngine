@@ -12,6 +12,10 @@ the public-API contract.
 
 ### Added
 
+- **`LoadOptions.prefersHLSIngest` plays a finished MPEG-TS playlist through the engine instead of AVPlayer.** It is meant for
+  a media server that copies the picture and one audio track of a large file into HLS. Off by default.
+  `LoadOptions.hlsIngestTimestampOrigin` lets a resumed film open at its own segment, about 4 s sooner on Jellyfin. See
+  [Remote HLS through the engine](docs/api.md#remote-hls-through-the-engine).
 - **`captureDisplayedFrame(output: .imageOnly)` makes only the sRGB picture (AE#1554, asked for by @meguoe).** `pixelBuffer` is
   nil then, and a decoded capture saves the time to make it. The default still gives both. See
   [api.md](docs/api.md#the-frame-on-screen).
@@ -50,6 +54,14 @@ the public-API contract.
 
 ### Fixed
 
+- **An H.264 film in MPEG-TS HLS with DTS or TrueHD as its only audio has sound.** AVPlayer played such a playlist silent. The
+  engine now finds the audio in the stream table of the first segment and plays the film itself, as it already did for
+  HEVC in MPEG-TS. Needs `nativeRemoteHLS` at false, its default.
+- **External subtitles fit the film on an HLS stream the engine reads itself.** The timestamps of a Jellyfin or Emby copy
+  start at 10 seconds, and `clock.sourceTime` ran ahead by that much, so every external subtitle came 10 seconds early.
+  `sourceTime` now starts at zero with the playlist. This also applies to HEVC in MPEG-TS.
+- **Dolby Vision in MPEG-TS HLS plays as Dolby Vision.** A server's copy names no profile in its segments, so Profile 8
+  played as HDR10 and Profile 5 in wrong colours. The engine now reads the profile from the picture data.
 - **Sizes, times and byte ranges that cannot be real are refused where they are read.** This covers MP4 boxes, the index at
   the end of a fragmented MP4, DASH and HTTP byte ranges, an HLS target duration with `timelineOrigin` set, and HEVC
   parameter sets inside the video packets. A source that claims more than one exbibyte counts as one of unknown size.

@@ -393,6 +393,28 @@ struct DolbyVisionRecordAuditTests {
         #expect(!DolbyVisionRecordAudit.rpuProvesProfile5(DolbyVisionRecordAudit.rpuProfile(eight)))
     }
 
+    @Test("a record lost in MPEG-TS comes back only where the RPU and the colour agree", .timeLimit(.minutes(3)))
+    func recordLostInTransportStream() throws {
+        typealias Audit = DolbyVisionRecordAudit
+        func shape(_ rpu: Int?, _ transfer: AVColorTransferCharacteristic) -> [UInt8]? {
+            Audit.recordLostInTransportStream(rpuProfile: rpu, transfer: transfer).map { [$0.profile, $0.compatibility] }
+        }
+        #expect(shape(5, AVCOL_TRC_UNSPECIFIED) == [5, 0])
+        #expect(shape(8, AVCOL_TRC_SMPTE2084) == [8, 1])
+        #expect(shape(8, AVCOL_TRC_ARIB_STD_B67) == [8, 4])
+        #expect(shape(5, AVCOL_TRC_SMPTE2084) == nil)
+        #expect(shape(8, AVCOL_TRC_BT709) == nil)
+        #expect(shape(7, AVCOL_TRC_SMPTE2084) == nil)
+        #expect(shape(nil, AVCOL_TRC_SMPTE2084) == nil)
+
+        let par = try #require(avcodec_parameters_alloc())
+        defer { var p: UnsafeMutablePointer<AVCodecParameters>? = par; avcodec_parameters_free(&p) }
+        #expect(Audit.synthesizeRecord(par, Audit.RecordShape(profile: 8, compatibility: 1), level: 6))
+        let item = try #require(par.pointee.coded_side_data)
+        let rec = item[0].data!.withMemoryRebound(to: AVDOVIDecoderConfigurationRecord.self, capacity: 1) { $0.pointee }
+        #expect(rec.dv_profile == 8 && rec.dv_bl_signal_compatibility_id == 1 && rec.dv_level == 6)
+    }
+
     @Test("the synthesized record reads back as Profile 5, compatibility 0, level 6")
     func synthesizedRecordIsAGenuineProfile5() throws {
         let par = try #require(avcodec_parameters_alloc())
