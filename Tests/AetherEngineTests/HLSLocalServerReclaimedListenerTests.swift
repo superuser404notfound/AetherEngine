@@ -72,6 +72,40 @@ struct HLSLocalServerReclaimedListenerTests {
         #expect(server.port == 0)
     }
 
+    @Test("a stop ends the accept loop's wait instead of waiting it out")
+    func stopWakesTheAcceptLoop() async throws {
+        let server = HLSLocalServer(provider: StubProvider())
+        try server.start()
+        let port = server.port
+        // Served once, so the loop is known to run and to be back in its wait.
+        try await waitFor {
+            await Self.answer(port: port, path: "/\(server.pathToken)/media.m3u8") == 200
+        }
+        server.stop()
+        let half = Duration.milliseconds(Int(HLSLocalServer.wokenPollMilliseconds) / 2)
+        #expect(try await waitFor(upTo: half) { HLSLocalServer.refusesConnections(port: port) })
+    }
+
+    @Test("a server can start and stop many times without leaving descriptors behind")
+    func descriptorsAreReturned() async throws {
+        func open() -> Int { (0..<getdtablesize()).count { fcntl($0, F_GETFD) != -1 } }
+        let before = open()
+        for _ in 0..<20 {
+            var ports: [UInt16] = []
+            for _ in 0..<10 {
+                let server = HLSLocalServer(provider: StubProvider())
+                try server.start()
+                ports.append(server.port)
+                server.stop()
+            }
+            // The accept threads close what they own on their way out. Each batch ends before the next begins, so the
+            // test never holds more than a few descriptors of the process all suites share.
+            for port in ports { try await waitFor { HLSLocalServer.refusesConnections(port: port) } }
+        }
+        // Other suites open sockets of their own meanwhile, so only a leak of one per start counts.
+        try await waitFor { open() < before + 150 }
+    }
+
     /// Status of one plain GET on a thread of its own, 0 when nothing answered.
     static func answer(port: UInt16, path: String) async -> Int {
         await withCheckedContinuation { continuation in
