@@ -511,6 +511,9 @@ final class HLSLocalServer: @unchecked Sendable {
     // MARK: - Private state
 
     private var listenFd: Int32 = -1
+    /// Write end of the accept loop's wake pipe. Closing it ends the loop's wait at once, so the loop has no
+    /// need to look for a stop ten times a second. -1 when there is no loop to wake. Guarded by `stateLock`.
+    private var wakeFd: Int32 = -1
     private var shouldStop = false
     /// Bumped by every start and stop, so an accept loop from an earlier start exits even when a
     /// later start has cleared `shouldStop` again.
@@ -737,6 +740,8 @@ final class HLSLocalServer: @unchecked Sendable {
     /// How long the accept loop waits for a connection before it checks for a stop again. Also the
     /// longest a stopped server keeps its port.
     static let acceptPollMilliseconds: Int32 = 100
+    /// The same wait while the wake pipe ends it at once for a stop. Only a backstop then.
+    static let wokenPollMilliseconds: Int32 = 5000
     private var acceptFailureLog = LogThrottle(interval: 5)
     private var refusalLog = LogThrottle(interval: 5)
     /// Audit NET-111: every line a connection that never presented the token can cause shares this, so
@@ -875,6 +880,11 @@ final class HLSLocalServer: @unchecked Sendable {
             close(fd)
             throw HLSLocalServerError.stoppedDuringRebind
         }
+        var wake: [Int32] = [-1, -1]
+        _ = pipe(&wake)
+        let wakeEnd = wake[0]
+        if wakeFd >= 0 { close(wakeFd) }
+        wakeFd = wake[1]
         listenFd = fd
         port = assignedPort
         shouldStop = false
@@ -890,8 +900,9 @@ final class HLSLocalServer: @unchecked Sendable {
                        category: .hlsServer)
 
         let accepter = Thread { [weak self] in
+            defer { if wakeEnd >= 0 { close(wakeEnd) } }
             guard let self else { close(fd); return }
-            self.acceptLoop(listenFd: fd, generation: generation)
+            self.acceptLoop(listenFd: fd, wakeEnd: wakeEnd, generation: generation)
         }
         accepter.name = "com.aetherengine.hls.accept"
         accepter.qualityOfService = .userInitiated
@@ -928,6 +939,7 @@ final class HLSLocalServer: @unchecked Sendable {
             // The old loop leaves at its next generation check and closes its own fd.
             listenGeneration &+= 1
             listenFd = -1
+            wakeAcceptLoop()
         }
         let rebindGeneration = listenGeneration
         stateLock.unlock()
@@ -1053,6 +1065,7 @@ final class HLSLocalServer: @unchecked Sendable {
         listenGeneration &+= 1   // the accept loop leaves without a word
         Self.detachSocket(listenFd)
         listenFd = -1
+        wakeAcceptLoop()
         let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else { return false }
         var address = sockaddr_in()
@@ -1077,6 +1090,7 @@ final class HLSLocalServer: @unchecked Sendable {
         shouldStop = true
         listenFd = -1
         listenGeneration &+= 1
+        wakeAcceptLoop()
         let closingPort = port
         port = 0
         loggedMasterPlaylist = false
@@ -1105,12 +1119,19 @@ final class HLSLocalServer: @unchecked Sendable {
         // The listen fd is not closed here: the accept loop owns it and closes it on its way out.
         // Closing it from this thread freed the number while that loop could still call accept on
         // it, and the next socket in the process to get the number lost a connection to it.
-        // shutdown() does not wake a blocked accept on Darwin, so the loop polls instead.
+        // shutdown() does not wake a blocked accept on Darwin, so the loop polls, with the wake pipe beside
+        // the listener.
     }
 
     // MARK: - Accept loop
 
-    private func acceptLoop(listenFd fd: Int32, generation: UInt64) {
+    /// Ends the wait of the accept loop after a generation bump. Caller holds `stateLock`.
+    private func wakeAcceptLoop() {
+        if wakeFd >= 0 { close(wakeFd) }
+        wakeFd = -1
+    }
+
+    private func acceptLoop(listenFd fd: Int32, wakeEnd: Int32, generation: UInt64) {
         defer { close(fd) }
         while true {
             stateLock.lock()
@@ -1118,9 +1139,10 @@ final class HLSLocalServer: @unchecked Sendable {
             stateLock.unlock()
             if !current { return }
 
-            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            let ready = poll(&pfd, 1, Self.acceptPollMilliseconds)
-            if ready == 0 { continue }
+            // Without the pipe (-1, which poll skips) the loop looks for a stop by itself, as often as before.
+            var pfds = [pollfd(fd: fd, events: Int16(POLLIN), revents: 0), pollfd(fd: wakeEnd, events: Int16(POLLIN), revents: 0)]
+            let ready = poll(&pfds, 2, wakeEnd >= 0 ? Self.wokenPollMilliseconds : Self.acceptPollMilliseconds)
+            if ready == 0 || (ready > 0 && pfds[0].revents == 0) { continue }
             if ready < 0 {
                 let err = errno
                 if err == EINTR { continue }

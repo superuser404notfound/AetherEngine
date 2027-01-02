@@ -10,7 +10,10 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Changed
+
+- **The local HLS server sleeps until a connection or a stop wakes it.** Its accept loop looked for a stop ten times a second
+  for as long as a session lasted.
 
 ## [8.2.0] - 2027-01-02
 
